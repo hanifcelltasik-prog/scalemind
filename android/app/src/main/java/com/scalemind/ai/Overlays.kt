@@ -159,12 +159,23 @@ fun CalibrationOverlayScreen(
         SkeuoTactileButton(stringResource(R.string.cal_zero_btn), onClick = { onSendCommand(ScaleCommand.CalibrateZero) }, modifier = Modifier.fillMaxWidth())
         SkeuoTactileButton(stringResource(R.string.cal_span_btn), onClick = { onSendCommand(ScaleCommand.Calibrate(500f)) }, modifier = Modifier.fillMaxWidth())
         SkeuoTactileButton(stringResource(R.string.cal_sysinfo_btn), onClick = { onSendCommand(ScaleCommand.SysInfo) }, accentColor = colors.accentCyan, modifier = Modifier.fillMaxWidth())
+        SkeuoTactileButton(stringResource(R.string.cal_ping_btn), onClick = { onSendCommand(ScaleCommand.Ping) }, accentColor = colors.ledEmeraldActive, modifier = Modifier.fillMaxWidth())
         SkeuoTactileButton(stringResource(R.string.cal_reset_btn), onClick = { onSendCommand(ScaleCommand.FactoryReset) }, accentColor = colors.ledCrimsonAlert, modifier = Modifier.fillMaxWidth())
         if (lastAck != null) {
             SkeuoSectionCard {
                 Text("LAST ACK", style = SkeuoTypography.microLabel, color = colors.labelEngraved)
+                val extras = buildList {
+                    lastAck.firmwareVersion?.let { add("fw=$it") }
+                    lastAck.calibrated?.let { add("cal=$it") }
+                    lastAck.hx711Ready?.let { add("hx711=$it") }
+                    lastAck.tempOk?.let { add("temp_ok=$it") }
+                    lastAck.rateHz?.let { add("rate=${it}Hz") }
+                    lastAck.heapFreeBytes?.let { add("heap=${it / 1024}KB") }
+                    lastAck.uptimeSeconds?.let { add("up=${it}s") }
+                    lastAck.error?.let { add("err=$it") }
+                }.joinToString(" ")
                 Text(
-                    "cmd=${lastAck.command} ok=${lastAck.ok} err=${lastAck.error ?: "-"} fw=${lastAck.firmwareVersion ?: "-"} cal=${lastAck.calibrated ?: "-"}",
+                    "cmd=${lastAck.command} ok=${lastAck.ok} $extras".trim(),
                     style = SkeuoTypography.body,
                     color = if (lastAck.ok) colors.ledEmeraldActive else colors.ledCrimsonAlert,
                 )
@@ -179,6 +190,8 @@ fun SettingsOverlayScreen(
     settingsStore: ScaleSettingsStore,
     credentialStore: AgentCredentialStore,
     onReconnectAgent: () -> Unit,
+    onSendScaleCommand: (ScaleCommand) -> Unit,
+    onLanguageChanged: () -> Unit,
     onClearChat: () -> Unit,
     onClose: () -> Unit,
 ) {
@@ -228,14 +241,20 @@ fun SettingsOverlayScreen(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 SkeuoTactileButton(
                     "Indonesia",
-                    onClick = { DynamicLocaleManager.setLanguage("in") },
+                    onClick = {
+                        DynamicLocaleManager.setLanguage("in")
+                        onLanguageChanged()
+                    },
                     selected = DynamicLocaleManager.isIndonesian(),
                     modifier = Modifier.weight(1f),
                     height = 36.dp,
                 )
                 SkeuoTactileButton(
                     "English",
-                    onClick = { DynamicLocaleManager.setLanguage("en") },
+                    onClick = {
+                        DynamicLocaleManager.setLanguage("en")
+                        onLanguageChanged()
+                    },
                     selected = !DynamicLocaleManager.isIndonesian(),
                     modifier = Modifier.weight(1f),
                     height = 36.dp,
@@ -306,7 +325,22 @@ fun SettingsOverlayScreen(
             ToggleRow(stringResource(R.string.settings_tts), settings.aiTtsReadoutEnabled) { settingsStore.setAiTtsReadoutEnabled(it) }
             ToggleRow(stringResource(R.string.settings_barge_in), settings.aiBargeInEnabled) { settingsStore.setAiBargeInEnabled(it) }
             ToggleRow(stringResource(R.string.settings_overlay), settings.aiOverlayEnabled) { settingsStore.setAiOverlayEnabled(it) }
+            ToggleRow(stringResource(R.string.settings_led_sync), settings.ledPulseSyncEnabled) { settingsStore.setLedPulseSyncEnabled(it) }
             ToggleRow(stringResource(R.string.settings_keep_on), settings.keepScreenOn) { settingsStore.setKeepScreenOn(it) }
+            Spacer(Modifier.height(6.dp))
+            Text(stringResource(R.string.settings_stream_rate), style = SkeuoTypography.microLabel, color = colors.labelEngraved)
+            Spacer(Modifier.height(4.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                listOf(5, 10, 20).forEach { hz ->
+                    SkeuoTactileButton(
+                        "$hz Hz",
+                        onClick = { onSendScaleCommand(ScaleCommand.StreamRate(hz)) },
+                        accentColor = colors.accentCyan,
+                        modifier = Modifier.weight(1f),
+                        height = 34.dp,
+                    )
+                }
+            }
         }
 
         SkeuoTactileButton(

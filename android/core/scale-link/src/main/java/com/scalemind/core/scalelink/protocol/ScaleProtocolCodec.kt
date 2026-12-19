@@ -22,8 +22,24 @@ data class AckFrame(
     val tempOffsetCelsius: Float? = null,
     val hx711Ready: Boolean? = null,
     val rawAdc: Long? = null,
+    val tempOk: Boolean? = null,
+    val rateHz: Int? = null,
+    val heapFreeBytes: Long? = null,
+    val uptimeSeconds: Long? = null,
     val timestampMs: Long = 0L,
 )
+
+enum class LedTarget(val wireName: String) {
+    BT("BT"),
+    TEMP("TEMP"),
+}
+
+enum class LedPulseMode(val wireName: String) {
+    IDLE("IDLE"),
+    LISTEN("LISTEN"),
+    THINK("THINK"),
+    ALERT("ALERT"),
+}
 
 sealed interface ScalePacket {
     data class Telemetry(val frame: TelemetryFrame) : ScalePacket
@@ -37,6 +53,9 @@ sealed interface ScaleCommand {
     data class CalibrateTemperature(val referenceCelsius: Float) : ScaleCommand
     data object FactoryReset : ScaleCommand
     data object SysInfo : ScaleCommand
+    data object Ping : ScaleCommand
+    data class StreamRate(val hz: Int) : ScaleCommand
+    data class LedPulse(val target: LedTarget, val mode: LedPulseMode) : ScaleCommand
     data class OtaBegin(val sizeBytes: Long, val crc32Hex: String) : ScaleCommand
     data object OtaConfirm : ScaleCommand
 }
@@ -44,6 +63,13 @@ sealed interface ScaleCommand {
 object ScaleProtocolCodec {
     private const val CHECKSUM_MARKER = ",\"cs\":\""
     private val HEX_2_REGEX = Regex("^[0-9A-F]{2}$")
+    val SUPPORTED_STREAM_RATES_HZ: Set<Int> = setOf(5, 10, 20)
+
+    fun normalizeStreamRateHz(hz: Int): Int = when {
+        hz <= 5 -> 5
+        hz <= 10 -> 10
+        else -> 20
+    }
 
     fun computeXorChecksum(payloadWithoutCs: String): String {
         var xorVal = 0
@@ -70,6 +96,18 @@ object ScaleProtocolCodec {
         }
         ScaleCommand.FactoryReset -> "{\"cmd\":\"FACTORY_RESET\"}\r\n"
         ScaleCommand.SysInfo -> "{\"cmd\":\"SYS_INFO\"}\r\n"
+        ScaleCommand.Ping -> "{\"cmd\":\"PING\"}\r\n"
+        is ScaleCommand.StreamRate -> String.format(
+            Locale.US,
+            "{\"cmd\":\"STREAM_RATE\",\"hz\":%d}\r\n",
+            normalizeStreamRateHz(command.hz),
+        )
+        is ScaleCommand.LedPulse -> String.format(
+            Locale.US,
+            "{\"cmd\":\"LED_PULSE\",\"target\":\"%s\",\"mode\":\"%s\"}\r\n",
+            command.target.wireName,
+            command.mode.wireName,
+        )
         is ScaleCommand.OtaBegin -> {
             val safeCrc = command.crc32Hex.trim().uppercase(Locale.US).filter { it in '0'..'9' || it in 'A'..'F' }.take(8)
             String.format(
@@ -161,6 +199,10 @@ object ScaleProtocolCodec {
         val tOff = (fields["t_off"] as? JsonToken.Number)?.value?.toFloat()?.takeIf { it.isFinite() }
         val hx711 = (fields["hx711"] as? JsonToken.Bool)?.value
         val rawAdc = (fields["raw"] as? JsonToken.Number)?.takeIf { !it.isDecimal }?.value?.toLong()
+        val tempOk = (fields["temp_ok"] as? JsonToken.Bool)?.value
+        val rateHz = (fields["rate_hz"] as? JsonToken.Number)?.takeIf { !it.isDecimal && it.value > 0.0 }?.value?.toInt()
+        val heapFree = (fields["heap_free"] as? JsonToken.Number)?.takeIf { !it.isDecimal && it.value >= 0.0 }?.value?.toLong()
+        val uptimeS = (fields["uptime_s"] as? JsonToken.Number)?.takeIf { !it.isDecimal && it.value >= 0.0 }?.value?.toLong()
         val ts = (fields["ts"] as? JsonToken.Number)?.takeIf { !it.isDecimal && it.value >= 0.0 }?.value?.toLong()
             ?: return Result.failure(IllegalArgumentException("Missing or invalid 'ts'"))
 
@@ -177,6 +219,10 @@ object ScaleProtocolCodec {
                 tempOffsetCelsius = tOff,
                 hx711Ready = hx711,
                 rawAdc = rawAdc,
+                tempOk = tempOk,
+                rateHz = rateHz,
+                heapFreeBytes = heapFree,
+                uptimeSeconds = uptimeS,
                 timestampMs = ts,
             )
         )

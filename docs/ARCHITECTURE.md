@@ -22,7 +22,7 @@
 `:feature:*` tidak saling bergantung; seluruh integrasi tool sensor & database diikat oleh `:app` (`SmartScaleToolAdapters`).
 
 ## Batas Keamanan MCP / Tool Calling
-- **`READ`**: `scale_get_status`, `barista_get_brew_metrics`, `culinary_scale_bakers_formula`, `maker_calc_resin_ratio`, `maker_get_thermal_risk`, `industrial_estimate_pieces`, `measurement_get_recent`.
-- **`SAFE_WRITE`**: `scale_tare`, `scale_set_unit`, `scale_hold_toggle`, `scale_timer_control`.
+- **`READ`**: `scale_get_status`, `scale_ping`, `scale_get_device_health`, `barista_get_brew_metrics`, `culinary_scale_bakers_formula`, `maker_calc_resin_ratio`, `maker_get_thermal_risk`, `industrial_estimate_pieces`, `measurement_get_recent`.
+- **`SAFE_WRITE`**: `scale_tare`, `scale_set_unit`, `scale_hold_toggle`, `scale_timer_control`, `scale_set_stream_rate`.
 - **`CONFIRM_REQUIRED`** (wajib tekan tombol fisik *Setuju* di UI): `measurement_log_save`.
 - **STATIC DENY-LIST (Diblokir dari AI)**: `CAL_ZERO`, `CAL`, `CAL_TEMP`, `FACTORY_RESET`, `OTA_BEGIN`, `OTA_CONFIRM`.

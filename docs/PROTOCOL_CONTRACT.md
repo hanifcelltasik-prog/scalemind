@@ -43,8 +43,8 @@ Parser `:core:bluetooth` membedakan paket telemetri (`"w"` ada) dan paket respon
 
 ---
 
-## 5. Addendum Opsional v1.1 (Software-Only, Backward-Compatible)
-Tersedia sebagai patch terpisah di `firmware_patches/v1_1_software_only.patch` (0 perubahan hardware):
+## 5. Ekstensi v1.1 (Software-Only, Backward-Compatible — Aktif)
+Sudah diterapkan di `firmware/` (`firmware_patches/v1_1_software_only.patch`) dan didukung penuh oleh `:core:scale-link` + `:app` (0 perubahan hardware):
 - `{"cmd":"PING"}\r\n` → `{"ack":"PING","ok":true,"uptime_s":...,"rate_hz":...,"heap_free":...,"ts":...,"cs":"XX"}\r\n`
 - `{"cmd":"STREAM_RATE","hz":5|10|20}\r\n` → `{"ack":"STREAM_RATE","ok":true,"ts":...,"cs":"XX"}\r\n`
 - `{"cmd":"LED_PULSE","target":"BT"|"TEMP","mode":"IDLE"|"LISTEN"|"THINK"|"ALERT"}\r\n` → `{"ack":"LED_PULSE","ok":true,"ts":...,"cs":"XX"}\r\n`

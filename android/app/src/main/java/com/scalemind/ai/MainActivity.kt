@@ -39,9 +39,12 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.scalemind.core.ai.contract.AgentBackendType
 import com.scalemind.core.ai.contract.AgentConfig
+import com.scalemind.core.ai.contract.AgentState
 import com.scalemind.core.ai.contract.ListenMode
 import com.scalemind.core.data.entity.MeasurementLogEntity
 import com.scalemind.core.scalelink.permissions.BluetoothPermissionHelper
+import com.scalemind.core.scalelink.protocol.LedPulseMode
+import com.scalemind.core.scalelink.protocol.LedTarget
 import com.scalemind.core.scalelink.protocol.ScaleCommand
 import com.scalemind.core.scalelink.transport.ScaleConnectionState
 import com.scalemind.core.ui.components.SkeuoTactileButton
@@ -208,6 +211,40 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
         } else {
             flowEstimator.reset()
             flowRateGs = 0f
+        }
+    }
+
+    // Sync AI state & thermal alerts to ESP32 v1.1 physical LEDs (GPIO 2 BT / GPIO 15 TEMP)
+    var lastBtLedMode by remember(isConnected) { mutableStateOf<LedPulseMode?>(null) }
+    var lastTempLedMode by remember(isConnected) { mutableStateOf<LedPulseMode?>(null) }
+    LaunchedEffect(isConnected, agentState, isThermalAlert, settings.ledPulseSyncEnabled) {
+        if (!isConnected) {
+            lastBtLedMode = null
+            lastTempLedMode = null
+            return@LaunchedEffect
+        }
+        val targetBtMode = if (!settings.ledPulseSyncEnabled) {
+            LedPulseMode.IDLE
+        } else {
+            when (agentState) {
+                AgentState.LISTENING -> LedPulseMode.LISTEN
+                AgentState.THINKING -> LedPulseMode.THINK
+                AgentState.ALERT -> LedPulseMode.ALERT
+                else -> LedPulseMode.IDLE
+            }
+        }
+        val targetTempMode = if (settings.ledPulseSyncEnabled && isThermalAlert) {
+            LedPulseMode.ALERT
+        } else {
+            LedPulseMode.IDLE
+        }
+        if (targetBtMode != lastBtLedMode) {
+            lastBtLedMode = targetBtMode
+            app.transport.sendCommand(ScaleCommand.LedPulse(LedTarget.BT, targetBtMode))
+        }
+        if (targetTempMode != lastTempLedMode) {
+            lastTempLedMode = targetTempMode
+            app.transport.sendCommand(ScaleCommand.LedPulse(LedTarget.TEMP, targetTempMode))
         }
     }
 
@@ -417,6 +454,8 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
                 settingsStore = app.settingsStore,
                 credentialStore = app.credentialStore,
                 onReconnectAgent = connectConfiguredAgent,
+                onSendScaleCommand = { cmd -> scope.launch { app.transport.sendCommand(cmd) } },
+                onLanguageChanged = { app.agentController.syncLanguage() },
                 onClearChat = {
                     app.agentController.clearTranscript()
                     scope.launch(Dispatchers.IO) { app.database.agentMessageDao().clearAll() }

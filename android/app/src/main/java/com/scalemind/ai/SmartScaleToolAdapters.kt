@@ -4,9 +4,16 @@ import com.scalemind.core.ai.contract.AgentTool
 import com.scalemind.core.ai.contract.ToolSafetyLevel
 import com.scalemind.core.data.ScaleMindDatabase
 import com.scalemind.core.data.entity.MeasurementLogEntity
+import com.scalemind.core.scalelink.protocol.AckFrame
 import com.scalemind.core.scalelink.protocol.ScaleCommand
+import com.scalemind.core.scalelink.protocol.ScaleProtocolCodec
 import com.scalemind.core.scalelink.transport.ScaleTransportManager
 import com.scalemind.core.ui.i18n.MassUnit
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -62,6 +69,62 @@ object SmartScaleToolAdapters {
             override suspend fun execute(argsJson: String): String {
                 val sent = transport.sendCommand(ScaleCommand.Tare)
                 return JSONObject().put("ok", sent).put("cmd", "TARE").toString()
+            }
+        },
+        object : AgentTool {
+            override val name = "scale_ping"
+            override val description = "Check Bluetooth link health with firmware v1.1 PING and return RTT, uptime, stream rate, and free heap."
+            override val parametersJsonSchema = "{\"type\":\"OBJECT\",\"properties\":{}}"
+            override val safetyLevel = ToolSafetyLevel.READ
+            override suspend fun execute(argsJson: String): String {
+                val startedAt = System.currentTimeMillis()
+                val ack = sendAndAwaitAck(transport, ScaleCommand.Ping, "PING")
+                val rtt = (System.currentTimeMillis() - startedAt).coerceAtLeast(0L)
+                if (ack == null) {
+                    return JSONObject().put("ok", false).put("error", "PING_TIMEOUT").toString()
+                }
+                return JSONObject()
+                    .put("ok", ack.ok)
+                    .put("rtt_ms", rtt)
+                    .put("uptime_s", ack.uptimeSeconds ?: -1L)
+                    .put("rate_hz", ack.rateHz ?: 20)
+                    .put("heap_free", ack.heapFreeBytes ?: 0L)
+                    .toString()
+            }
+        },
+        object : AgentTool {
+            override val name = "scale_get_device_health"
+            override val description = "Read ESP32 firmware diagnostics via SYS_INFO (fw version, calibration status, HX711, DS18B20 probe, stream rate, free heap, partition)."
+            override val parametersJsonSchema = "{\"type\":\"OBJECT\",\"properties\":{}}"
+            override val safetyLevel = ToolSafetyLevel.READ
+            override suspend fun execute(argsJson: String): String {
+                val ack = sendAndAwaitAck(transport, ScaleCommand.SysInfo, "SYS_INFO")
+                    ?: return JSONObject().put("ok", false).put("error", "SYS_INFO_TIMEOUT").toString()
+                return JSONObject()
+                    .put("ok", ack.ok)
+                    .put("fw", ack.firmwareVersion ?: "unknown")
+                    .put("cal", ack.calibrated ?: false)
+                    .put("hx711", ack.hx711Ready ?: false)
+                    .put("temp_ok", ack.tempOk ?: false)
+                    .put("rate_hz", ack.rateHz ?: 20)
+                    .put("heap_free", ack.heapFreeBytes ?: 0L)
+                    .put("part", ack.partition ?: "unknown")
+                    .toString()
+            }
+        },
+        object : AgentTool {
+            override val name = "scale_set_stream_rate"
+            override val description = "Set ESP32 telemetry streaming frequency (firmware v1.1): 5, 10, or 20 Hz."
+            override val parametersJsonSchema =
+                "{\"type\":\"OBJECT\",\"properties\":{\"hz\":{\"type\":\"INTEGER\",\"description\":\"5, 10, or 20\"}},\"required\":[\"hz\"]}"
+            override val safetyLevel = ToolSafetyLevel.SAFE_WRITE
+            override suspend fun execute(argsJson: String): String {
+                val hz = runCatching { JSONObject(argsJson).optInt("hz", -1) }.getOrDefault(-1)
+                if (hz !in ScaleProtocolCodec.SUPPORTED_STREAM_RATES_HZ) {
+                    return JSONObject().put("ok", false).put("error", "UNSUPPORTED_HZ").toString()
+                }
+                val sent = transport.sendCommand(ScaleCommand.StreamRate(hz))
+                return JSONObject().put("ok", sent).put("hz", hz).toString()
             }
         },
         object : AgentTool {
@@ -203,4 +266,23 @@ object SmartScaleToolAdapters {
             }
         },
     )
+
+    private suspend fun sendAndAwaitAck(
+        transport: ScaleTransportManager,
+        command: ScaleCommand,
+        expectedAck: String,
+        timeoutMs: Long = 1_500L,
+    ): AckFrame? = coroutineScope {
+        val waiter = async(start = CoroutineStart.UNDISPATCHED) {
+            withTimeoutOrNull(timeoutMs) {
+                transport.acks.first { it.command == expectedAck }
+            }
+        }
+        val sent = transport.sendCommand(command)
+        if (!sent) {
+            waiter.cancel()
+            return@coroutineScope null
+        }
+        waiter.await()
+    }
 }

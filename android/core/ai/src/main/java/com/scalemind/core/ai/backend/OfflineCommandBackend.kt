@@ -60,7 +60,7 @@ class OfflineCommandBackend : AgentBackend {
         _events.tryEmit(AgentEvent.StateChanged(AgentState.THINKING))
         _events.tryEmit(AgentEvent.EmotionChanged(AgentEmotion.THINKING))
 
-        val intent = parseIntent(cleaned)
+        val intent = parseIntent(cleaned, activeLang)
         pendingUserIntent = intent
         if (intent == null) {
             val reply = if (isId()) {
@@ -193,6 +193,42 @@ class OfflineCommandBackend : AgentBackend {
                     "Flour %.0f g -> Water %.1f g, Salt %.1f g, Yeast %.1f g.".format(Locale.US, flour, water, salt, yeast)
                 }
             }
+            "scale_ping" -> {
+                val uptime = obj.optLong("uptime_s", -1L)
+                val rate = obj.optInt("rate_hz", 20)
+                val heapKb = obj.optLong("heap_free", 0L) / 1024L
+                val rtt = obj.optLong("rtt_ms", -1L)
+                if (uptime >= 0L) {
+                    if (isId()) {
+                        "Link aktif (RTT %d ms). Uptime %d dtk, rate %d Hz, heap bebas %d KB.".format(Locale.US, rtt, uptime, rate, heapKb)
+                    } else {
+                        "Link alive (RTT %d ms). Uptime %ds, rate %d Hz, free heap %d KB.".format(Locale.US, rtt, uptime, rate, heapKb)
+                    }
+                } else {
+                    if (isId()) "Perintah PING terkirim ke timbangan." else "PING sent to scale."
+                }
+            }
+            "scale_get_device_health" -> {
+                val fw = obj.optString("fw", "?")
+                val hx = if (obj.optBoolean("hx711", false)) "OK" else "ERR"
+                val tempOk = if (obj.optBoolean("temp_ok", false)) {
+                    if (isId()) "terpasang" else "attached"
+                } else {
+                    if (isId()) "tidak terpasang" else "detached"
+                }
+                val rate = obj.optInt("rate_hz", 20)
+                val heapKb = obj.optLong("heap_free", 0L) / 1024L
+                val part = obj.optString("part", "?")
+                if (isId()) {
+                    "Firmware %s (%s), HX711 %s, DS18B20 %s, rate %d Hz, heap bebas %d KB.".format(Locale.US, fw, part, hx, tempOk, rate, heapKb)
+                } else {
+                    "Firmware %s (%s), HX711 %s, DS18B20 %s, rate %d Hz, free heap %d KB.".format(Locale.US, fw, part, hx, tempOk, rate, heapKb)
+                }
+            }
+            "scale_set_stream_rate" -> {
+                val hz = obj.optInt("hz", 20)
+                if (isId()) "Frekuensi stream diubah ke $hz Hz." else "Stream rate set to $hz Hz."
+            }
             else -> obj.optString("summary").ifBlank { resultOrDefault(obj) }
         }
     }
@@ -280,6 +316,29 @@ class OfflineCommandBackend : AgentBackend {
 
             if (q.contains("suhu") || q.contains("temp") || q.contains("panas") || q.contains("thermal")) {
                 return ParsedIntent("maker_get_thermal_risk")
+            }
+
+            if (q.contains("ping") || q.contains("cek koneksi") || q.contains("check connection") || q.contains("link health")) {
+                return ParsedIntent("scale_ping")
+            }
+
+            if (q.contains("kondisi perangkat") || q.contains("cek perangkat") || q.contains("device health") ||
+                q.contains("sys info") || q.contains("sysinfo") || q.contains("firmware") || q.contains("heap")
+            ) {
+                return ParsedIntent("scale_get_device_health")
+            }
+
+            if (q.contains("hz") || q.contains("stream rate") || q.contains("frekuensi stream") ||
+                q.contains("hemat daya") || q.contains("power save")
+            ) {
+                val num = NUMBER_REGEX.find(q)?.groupValues?.get(1)?.toIntOrNull()
+                val hz = when {
+                    num == 5 || q.contains("hemat daya") || q.contains("power save") -> 5
+                    num == 10 -> 10
+                    num == 20 -> 20
+                    else -> 20
+                }
+                return ParsedIntent("scale_set_stream_rate", JSONObject().put("hz", hz).toString())
             }
 
             if (q.contains("berat") || q.contains("weight") || q.contains("status") || q.contains("gram") || q.contains("timbangan")) {

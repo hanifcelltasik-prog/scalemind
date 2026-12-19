@@ -175,6 +175,12 @@ class ScaleTransportManager(
     private var simProbeEnabled = true
 
     @Volatile
+    private var simStreamRateHz = 20
+
+    @Volatile
+    private var simStartedAtMs = System.currentTimeMillis()
+
+    @Volatile
     private var lastTelemetryLogMs = 0L
 
     override fun isBluetoothAvailable(): Boolean = bluetoothAdapter != null
@@ -549,6 +555,8 @@ class ScaleTransportManager(
     override fun startSimulatedScenario(scenario: SimulationScenario, probeConnected: Boolean) {
         disconnect()
         simProbeEnabled = probeConnected
+        simStreamRateHz = 20
+        simStartedAtMs = System.currentTimeMillis()
         activeSimScenario = scenario
         _simulationScenario.value = scenario
         simTareOffset = 0f
@@ -567,7 +575,12 @@ class ScaleTransportManager(
         activeJob = scope.launch {
             var tick = 0L
             while (isActive) {
-                val ts = tick * 50L
+                val periodMs = when (simStreamRateHz) {
+                    5 -> 200L
+                    10 -> 100L
+                    else -> 50L
+                }
+                val ts = tick * periodMs
                 val sample = BaristaSimulationGenerator.sample(activeSimScenario, tick)
                 currentSimRawMass = sample.rawMassGrams
                 val netMass = sample.rawMassGrams - simTareOffset
@@ -589,7 +602,7 @@ class ScaleTransportManager(
                 val frameBytes = "$prefix,\"cs\":\"$cs\"}\r\n".toByteArray(Charsets.UTF_8)
                 processChunk(frameBytes, frameBytes.size)
                 tick++
-                delay(50L) // 20 Hz
+                delay(periodMs)
             }
         }
     }
@@ -620,7 +633,10 @@ class ScaleTransportManager(
                     simCalibrated = false
                     simScaleFactor = 420.0f
                 }
-                ScaleCommand.SysInfo, is ScaleCommand.OtaBegin, ScaleCommand.OtaConfirm -> Unit
+                is ScaleCommand.StreamRate -> {
+                    simStreamRateHz = ScaleProtocolCodec.normalizeStreamRateHz(command.hz)
+                }
+                ScaleCommand.SysInfo, ScaleCommand.Ping, is ScaleCommand.LedPulse, is ScaleCommand.OtaBegin, ScaleCommand.OtaConfirm -> Unit
             }
             val cmdName = when (command) {
                 ScaleCommand.Tare -> "TARE"
@@ -629,19 +645,28 @@ class ScaleTransportManager(
                 is ScaleCommand.CalibrateTemperature -> "CAL_TEMP"
                 ScaleCommand.FactoryReset -> "FACTORY_RESET"
                 ScaleCommand.SysInfo -> "SYS_INFO"
+                ScaleCommand.Ping -> "PING"
+                is ScaleCommand.StreamRate -> "STREAM_RATE"
+                is ScaleCommand.LedPulse -> "LED_PULSE"
                 is ScaleCommand.OtaBegin -> "OTA_BEGIN"
                 ScaleCommand.OtaConfirm -> "OTA_CONFIRM"
             }
+            val nowMs = System.currentTimeMillis()
             val ack = AckFrame(
                 command = cmdName,
                 ok = true,
-                firmwareVersion = "1.0.0-sim",
+                firmwareVersion = "1.1.0-sim",
                 calibrated = simCalibrated,
                 partition = "ota_0",
                 scaleFactor = simScaleFactor,
                 zeroOffset = if (command == ScaleCommand.CalibrateZero) 10240L else null,
                 tempOffsetCelsius = simTempOffset,
-                timestampMs = System.currentTimeMillis(),
+                hx711Ready = true,
+                tempOk = simProbeEnabled,
+                rateHz = simStreamRateHz,
+                heapFreeBytes = 196_608L,
+                uptimeSeconds = ((nowMs - simStartedAtMs) / 1000L).coerceAtLeast(0L),
+                timestampMs = nowMs,
             )
             _lastAck.value = ack
             _acks.tryEmit(ack)
@@ -698,6 +723,7 @@ class ScaleTransportManager(
         }
         bleGatt = null
         bleRxChar = null
+        simStreamRateHz = 20
         reassembler.reset()
         _connectionState.value = ScaleConnectionState.Disconnected
     }

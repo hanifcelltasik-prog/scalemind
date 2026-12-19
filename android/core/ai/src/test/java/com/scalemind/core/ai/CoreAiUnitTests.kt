@@ -103,6 +103,17 @@ class CoreAiUnitTests {
         assertEquals("maker_calc_resin_ratio", OfflineCommandBackend.parseIntent("rasio resin 3:1")?.toolName)
         assertTrue(OfflineCommandBackend.parseIntent("kalibrasi ulang")!!.blockedReason != null)
         assertNotNull(OfflineCommandBackend.parseIntent("reset pabrik")?.blockedReason)
+        assertTrue(OfflineCommandBackend.parseIntent("calibrate now", lang = "en")!!.blockedReason!!.contains("For safety"))
+        assertEquals("scale_ping", OfflineCommandBackend.parseIntent("cek koneksi")?.toolName)
+        assertEquals("scale_ping", OfflineCommandBackend.parseIntent("ping scale", lang = "en")?.toolName)
+        assertEquals("scale_get_device_health", OfflineCommandBackend.parseIntent("cek kondisi perangkat timbangan")?.toolName)
+        assertEquals("scale_get_device_health", OfflineCommandBackend.parseIntent("device health", lang = "en")?.toolName)
+        val rate10 = OfflineCommandBackend.parseIntent("stream rate 10 hz")
+        assertEquals("scale_set_stream_rate", rate10?.toolName)
+        assertEquals(10, JSONObject(rate10!!.argsJson).getInt("hz"))
+        val save = OfflineCommandBackend.parseIntent("hemat daya")
+        assertEquals("scale_set_stream_rate", save?.toolName)
+        assertEquals(5, JSONObject(save!!.argsJson).getInt("hz"))
     }
 
     @Test

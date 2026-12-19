@@ -22,6 +22,7 @@ data class ScaleMindSettings(
     val aiBargeInEnabled: Boolean = true,
     val aiOverlayEnabled: Boolean = true,
     val aiTtsReadoutEnabled: Boolean = true,
+    val ledPulseSyncEnabled: Boolean = true,
     val thermalAlertThresholdC: Float = 60.0f,
 )
 
@@ -79,6 +80,10 @@ class ScaleSettingsStore(context: Context) {
         putBoolean(KEY_TTS_READOUT, enabled)
     }
 
+    fun setLedPulseSyncEnabled(enabled: Boolean) = update({ it.copy(ledPulseSyncEnabled = enabled) }) {
+        putBoolean(KEY_LED_PULSE_SYNC, enabled)
+    }
+
     fun setThermalAlertThresholdC(thresholdC: Float) =
         update({ it.copy(thermalAlertThresholdC = thresholdC.coerceIn(30f, 120f)) }) {
             putFloat(KEY_THERMAL_ALERT, thresholdC.coerceIn(30f, 120f))
@@ -107,6 +112,7 @@ class ScaleSettingsStore(context: Context) {
             aiBargeInEnabled = prefs.getBoolean(KEY_BARGE_IN, true),
             aiOverlayEnabled = prefs.getBoolean(KEY_OVERLAY, true),
             aiTtsReadoutEnabled = prefs.getBoolean(KEY_TTS_READOUT, true),
+            ledPulseSyncEnabled = prefs.getBoolean(KEY_LED_PULSE_SYNC, true),
             thermalAlertThresholdC = prefs.getFloat(KEY_THERMAL_ALERT, 60.0f),
         )
     }
@@ -124,6 +130,7 @@ class ScaleSettingsStore(context: Context) {
         private const val KEY_BARGE_IN = "barge_in"
         private const val KEY_OVERLAY = "overlay"
         private const val KEY_TTS_READOUT = "tts_readout"
+        private const val KEY_LED_PULSE_SYNC = "led_pulse_sync"
         private const val KEY_THERMAL_ALERT = "thermal_alert"
     }
 }
