@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="common_connected">Terhubung</string>
+    <string name="common_disconnected">Siaga</string>
+    <string name="common_stable">Stabil</string>
+    <string name="common_measuring">Mengukur</string>
+    <string name="common_probe_active">DS18B20 Aktif</string>
+    <string name="common_probe_detached">Probe Suhu Kosong</string>
+    <string name="common_cancel">Batal</string>
+    <string name="common_confirm">Konfirmasi</string>
+    <string name="common_save">Simpan</string>
+    <string name="common_clear">Hapus</string>
+</resources>

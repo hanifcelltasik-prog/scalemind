@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="agent_state_disconnected">Disconnected</string>
+    <string name="agent_state_idle">Ready</string>
+    <string name="agent_state_listening">Listening</string>
+    <string name="agent_state_thinking">Thinking</string>
+    <string name="agent_state_speaking">Speaking</string>
+    <string name="agent_state_alert">Alert</string>
+    <string name="agent_state_error">Error</string>
+    <string name="backend_offline">Offline Local</string>
+    <string name="backend_xiaozhi">XiaoZhi WS</string>
+    <string name="backend_gemini">Gemini 4 Live</string>
+    <string name="agent_confirm_title">Action Confirmation Required</string>
+    <string name="agent_btn_retry">Retry</string>
+    <string name="agent_btn_send">Send</string>
+    <string name="agent_btn_talk">Talk</string>
+    <string name="agent_btn_listening">Listening…</string>
+    <string name="agent_btn_stop">Stop</string>
+    <string name="agent_input_hint">Ask or command the scale…</string>
+    <string name="agent_empty_hint">Say or type: “tare”, “weight”, “temperature”, “switch to oz”, or “resin ratio 2:1”.</string>
+    <string name="agent_dock_hint">Tap to open AI assistant</string>
+    <string name="quick_tare">Tare</string>
+    <string name="quick_weight">Weight</string>
+    <string name="quick_temp">Temp</string>
+    <string name="quick_weight_cmd">what is the weight</string>
+    <string name="quick_temp_cmd">temperature</string>
+</resources>

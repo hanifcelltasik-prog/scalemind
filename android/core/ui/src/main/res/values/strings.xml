@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="common_connected">Connected</string>
+    <string name="common_disconnected">Standby</string>
+    <string name="common_stable">Stable</string>
+    <string name="common_measuring">Measuring</string>
+    <string name="common_probe_active">DS18B20 Active</string>
+    <string name="common_probe_detached">No Thermal Probe</string>
+    <string name="common_cancel">Cancel</string>
+    <string name="common_confirm">Confirm</string>
+    <string name="common_save">Save</string>
+    <string name="common_clear">Clear</string>
+</resources>

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <plurals name="cockpit_log_count">
+        <item quantity="one">%d saved measurement</item>
+        <item quantity="other">%d saved measurements</item>
+    </plurals>
+</resources>

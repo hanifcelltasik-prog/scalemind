@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="cockpit_tare">Tare</string>
+    <string name="cockpit_hold">Tahan</string>
+    <string name="cockpit_flow">Laju Alir (dm/dt)</string>
+    <string name="cockpit_timer">Pewaktu</string>
+    <string name="cockpit_skills_title">Skill AI Cepat</string>
+    <string name="skill_bakers">Baker\'s</string>
+    <string name="skill_resin">Resin 2:1</string>
+    <string name="skill_log">Catat</string>
+</resources>

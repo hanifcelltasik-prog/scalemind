@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="agent_state_disconnected">Terputus</string>
+    <string name="agent_state_idle">Siap</string>
+    <string name="agent_state_listening">Mendengarkan</string>
+    <string name="agent_state_thinking">Berpikir</string>
+    <string name="agent_state_speaking">Berbicara</string>
+    <string name="agent_state_alert">Peringatan</string>
+    <string name="agent_state_error">Galat</string>
+    <string name="backend_offline">Offline Lokal</string>
+    <string name="backend_xiaozhi">XiaoZhi WS</string>
+    <string name="backend_gemini">Gemini 4 Live</string>
+    <string name="agent_confirm_title">Perlu Konfirmasi Aksi</string>
+    <string name="agent_btn_retry">Ulang</string>
+    <string name="agent_btn_send">Kirim</string>
+    <string name="agent_btn_talk">Bicara</string>
+    <string name="agent_btn_listening">Mendengarkan…</string>
+    <string name="agent_btn_stop">Stop</string>
+    <string name="agent_input_hint">Tanya atau perintah timbangan…</string>
+    <string name="agent_empty_hint">Ucapkan atau ketik: “tare”, “berat”, “suhu”, “ganti ke oz”, atau “rasio resin 2:1”.</string>
+    <string name="agent_dock_hint">Ketuk untuk membuka asisten AI</string>
+    <string name="quick_tare">Tare</string>
+    <string name="quick_weight">Berat</string>
+    <string name="quick_temp">Suhu</string>
+    <string name="quick_weight_cmd">berapa beratnya</string>
+    <string name="quick_temp_cmd">suhu</string>
+</resources>

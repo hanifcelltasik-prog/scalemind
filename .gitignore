@@ -1,0 +1,54 @@
+# Android & Gradle build outputs / local config
+.gradle/
+**/build/
+local.properties
+.cxx/
+captures/
+*.apk
+*.aab
+*.ap_
+*.dex
+*.class
+
+# Signing keys & credentials (NEVER COMMIT)
+*.jks
+*.keystore
+keystore.properties
+signing.properties
+google-services.json
+google-services-*.json
+service-account*.json
+*.pem
+*.key
+*.p12
+*.pfx
+*.cer
+.env
+.env.*
+!.env.example
+
+# ESP-IDF generated outputs (commit sdkconfig.defaults instead)
+firmware/build/
+firmware/managed_components/
+firmware/dependencies.lock
+firmware/sdkconfig
+firmware/sdkconfig.old
+
+# Local databases & dumps
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+
+# Python & caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# IDE & OS metadata
+.idea/
+.vscode/
+*.iml
+.DS_Store
+Thumbs.db

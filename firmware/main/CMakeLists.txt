@@ -1,0 +1,20 @@
+idf_component_register(
+    SRCS
+        "app_main.c"
+        "bsp_hx711.c"
+        "metrology_engine.c"
+        "nvs_storage.c"
+        "bsp_ds18b20_rmt.c"
+        "bt_transport.c"
+    INCLUDE_DIRS
+        "include"
+    REQUIRES
+        driver
+        esp_driver_rmt
+        esp_driver_gpio
+        esp_timer
+        nvs_flash
+        app_update
+        esp_system
+        bt
+)

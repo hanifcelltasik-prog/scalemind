@@ -1,0 +1,299 @@
+package com.scalemind.core.ai.backend
+
+import com.scalemind.core.ai.contract.AgentBackend
+import com.scalemind.core.ai.contract.AgentBackendType
+import com.scalemind.core.ai.contract.AgentConfig
+import com.scalemind.core.ai.contract.AgentEmotion
+import com.scalemind.core.ai.contract.AgentEvent
+import com.scalemind.core.ai.contract.AgentState
+import com.scalemind.core.ai.contract.AgentTool
+import com.scalemind.core.ai.contract.ListenMode
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import org.json.JSONObject
+import java.util.Locale
+import java.util.UUID
+
+/**
+ * Pure deterministic bilingual (EN/ID) offline backend (< 150ms latency, $0 cost, 100% offline).
+ * Routes voice/text commands directly to ScaleToolRegistry and replies via local Android TextToSpeech.
+ */
+class OfflineCommandBackend : AgentBackend {
+    override val backendType: AgentBackendType = AgentBackendType.OFFLINE_LOCAL
+
+    private val _events = MutableSharedFlow<AgentEvent>(extraBufferCapacity = 64)
+    override val events: Flow<AgentEvent> = _events.asSharedFlow()
+
+    private var activeLang = "id"
+    private var pendingUserIntent: ParsedIntent? = null
+
+    override suspend fun connect(config: AgentConfig, tools: List<AgentTool>) {
+        activeLang = config.languageTag
+        _events.tryEmit(AgentEvent.StateChanged(AgentState.IDLE))
+        _events.tryEmit(AgentEvent.EmotionChanged(AgentEmotion.HAPPY))
+        val greeting = if (isId()) {
+            "Mode offline aktif. Bilang 'tare', 'berapa beratnya', 'suhu', 'ganti ke oz', atau 'timer mulai'."
+        } else {
+            "Offline mode ready. Say 'tare', 'weight', 'temperature', 'switch to oz', or 'start timer'."
+        }
+        _events.tryEmit(AgentEvent.AssistantTranscript(greeting))
+    }
+
+    override suspend fun startListening(mode: ListenMode) {
+        _events.tryEmit(AgentEvent.StateChanged(AgentState.LISTENING))
+        _events.tryEmit(AgentEvent.EmotionChanged(AgentEmotion.SURPRISED))
+    }
+
+    override suspend fun stopListening() {
+        _events.tryEmit(AgentEvent.StateChanged(AgentState.IDLE))
+    }
+
+    override suspend fun sendAudioPcm16(samples: ByteArray) {
+        // Offline backend relies on Android SpeechRecognizer or text input rather than raw PCM streaming.
+    }
+
+    override suspend fun sendTextMessage(text: String) {
+        val cleaned = text.trim()
+        if (cleaned.isEmpty()) return
+        _events.tryEmit(AgentEvent.UserTranscript(cleaned, isFinal = true))
+        _events.tryEmit(AgentEvent.StateChanged(AgentState.THINKING))
+        _events.tryEmit(AgentEvent.EmotionChanged(AgentEmotion.THINKING))
+
+        val intent = parseIntent(cleaned)
+        pendingUserIntent = intent
+        if (intent == null) {
+            val reply = if (isId()) {
+                "Maaf, perintah offline belum dikenali. Coba: tare, berat, suhu, ganti ke oz/gram/ml, mulai timer, atau rasio resin 2:1."
+            } else {
+                "Offline command not recognized. Try: tare, weight, temperature, switch to oz/g/ml, start timer, or resin ratio 2:1."
+            }
+            emitReply(reply, AgentEmotion.NEUTRAL)
+            return
+        }
+
+        if (intent.blockedReason != null) {
+            emitReply(intent.blockedReason, AgentEmotion.ALERT)
+            pendingUserIntent = null
+            return
+        }
+
+        _events.tryEmit(
+            AgentEvent.ToolCallRequested(
+                callId = "offline-${UUID.randomUUID()}",
+                toolName = intent.toolName,
+                argsJson = intent.argsJson,
+            ),
+        )
+    }
+
+    override suspend fun injectSystemContext(contextNote: String) {
+        if (contextNote.isBlank()) return
+        val alert = contextNote.contains("THERMAL", ignoreCase = true) ||
+            contextNote.contains("60", ignoreCase = true)
+        emitReply(contextNote, if (alert) AgentEmotion.ALERT else AgentEmotion.SURPRISED)
+    }
+
+    override suspend fun sendToolResult(callId: String, toolName: String, resultJson: String) {
+        val obj = runCatching { JSONObject(resultJson) }.getOrNull()
+        val ok = obj?.optBoolean("ok", true) ?: true
+        val reply = formatToolReply(toolName, obj, ok)
+        emitReply(reply, if (ok) AgentEmotion.HAPPY else AgentEmotion.ALERT)
+        pendingUserIntent = null
+    }
+
+    override suspend fun abort(reason: String) {
+        _events.tryEmit(AgentEvent.AudioOutputStopped)
+        _events.tryEmit(AgentEvent.StateChanged(AgentState.IDLE))
+        _events.tryEmit(AgentEvent.EmotionChanged(AgentEmotion.NEUTRAL))
+    }
+
+    override suspend fun disconnect() {
+        _events.tryEmit(AgentEvent.StateChanged(AgentState.DISCONNECTED))
+    }
+
+    private fun emitReply(text: String, emotion: AgentEmotion) {
+        _events.tryEmit(AgentEvent.EmotionChanged(emotion))
+        _events.tryEmit(AgentEvent.AssistantTranscript(text))
+        _events.tryEmit(AgentEvent.SpeakTextLocally(text))
+        _events.tryEmit(AgentEvent.StateChanged(if (emotion == AgentEmotion.ALERT) AgentState.ALERT else AgentState.IDLE))
+    }
+
+    private fun formatToolReply(toolName: String, obj: JSONObject?, ok: Boolean): String {
+        if (!ok || obj == null) {
+            val err = obj?.optString("message").orEmpty().ifBlank { obj?.optString("error").orEmpty() }
+            return if (isId()) "Gagal menjalankan $toolName: $err" else "Failed to run $toolName: $err"
+        }
+        return when (toolName) {
+            "scale_tare" -> if (isId()) "Timbangan sudah di-tare ke nol." else "Scale tared to zero."
+            "scale_get_status" -> {
+                val w = obj.optDouble("weight_g", 0.0)
+                val unit = obj.optString("unit", "g")
+                val stable = if (obj.optBoolean("stable", false)) {
+                    if (isId()) "stabil" else "stable"
+                } else {
+                    if (isId()) "dinamis" else "moving"
+                }
+                val temp = if (obj.has("temp_c") && !obj.isNull("temp_c")) {
+                    val t = obj.optDouble("temp_c")
+                    if (isId()) ", suhu %.1f derajat".format(Locale.US, t) else ", temp %.1f C".format(Locale.US, t)
+                } else ""
+                if (isId()) {
+                    "Berat saat ini %.2f gram (%s), status %s%s.".format(Locale.US, w, unit, stable, temp)
+                } else {
+                    "Current weight is %.2f grams (%s), %s%s.".format(Locale.US, w, unit, stable, temp)
+                }
+            }
+            "scale_set_unit" -> {
+                val unit = obj.optString("unit", "g")
+                if (isId()) "Satuan tampilan diubah ke $unit." else "Display unit changed to $unit."
+            }
+            "scale_hold_toggle" -> {
+                val held = obj.optBoolean("held", false)
+                if (isId()) {
+                    if (held) "Layar bobot dikunci (HOLD)." else "Layar bobot kembali live."
+                } else {
+                    if (held) "Weight display held." else "Weight display live."
+                }
+            }
+            "scale_timer_control" -> {
+                val action = obj.optString("action", "toggle")
+                if (isId()) "Timer: $action." else "Timer: $action."
+            }
+            "maker_get_thermal_risk" -> {
+                if (obj.isNull("temp_c")) {
+                    if (isId()) "Probe suhu DS18B20 tidak terpasang." else "DS18B20 thermal probe is not attached."
+                } else {
+                    val t = obj.optDouble("temp_c")
+                    val risk = obj.optString("risk", "NORMAL")
+                    if (isId()) {
+                        "Suhu %.1f °C, status risiko %s.".format(Locale.US, t, risk)
+                    } else {
+                        "Temperature %.1f °C, risk status %s.".format(Locale.US, t, risk)
+                    }
+                }
+            }
+            "maker_calc_resin_ratio" -> {
+                val a = obj.optDouble("part_a_g", 0.0)
+                val b = obj.optDouble("part_b_g", 0.0)
+                if (isId()) {
+                    "Untuk Part A %.1f g, tambahkan Part B %.1f g.".format(Locale.US, a, b)
+                } else {
+                    "For Part A %.1f g, add %.1f g of Part B.".format(Locale.US, a, b)
+                }
+            }
+            "culinary_scale_bakers_formula" -> {
+                val flour = obj.optDouble("flour_g", 0.0)
+                val water = obj.optDouble("water_g", 0.0)
+                val salt = obj.optDouble("salt_g", 0.0)
+                val yeast = obj.optDouble("yeast_g", 0.0)
+                if (isId()) {
+                    "Tepung %.0f g -> Air %.1f g, Garam %.1f g, Ragi %.1f g.".format(Locale.US, flour, water, salt, yeast)
+                } else {
+                    "Flour %.0f g -> Water %.1f g, Salt %.1f g, Yeast %.1f g.".format(Locale.US, flour, water, salt, yeast)
+                }
+            }
+            else -> obj.optString("summary").ifBlank { resultOrDefault(obj) }
+        }
+    }
+
+    private fun resultOrDefault(obj: JSONObject): String =
+        if (isId()) "Selesai: $obj" else "Done: $obj"
+
+    private fun isId(): Boolean = activeLang == "id" || activeLang == "in"
+
+    data class ParsedIntent(
+        val toolName: String,
+        val argsJson: String = "{}",
+        val blockedReason: String? = null,
+    )
+
+    companion object {
+        private val RATIO_REGEX = Regex("(\\d+(?:\\.\\d+)?)\\s*[:/]\\s*(\\d+(?:\\.\\d+)?)")
+        private val NUMBER_REGEX = Regex("(\\d+(?:\\.\\d+)?)")
+
+        fun parseIntent(input: String, lang: String = "id"): ParsedIntent? {
+            val q = input.trim().lowercase(Locale.US)
+            val isId = lang == "id" || lang == "in"
+
+            // Safety policy: explain refusal immediately for calibration / factory reset / OTA
+            if (q.contains("kalibrasi") || q.contains("calibrate") ||
+                q.contains("factory reset") || q.contains("reset pabrik") || q.contains("ota")
+            ) {
+                return ParsedIntent(
+                    toolName = "blocked",
+                    blockedReason = if (isId) {
+                        "Demi keamanan, kalibrasi, reset pabrik, dan OTA tidak boleh lewat suara. Gunakan menu Wizard Kalibrasi manual."
+                    } else {
+                        "For safety, calibration, factory reset, and OTA cannot run by voice. Use the manual Calibration Wizard."
+                    },
+                )
+            }
+
+            if (q.contains("tare") || q.contains("nolkan") || q.contains("nol kan") || q == "zero" || q.contains("kosongkan")) {
+                return ParsedIntent("scale_tare")
+            }
+
+            if (q.contains("hold") || q.contains("bekukan") || q.contains("kunci layar")) {
+                return ParsedIntent("scale_hold_toggle")
+            }
+
+            if (q.contains("ganti ke") || q.contains("ubah ke") || q.contains("unit") || q.contains("switch to") || q.contains("satuan")) {
+                val unit = when {
+                    q.contains("oz") || q.contains("ounce") || q.contains("ons") -> "oz"
+                    q.contains("lb") || q.contains("pound") || q.contains("pon") -> "lb"
+                    q.contains("ml") -> "ml"
+                    q.contains("gram") || q.contains(" g") || q.endsWith("g") -> "g"
+                    else -> null
+                }
+                if (unit != null) {
+                    return ParsedIntent("scale_set_unit", JSONObject().put("unit", unit).toString())
+                }
+            }
+
+            if (q.contains("timer") || q.contains("stopwatch") || q.contains("hitung mundur")) {
+                val action = when {
+                    q.contains("reset") || q.contains("ulang") -> "reset"
+                    q.contains("stop") || q.contains("pause") || q.contains("henti") || q.contains("jeda") -> "pause"
+                    else -> "start"
+                }
+                return ParsedIntent("scale_timer_control", JSONObject().put("action", action).toString())
+            }
+
+            if (q.contains("resin") || q.contains("epoxy")) {
+                val match = RATIO_REGEX.find(q)
+                val a = match?.groupValues?.get(1)?.toDoubleOrNull() ?: 2.0
+                val b = match?.groupValues?.get(2)?.toDoubleOrNull() ?: 1.0
+                return ParsedIntent(
+                    "maker_calc_resin_ratio",
+                    JSONObject().put("ratio_a", a).put("ratio_b", b).toString(),
+                )
+            }
+
+            if (q.contains("roti") || q.contains("tepung") || q.contains("baker") || q.contains("dough") || q.contains("hidrasi")) {
+                val hydr = NUMBER_REGEX.find(q)?.groupValues?.get(1)?.toDoubleOrNull() ?: 68.0
+                return ParsedIntent(
+                    "culinary_scale_bakers_formula",
+                    JSONObject().put("water_pct", hydr.coerceIn(30.0, 120.0)).toString(),
+                )
+            }
+
+            if (q.contains("suhu") || q.contains("temp") || q.contains("panas") || q.contains("thermal")) {
+                return ParsedIntent("maker_get_thermal_risk")
+            }
+
+            if (q.contains("berat") || q.contains("weight") || q.contains("status") || q.contains("gram") || q.contains("timbangan")) {
+                return ParsedIntent("scale_get_status")
+            }
+
+            if (q.contains("simpan") || q.contains("catat") || q.contains("log")) {
+                return ParsedIntent(
+                    "measurement_log_save",
+                    JSONObject().put("label", input.take(40)).put("category", "GENERAL").toString(),
+                )
+            }
+
+            return null
+        }
+    }
+}

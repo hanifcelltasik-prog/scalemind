@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="cockpit_tare">Tare</string>
+    <string name="cockpit_hold">Hold</string>
+    <string name="cockpit_flow">Flow Rate (dm/dt)</string>
+    <string name="cockpit_timer">Timer</string>
+    <string name="cockpit_skills_title">Quick AI Skills</string>
+    <string name="skill_bakers">Baker\'s</string>
+    <string name="skill_resin">Resin 2:1</string>
+    <string name="skill_log">Log</string>
+</resources>

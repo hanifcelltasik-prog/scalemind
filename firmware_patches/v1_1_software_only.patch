@@ -1,0 +1,237 @@
+--- a/firmware/main/include/metrology_shared.h
++++ b/firmware/main/include/metrology_shared.h
+@@ -49,6 +49,9 @@
+     atomic_bool temp_available;
+     atomic_int_least32_t temp_millic; // raw DS18B20 temperature * 1000
+ 
++    // v1.1 software-only LED override flag (GPIO 15 TEMP LED driven by AI Agent LED_PULSE)
++    atomic_bool led_temp_override;
++
+     // Lock-free command mailbox (Core 0 -> Core 1)
+     atomic_bool cmd_tare;
+     atomic_bool cmd_cal_zero;
+@@ -75,6 +78,7 @@
+     atomic_init(&g_metrology_shared.seq, 0);
+     atomic_init(&g_metrology_shared.temp_available, false);
+     atomic_init(&g_metrology_shared.temp_millic, 25000);
++    atomic_init(&g_metrology_shared.led_temp_override, false);
+     atomic_init(&g_metrology_shared.cmd_tare, false);
+     atomic_init(&g_metrology_shared.cmd_cal_zero, false);
+     atomic_init(&g_metrology_shared.cmd_cal, false);
+--- a/firmware/main/bsp_ds18b20_rmt.c
++++ b/firmware/main/bsp_ds18b20_rmt.c
+@@ -197,7 +197,7 @@
+     while (1) {
+         if (!onewire_reset_pulse()) {
+             atomic_store_explicit(&g_metrology_shared.temp_available, false, memory_order_release);
+-            gpio_set_level(PIN_LED_TEMP_PROBE, 0);
++            if (!atomic_load_explicit(&g_metrology_shared.led_temp_override, memory_order_acquire)) { gpio_set_level(PIN_LED_TEMP_PROBE, 0); }
+             vTaskDelay(pdMS_TO_TICKS(DS18B20_POLL_MS));
+             continue;
+         }
+@@ -208,7 +208,7 @@
+ 
+         if (!onewire_reset_pulse()) {
+             atomic_store_explicit(&g_metrology_shared.temp_available, false, memory_order_release);
+-            gpio_set_level(PIN_LED_TEMP_PROBE, 0);
++            if (!atomic_load_explicit(&g_metrology_shared.led_temp_override, memory_order_acquire)) { gpio_set_level(PIN_LED_TEMP_PROBE, 0); }
+             vTaskDelay(pdMS_TO_TICKS(DS18B20_POLL_MS - 750));
+             continue;
+         }
+@@ -234,14 +234,14 @@
+             if (millic >= -55000 && millic <= 125000) {
+                 atomic_store_explicit(&g_metrology_shared.temp_millic, millic, memory_order_release);
+                 atomic_store_explicit(&g_metrology_shared.temp_available, true, memory_order_release);
+-                gpio_set_level(PIN_LED_TEMP_PROBE, 1);
++                if (!atomic_load_explicit(&g_metrology_shared.led_temp_override, memory_order_acquire)) { gpio_set_level(PIN_LED_TEMP_PROBE, 1); }
+             } else {
+                 atomic_store_explicit(&g_metrology_shared.temp_available, false, memory_order_release);
+-                gpio_set_level(PIN_LED_TEMP_PROBE, 0);
++                if (!atomic_load_explicit(&g_metrology_shared.led_temp_override, memory_order_acquire)) { gpio_set_level(PIN_LED_TEMP_PROBE, 0); }
+             }
+         } else {
+             atomic_store_explicit(&g_metrology_shared.temp_available, false, memory_order_release);
+-            gpio_set_level(PIN_LED_TEMP_PROBE, 0);
++            if (!atomic_load_explicit(&g_metrology_shared.led_temp_override, memory_order_acquire)) { gpio_set_level(PIN_LED_TEMP_PROBE, 0); }
+         }
+ 
+         vTaskDelay(pdMS_TO_TICKS(DS18B20_POLL_MS - 750));
+--- a/firmware/main/bt_transport.c
++++ b/firmware/main/bt_transport.c
+@@ -20,6 +20,7 @@
+ #include "esp_ota_ops.h"
+ #include "esp_spp_api.h"
+ #include "esp_task_wdt.h"
++#include "esp_system.h"
+ #include "esp_timer.h"
+ #include "freertos/FreeRTOS.h"
+ #include "freertos/queue.h"
+@@ -28,7 +29,7 @@
+ 
+ static const char *TAG = "bt_transport";
+ static const char *DEVICE_NAME = "SmartScale-Pro";
+-static const char *FW_VERSION = "1.0.0";
++static const char *FW_VERSION = "1.1.0";
+ 
+ #define TELEMETRY_PERIOD_MS 50 // 20 Hz
+ #define RX_LINE_BUF_SIZE    192
+@@ -64,6 +65,18 @@
+ static atomic_uint_fast8_t s_adv_config_done = 0;
+ 
+ static bool s_ota_confirmed = false;
++
++// v1.1 software-only AI Agent extensions (zero hardware changes)
++typedef enum {
++    LED_MODE_IDLE = 0,
++    LED_MODE_LISTEN,
++    LED_MODE_THINK,
++    LED_MODE_ALERT,
++} ai_led_mode_t;
++
++static atomic_uint_fast8_t s_stream_rate_hz = 20;
++static atomic_uint_fast8_t s_bt_led_mode = LED_MODE_IDLE;
++static atomic_uint_fast8_t s_temp_led_mode = LED_MODE_IDLE;
+ 
+ typedef struct {
+     char buf[RX_LINE_BUF_SIZE];
+@@ -256,18 +269,46 @@
+     send_frame_bytes(tx, finalize_signed_frame(tx, sizeof(tx), n), true);
+ }
+ 
++static void send_ping_ack(void) {
++    char tx[TX_FRAME_BUF_SIZE];
++    uint64_t ts = (uint64_t)(esp_timer_get_time() / 1000LL);
++    uint32_t uptime_s = (uint32_t)(ts / 1000ULL);
++    uint32_t rate = atomic_load_explicit(&s_stream_rate_hz, memory_order_acquire);
++    uint32_t heap = esp_get_free_heap_size();
++    int n = snprintf(tx, sizeof(tx),
++                     "{\"ack\":\"PING\",\"ok\":true,\"uptime_s\":%lu,\"rate_hz\":%lu,\"heap_free\":%lu,\"ts\":%llu",
++                     (unsigned long)uptime_s,
++                     (unsigned long)rate,
++                     (unsigned long)heap,
++                     (unsigned long long)ts);
++    send_frame_bytes(tx, finalize_signed_frame(tx, sizeof(tx), n), true);
++}
++
++static void reset_v1_1_overrides(void) {
++    atomic_store_explicit(&s_stream_rate_hz, 20, memory_order_release);
++    atomic_store_explicit(&s_bt_led_mode, LED_MODE_IDLE, memory_order_release);
++    atomic_store_explicit(&s_temp_led_mode, LED_MODE_IDLE, memory_order_release);
++    atomic_store_explicit(&g_metrology_shared.led_temp_override, false, memory_order_release);
++}
++
+ static void send_sys_info(void) {
+     metrology_snapshot_t snap;
+     metrology_read_snapshot(&snap);
+     const esp_partition_t *running = esp_ota_get_running_partition();
+     const char *part_label = running ? running->label : "unknown";
++    bool temp_ok = atomic_load_explicit(&g_metrology_shared.temp_available, memory_order_acquire);
++    uint32_t rate = atomic_load_explicit(&s_stream_rate_hz, memory_order_acquire);
++    uint32_t heap = esp_get_free_heap_size();
+     char tx[TX_FRAME_BUF_SIZE];
+     uint64_t ts = (uint64_t)(esp_timer_get_time() / 1000LL);
+     int n = snprintf(tx, sizeof(tx),
+-                     "{\"ack\":\"SYS_INFO\",\"ok\":true,\"fw\":\"%s\",\"cal\":%s,\"hx711\":%s,\"raw\":%ld,\"scale\":%.2f,\"t_off\":%.2f,\"part\":\"%s\",\"ts\":%llu",
++                     "{\"ack\":\"SYS_INFO\",\"ok\":true,\"fw\":\"%s\",\"cal\":%s,\"hx711\":%s,\"temp_ok\":%s,\"rate_hz\":%lu,\"heap_free\":%lu,\"raw\":%ld,\"scale\":%.2f,\"t_off\":%.2f,\"part\":\"%s\",\"ts\":%llu",
+                      FW_VERSION,
+                      snap.calibrated ? "true" : "false",
+                      snap.hx711_ok ? "true" : "false",
++                     temp_ok ? "true" : "false",
++                     (unsigned long)rate,
++                     (unsigned long)heap,
+                      (long)snap.raw_adc,
+                      (double)snap.scale_factor,
+                      (double)snap.temp_offset_c,
+@@ -375,6 +416,43 @@
+     } else if (strcmp(cmd, "FACTORY_RESET") == 0) {
+         atomic_store_explicit(&g_metrology_shared.last_cmd_done, false, memory_order_release);
+         atomic_store_explicit(&g_metrology_shared.cmd_factory_reset, true, memory_order_release);
++    } else if (strcmp(cmd, "PING") == 0) {
++        send_ping_ack();
++    } else if (strcmp(cmd, "STREAM_RATE") == 0) {
++        float hz_f = 20.0f;
++        if (!extract_json_float_field(line, "hz", &hz_f)) {
++            send_ack("STREAM_RATE", false, "MISSING_HZ");
++        } else {
++            int hz = (int)lroundf(hz_f);
++            if (hz == 5 || hz == 10 || hz == 20) {
++                atomic_store_explicit(&s_stream_rate_hz, (uint8_t)hz, memory_order_release);
++                send_ack("STREAM_RATE", true, NULL);
++            } else {
++                send_ack("STREAM_RATE", false, "UNSUPPORTED_HZ");
++            }
++        }
++    } else if (strcmp(cmd, "LED_PULSE") == 0) {
++        char target[16];
++        char mode_str[16];
++        if (!extract_json_string_field(line, "target", target, sizeof(target)) ||
++            !extract_json_string_field(line, "mode", mode_str, sizeof(mode_str))) {
++            send_ack("LED_PULSE", false, "MISSING_LED_ARGS");
++        } else {
++            ai_led_mode_t m = LED_MODE_IDLE;
++            if (strcmp(mode_str, "LISTEN") == 0) m = LED_MODE_LISTEN;
++            else if (strcmp(mode_str, "THINK") == 0) m = LED_MODE_THINK;
++            else if (strcmp(mode_str, "ALERT") == 0) m = LED_MODE_ALERT;
++            if (strcmp(target, "BT") == 0) {
++                atomic_store_explicit(&s_bt_led_mode, (uint8_t)m, memory_order_release);
++                send_ack("LED_PULSE", true, NULL);
++            } else if (strcmp(target, "TEMP") == 0) {
++                atomic_store_explicit(&s_temp_led_mode, (uint8_t)m, memory_order_release);
++                atomic_store_explicit(&g_metrology_shared.led_temp_override, (m != LED_MODE_IDLE), memory_order_release);
++                send_ack("LED_PULSE", true, NULL);
++            } else {
++                send_ack("LED_PULSE", false, "INVALID_LED_TARGET");
++            }
++        }
+     } else if (strcmp(cmd, "SYS_INFO") == 0) {
+         send_sys_info();
+     } else if (strcmp(cmd, "OTA_CONFIRM") == 0) {
+@@ -411,7 +489,34 @@
+ static void update_bt_led(void) {
+     bool spp_conn = atomic_load_explicit(&s_spp_connected, memory_order_acquire);
+     uint16_t ble_conn = atomic_load_explicit(&s_ble_conn_id, memory_order_acquire);
+-    gpio_set_level(PIN_LED_BT_STATUS, (spp_conn || ble_conn != 0xFFFF) ? 1 : 0);
++    if (!spp_conn && ble_conn == 0xFFFF) {
++        reset_v1_1_overrides();
++        gpio_set_level(PIN_LED_BT_STATUS, 0);
++        return;
++    }
++    gpio_set_level(PIN_LED_BT_STATUS, 1);
++}
++
++static void service_ai_led_patterns(uint64_t now_ms) {
++    bool spp_conn = atomic_load_explicit(&s_spp_connected, memory_order_acquire);
++    uint16_t ble_conn = atomic_load_explicit(&s_ble_conn_id, memory_order_acquire);
++    if (spp_conn || ble_conn != 0xFFFF) {
++        ai_led_mode_t bm = (ai_led_mode_t)atomic_load_explicit(&s_bt_led_mode, memory_order_acquire);
++        if (bm == LED_MODE_LISTEN) {
++            gpio_set_level(PIN_LED_BT_STATUS, ((now_ms / 250ULL) & 1ULL) ? 1 : 0);
++        } else if (bm == LED_MODE_THINK) {
++            gpio_set_level(PIN_LED_BT_STATUS, ((now_ms / 500ULL) & 1ULL) ? 1 : 0);
++        } else if (bm == LED_MODE_ALERT) {
++            gpio_set_level(PIN_LED_BT_STATUS, ((now_ms / 100ULL) & 1ULL) ? 1 : 0);
++        } else {
++            gpio_set_level(PIN_LED_BT_STATUS, 1);
++        }
++    }
++    if (atomic_load_explicit(&g_metrology_shared.led_temp_override, memory_order_acquire)) {
++        ai_led_mode_t tm = (ai_led_mode_t)atomic_load_explicit(&s_temp_led_mode, memory_order_acquire);
++        uint64_t period = (tm == LED_MODE_ALERT) ? 100ULL : (tm == LED_MODE_LISTEN) ? 250ULL : 500ULL;
++        gpio_set_level(PIN_LED_TEMP_PROBE, ((now_ms / period) & 1ULL) ? 1 : 0);
++    }
+ }
+ 
+ static void spp_cb(esp_spp_cb_event_t event, esp_spp_cb_param_t *param) {
+@@ -655,7 +760,11 @@
+         size_t total = finalize_signed_frame(tx, sizeof(tx), prefix_len);
+         send_frame_bytes(tx, total, false);
+ 
+-        vTaskDelayUntil(&last_wake, pdMS_TO_TICKS(TELEMETRY_PERIOD_MS));
++        uint64_t now_ms = (uint64_t)(esp_timer_get_time() / 1000LL);
++        service_ai_led_patterns(now_ms);
++        uint32_t rate_hz = atomic_load_explicit(&s_stream_rate_hz, memory_order_acquire);
++        uint32_t period_ms = (rate_hz == 5U) ? 200U : (rate_hz == 10U) ? 100U : TELEMETRY_PERIOD_MS;
++        vTaskDelayUntil(&last_wake, pdMS_TO_TICKS(period_ms));
+     }
+ }
+ 

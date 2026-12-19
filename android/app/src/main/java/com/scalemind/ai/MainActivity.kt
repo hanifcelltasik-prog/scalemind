@@ -1,0 +1,428 @@
+package com.scalemind.ai
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Bundle
+import android.view.WindowManager
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AppCompatActivity
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.scalemind.core.ai.contract.AgentBackendType
+import com.scalemind.core.ai.contract.AgentConfig
+import com.scalemind.core.ai.contract.ListenMode
+import com.scalemind.core.data.entity.MeasurementLogEntity
+import com.scalemind.core.scalelink.permissions.BluetoothPermissionHelper
+import com.scalemind.core.scalelink.protocol.ScaleCommand
+import com.scalemind.core.scalelink.transport.ScaleConnectionState
+import com.scalemind.core.ui.components.SkeuoTactileButton
+import com.scalemind.core.ui.i18n.DynamicLocaleManager
+import com.scalemind.core.ui.i18n.ScaleFormatting
+import com.scalemind.core.ui.theme.LocalSkeuoColors
+import com.scalemind.core.ui.theme.ScaleMindSkeuoTheme
+import com.scalemind.feature.assistant.AssistantScreen
+import com.scalemind.feature.assistant.FloatingAgentMiniDock
+import com.scalemind.feature.cockpit.CockpitScreen
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import java.util.Locale
+
+private enum class MainTab { ASSISTANT, COCKPIT }
+
+class MainActivity : AppCompatActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val app = application as ScaleMindApplication
+        setContent {
+            val settings by app.settingsStore.settings.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
+
+            LaunchedEffect(settings.keepScreenOn) {
+                if (settings.keepScreenOn) {
+                    window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                } else {
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                }
+            }
+
+            ScaleMindSkeuoTheme(mode = settings.themeMode) {
+                ScaleMindShell(app)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ScaleMindShell(app: ScaleMindApplication) {
+    val colors = LocalSkeuoColors.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    val settings by app.settingsStore.settings.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
+    val connState by app.transport.connectionState.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
+    val latestFrame by app.transport.telemetry.collectAsStateWithLifecycle(initialValue = null, context = Dispatchers.Main.immediate)
+    val lastAck by app.transport.lastAck.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
+    val devices by app.transport.discoveredDevices.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
+    val isScanning by app.transport.isScanning.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
+
+    val agentState by app.agentController.state.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
+    val agentEmotion by app.agentController.emotion.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
+    val agentBackend by app.agentController.backendType.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
+    val transcript by app.agentController.transcript.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
+    val pendingConfirm by app.agentController.pendingConfirmation.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
+    val isMicCapturing by app.agentController.isMicCapturing.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
+    val agentError by app.agentController.lastError.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
+    val inputLevel by app.agentController.audioPipeline.inputLevel.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
+    val outputLevel by app.agentController.audioPipeline.outputLevel.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
+    val recentLogs by app.database.measurementLogDao().observeRecent(30)
+        .collectAsStateWithLifecycle(initialValue = emptyList(), context = Dispatchers.Main.immediate)
+
+    var activeTab by rememberSaveable { mutableStateOf(MainTab.ASSISTANT) }
+    var showBt by rememberSaveable { mutableStateOf(false) }
+    var showCal by rememberSaveable { mutableStateOf(false) }
+    var showSettings by rememberSaveable { mutableStateOf(false) }
+    var unit by rememberSaveable(settings.defaultUnit) { mutableStateOf(settings.defaultUnit) }
+    var isHeld by rememberSaveable { mutableStateOf(false) }
+    var heldWeight by rememberSaveable { mutableFloatStateOf(0f) }
+    var timerRunning by rememberSaveable { mutableStateOf(false) }
+    var timerElapsedMs by rememberSaveable { mutableLongStateOf(0L) }
+    var flowRateGs by remember { mutableFloatStateOf(0f) }
+    val flowEstimator = remember { FlowRateEstimator(0.05f) }
+
+    val isConnected = connState is ScaleConnectionState.Connected
+    val liveWeight = if (isConnected) (latestFrame?.weightGrams ?: 0f) else 0f
+    val liveTemp = if (isConnected) latestFrame?.temperatureCelsius else null
+    val isStable = isConnected && latestFrame?.isStable == true
+    val displayWeight = if (isHeld) heldWeight else liveWeight
+    val isThermalAlert = liveTemp != null && liveTemp >= settings.thermalAlertThresholdC
+
+    val micDeniedMsg = stringResource(R.string.mic_perm_denied)
+    val audioPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) app.agentController.startVoiceCapture(ListenMode.AUTO)
+        else Toast.makeText(context, micDeniedMsg, Toast.LENGTH_LONG).show()
+    }
+    val btPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        app.transport.refreshBondedDevices()
+    }
+
+    val connectConfiguredAgent: () -> Unit = {
+        val type = AgentBackendType.fromName(settings.aiBackendName)
+        app.agentController.ttsReadoutEnabled = settings.aiTtsReadoutEnabled
+        app.agentController.bargeInEnabled = settings.aiBargeInEnabled
+        app.agentController.syncLanguage()
+        app.agentController.connect(
+            AgentConfig(
+                backendType = type,
+                languageTag = DynamicLocaleManager.activeLanguageTag(),
+                xiaozhiServerUrl = settings.xiaozhiServerUrl,
+                xiaozhiBearerToken = app.credentialStore.getXiaozhiBearerToken(),
+                geminiApiKey = app.credentialStore.getGeminiApiKey(),
+                geminiModel = settings.geminiModel,
+                geminiVoiceName = settings.geminiVoiceName,
+            ),
+        )
+    }
+
+    // Wire MCP / AI tools once
+    LaunchedEffect(Unit) {
+        val registry = app.agentController.toolRegistry
+        if (registry.allTools().isEmpty()) {
+            registry.registerAll(
+                SmartScaleToolAdapters.createAll(
+                    snapshotProvider = {
+                        LiveScaleSnapshot(
+                            connected = connState is ScaleConnectionState.Connected,
+                            weightGrams = displayWeight,
+                            tempCelsius = liveTemp,
+                            isStable = isStable,
+                            flowRateGs = flowRateGs,
+                            unit = unit,
+                            isHeld = isHeld,
+                            timerRunning = timerRunning,
+                            thermalThresholdC = settings.thermalAlertThresholdC,
+                        )
+                    },
+                    transport = app.transport,
+                    database = app.database,
+                    onSetUnit = { unit = it },
+                    onToggleHold = {
+                        if (!isHeld) heldWeight = liveWeight
+                        isHeld = !isHeld
+                        isHeld
+                    },
+                    onTimerAction = { action ->
+                        when (action.lowercase(Locale.US)) {
+                            "start" -> timerRunning = true
+                            "pause", "stop" -> timerRunning = false
+                            "reset" -> {
+                                timerRunning = false
+                                timerElapsedMs = 0L
+                            }
+                        }
+                    },
+                ),
+            )
+        }
+        connectConfiguredAgent()
+    }
+
+    // Flow rate estimator & proactive thermal alert hook
+    LaunchedEffect(isConnected, app.transport.telemetry) {
+        if (isConnected) {
+            app.transport.telemetry.collect { frame ->
+                flowRateGs = flowEstimator.pushAndCompute(frame.weightGrams)
+                frame.temperatureCelsius?.let { t ->
+                    app.agentController.notifyThermalAlertIfNeeded(t, settings.thermalAlertThresholdC)
+                }
+            }
+        } else {
+            flowEstimator.reset()
+            flowRateGs = 0f
+        }
+    }
+
+    LaunchedEffect(timerRunning) {
+        while (timerRunning && isActive) {
+            delay(100L)
+            timerElapsedMs += 100L
+        }
+    }
+
+    BackHandler(enabled = showBt || showCal || showSettings) {
+        showBt = false
+        showCal = false
+        showSettings = false
+    }
+
+    val toggleMic: () -> Unit = {
+        if (isMicCapturing) {
+            app.agentController.stopVoiceCapture()
+        } else {
+            val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+                PackageManager.PERMISSION_GRANTED
+            if (granted) {
+                app.agentController.startVoiceCapture(ListenMode.AUTO)
+            } else {
+                audioPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            }
+        }
+    }
+
+    val locale = Locale.getDefault()
+    val formattedWeight = ScaleFormatting.formatWeight(displayWeight, unit, locale)
+    val formattedTemp = liveTemp?.let { ScaleFormatting.formatTemperature(it, locale) }
+    val timerSec = timerElapsedMs / 1000L
+    val timerFormatted = String.format(Locale.US, "%02d:%02d.%d", timerSec / 60, timerSec % 60, (timerElapsedMs % 1000L) / 100L)
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(colors.chassisBackground)
+            .safeDrawingPadding(),
+    ) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            // Top Instrument Bar
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                SkeuoTactileButton(
+                    label = stringResource(R.string.tab_assistant),
+                    onClick = { activeTab = MainTab.ASSISTANT },
+                    selected = activeTab == MainTab.ASSISTANT,
+                    accentColor = colors.accentCyan,
+                    height = 36.dp,
+                )
+                SkeuoTactileButton(
+                    label = stringResource(R.string.tab_cockpit),
+                    onClick = { activeTab = MainTab.COCKPIT },
+                    selected = activeTab == MainTab.COCKPIT,
+                    accentColor = colors.ledEmeraldActive,
+                    height = 36.dp,
+                )
+                Spacer(Modifier.weight(1f))
+                SkeuoTactileButton(
+                    label = stringResource(R.string.bt_label),
+                    onClick = {
+                        app.transport.refreshBondedDevices()
+                        showBt = true
+                    },
+                    selected = isConnected,
+                    accentColor = if (isConnected) colors.ledEmeraldActive else colors.ledAmberThermal,
+                    height = 36.dp,
+                )
+                SkeuoTactileButton(
+                    label = stringResource(R.string.cal_label),
+                    onClick = { showCal = true },
+                    height = 36.dp,
+                )
+                SkeuoTactileButton(
+                    label = stringResource(R.string.set_label),
+                    onClick = { showSettings = true },
+                    height = 36.dp,
+                )
+            }
+
+            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                when (activeTab) {
+                    MainTab.ASSISTANT -> AssistantScreen(
+                        state = agentState,
+                        emotion = agentEmotion,
+                        backendType = agentBackend,
+                        audioLevel = maxOf(inputLevel, outputLevel),
+                        isMicCapturing = isMicCapturing,
+                        transcript = transcript,
+                        pendingConfirmation = pendingConfirm,
+                        lastError = agentError,
+                        formattedWeight = formattedWeight,
+                        unitSymbol = unit.symbol,
+                        formattedTemp = formattedTemp,
+                        isScaleConnected = isConnected,
+                        onToggleMic = toggleMic,
+                        onAbort = { app.agentController.abort() },
+                        onSendText = { app.agentController.sendText(it) },
+                        onResolveConfirmation = { app.agentController.resolveConfirmation(it) },
+                        onReconnectBackend = connectConfiguredAgent,
+                        onDismissError = { app.agentController.clearError() },
+                    )
+                    MainTab.COCKPIT -> Column(modifier = Modifier.fillMaxSize()) {
+                        CockpitScreen(
+                            formattedWeight = formattedWeight,
+                            unitSymbol = unit.symbol,
+                            liveWeightGrams = displayWeight,
+                            formattedTemp = formattedTemp,
+                            isThermalAlert = isThermalAlert,
+                            flowRateGs = flowRateGs,
+                            isStable = isStable,
+                            isConnected = isConnected,
+                            isHeld = isHeld,
+                            timerFormatted = timerFormatted,
+                            timerRunning = timerRunning,
+                            recentLogs = recentLogs,
+                            onTare = {
+                                scope.launch { app.transport.sendCommand(ScaleCommand.Tare) }
+                                flowEstimator.reset()
+                                flowRateGs = 0f
+                            },
+                            onToggleHold = {
+                                if (!isHeld) heldWeight = liveWeight
+                                isHeld = !isHeld
+                            },
+                            onNextUnit = { unit = unit.next() },
+                            onToggleTimer = { timerRunning = !timerRunning },
+                            onResetTimer = {
+                                timerRunning = false
+                                timerElapsedMs = 0L
+                            },
+                            onSaveLog = { cat ->
+                                scope.launch(Dispatchers.IO) {
+                                    app.database.measurementLogDao().insert(
+                                        MeasurementLogEntity(
+                                            category = cat,
+                                            label = "Scale Log",
+                                            weightGrams = displayWeight,
+                                            tempCelsius = liveTemp,
+                                            loggedAtMs = System.currentTimeMillis(),
+                                        ),
+                                    )
+                                }
+                            },
+                            onAskAiSkill = { cmd ->
+                                activeTab = MainTab.ASSISTANT
+                                app.agentController.sendText(cmd)
+                            },
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (settings.aiOverlayEnabled) {
+                            FloatingAgentMiniDock(
+                                state = agentState,
+                                isMicCapturing = isMicCapturing,
+                                lastSnippet = transcript.lastOrNull()?.text,
+                                onOpenAssistant = { activeTab = MainTab.ASSISTANT },
+                                onToggleMic = toggleMic,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (showBt) {
+            BluetoothOverlayScreen(
+                connectionState = connState,
+                devices = devices,
+                isScanning = isScanning,
+                hasBtPermissions = BluetoothPermissionHelper.hasAllPermissions(context),
+                onRequestBtPermissions = {
+                    btPermLauncher.launch(BluetoothPermissionHelper.requiredPermissions().toTypedArray())
+                },
+                onStartScan = { app.transport.startDiscovery() },
+                onStopScan = { app.transport.stopDiscovery() },
+                onConnectSpp = { app.transport.connectSpp(it) },
+                onConnectBle = { app.transport.connectBle(it) },
+                onStartSim = { app.transport.startSimulatedScenario(it, probeConnected = true) },
+                onDisconnect = { app.transport.disconnect() },
+                onClose = {
+                    app.transport.stopDiscovery()
+                    showBt = false
+                },
+            )
+        }
+
+        if (showCal) {
+            CalibrationOverlayScreen(
+                lastAck = lastAck,
+                onSendCommand = { cmd -> scope.launch { app.transport.sendCommand(cmd) } },
+                onClose = { showCal = false },
+            )
+        }
+
+        if (showSettings) {
+            SettingsOverlayScreen(
+                settings = settings,
+                settingsStore = app.settingsStore,
+                credentialStore = app.credentialStore,
+                onReconnectAgent = connectConfiguredAgent,
+                onClearChat = {
+                    app.agentController.clearTranscript()
+                    scope.launch(Dispatchers.IO) { app.database.agentMessageDao().clearAll() }
+                },
+                onClose = { showSettings = false },
+            )
+        }
+    }
+}

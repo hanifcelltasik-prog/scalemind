@@ -1,0 +1,129 @@
+package com.scalemind.core.ui.settings
+
+import android.content.Context
+import android.content.SharedPreferences
+import com.scalemind.core.ui.haptics.HapticGuard
+import com.scalemind.core.ui.i18n.MassUnit
+import com.scalemind.core.ui.theme.InstrumentThemeMode
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+
+data class ScaleMindSettings(
+    val themeMode: InstrumentThemeMode = InstrumentThemeMode.DARKROOM_CARBON,
+    val defaultUnit: MassUnit = MassUnit.GRAMS,
+    val hapticEnabled: Boolean = true,
+    val keepScreenOn: Boolean = true,
+    val aiBackendName: String = "OFFLINE_LOCAL",
+    val xiaozhiServerUrl: String = "",
+    val geminiModel: String = "gemini-4-live",
+    val geminiVoiceName: String = "Aoede",
+    val aiBargeInEnabled: Boolean = true,
+    val aiOverlayEnabled: Boolean = true,
+    val aiTtsReadoutEnabled: Boolean = true,
+    val thermalAlertThresholdC: Float = 60.0f,
+)
+
+class ScaleSettingsStore(context: Context) {
+    private val prefs: SharedPreferences =
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    private val _settings = MutableStateFlow(load()).also {
+        HapticGuard.enabled = it.value.hapticEnabled
+    }
+    val settings: StateFlow<ScaleMindSettings> = _settings.asStateFlow()
+
+    fun setThemeMode(mode: InstrumentThemeMode) = update({ it.copy(themeMode = mode) }) {
+        putString(KEY_THEME, mode.name)
+    }
+
+    fun setDefaultUnit(unit: MassUnit) = update({ it.copy(defaultUnit = unit) }) {
+        putString(KEY_UNIT, unit.name)
+    }
+
+    fun setHapticEnabled(enabled: Boolean) {
+        HapticGuard.enabled = enabled
+        update({ it.copy(hapticEnabled = enabled) }) { putBoolean(KEY_HAPTIC, enabled) }
+    }
+
+    fun setKeepScreenOn(enabled: Boolean) = update({ it.copy(keepScreenOn = enabled) }) {
+        putBoolean(KEY_KEEP_SCREEN_ON, enabled)
+    }
+
+    fun setAiBackendName(name: String) = update({ it.copy(aiBackendName = name) }) {
+        putString(KEY_AI_BACKEND, name)
+    }
+
+    fun setXiaozhiServerUrl(url: String) = update({ it.copy(xiaozhiServerUrl = url.trim()) }) {
+        putString(KEY_XZ_URL, url.trim())
+    }
+
+    fun setGeminiModel(model: String) = update({ it.copy(geminiModel = model.trim().ifEmpty { "gemini-4-live" }) }) {
+        putString(KEY_GEMINI_MODEL, model.trim().ifEmpty { "gemini-4-live" })
+    }
+
+    fun setGeminiVoiceName(voice: String) = update({ it.copy(geminiVoiceName = voice.trim().ifEmpty { "Aoede" }) }) {
+        putString(KEY_GEMINI_VOICE, voice.trim().ifEmpty { "Aoede" })
+    }
+
+    fun setAiBargeInEnabled(enabled: Boolean) = update({ it.copy(aiBargeInEnabled = enabled) }) {
+        putBoolean(KEY_BARGE_IN, enabled)
+    }
+
+    fun setAiOverlayEnabled(enabled: Boolean) = update({ it.copy(aiOverlayEnabled = enabled) }) {
+        putBoolean(KEY_OVERLAY, enabled)
+    }
+
+    fun setAiTtsReadoutEnabled(enabled: Boolean) = update({ it.copy(aiTtsReadoutEnabled = enabled) }) {
+        putBoolean(KEY_TTS_READOUT, enabled)
+    }
+
+    fun setThermalAlertThresholdC(thresholdC: Float) =
+        update({ it.copy(thermalAlertThresholdC = thresholdC.coerceIn(30f, 120f)) }) {
+            putFloat(KEY_THERMAL_ALERT, thresholdC.coerceIn(30f, 120f))
+        }
+
+    private fun update(
+        transform: (ScaleMindSettings) -> ScaleMindSettings,
+        persist: SharedPreferences.Editor.() -> Unit,
+    ) {
+        _settings.update(transform)
+        prefs.edit().apply(persist).apply()
+    }
+
+    private fun load(): ScaleMindSettings {
+        val themeRaw = prefs.getString(KEY_THEME, InstrumentThemeMode.DARKROOM_CARBON.name)
+        val unitRaw = prefs.getString(KEY_UNIT, MassUnit.GRAMS.name)
+        return ScaleMindSettings(
+            themeMode = InstrumentThemeMode.entries.firstOrNull { it.name == themeRaw } ?: InstrumentThemeMode.DARKROOM_CARBON,
+            defaultUnit = MassUnit.entries.firstOrNull { it.name == unitRaw } ?: MassUnit.GRAMS,
+            hapticEnabled = prefs.getBoolean(KEY_HAPTIC, true),
+            keepScreenOn = prefs.getBoolean(KEY_KEEP_SCREEN_ON, true),
+            aiBackendName = prefs.getString(KEY_AI_BACKEND, "OFFLINE_LOCAL") ?: "OFFLINE_LOCAL",
+            xiaozhiServerUrl = prefs.getString(KEY_XZ_URL, "") ?: "",
+            geminiModel = prefs.getString(KEY_GEMINI_MODEL, "gemini-4-live") ?: "gemini-4-live",
+            geminiVoiceName = prefs.getString(KEY_GEMINI_VOICE, "Aoede") ?: "Aoede",
+            aiBargeInEnabled = prefs.getBoolean(KEY_BARGE_IN, true),
+            aiOverlayEnabled = prefs.getBoolean(KEY_OVERLAY, true),
+            aiTtsReadoutEnabled = prefs.getBoolean(KEY_TTS_READOUT, true),
+            thermalAlertThresholdC = prefs.getFloat(KEY_THERMAL_ALERT, 60.0f),
+        )
+    }
+
+    companion object {
+        private const val PREFS_NAME = "scalemind_settings"
+        private const val KEY_THEME = "theme"
+        private const val KEY_UNIT = "unit"
+        private const val KEY_HAPTIC = "haptic"
+        private const val KEY_KEEP_SCREEN_ON = "keep_screen_on"
+        private const val KEY_AI_BACKEND = "ai_backend"
+        private const val KEY_XZ_URL = "xz_url"
+        private const val KEY_GEMINI_MODEL = "gemini_model"
+        private const val KEY_GEMINI_VOICE = "gemini_voice"
+        private const val KEY_BARGE_IN = "barge_in"
+        private const val KEY_OVERLAY = "overlay"
+        private const val KEY_TTS_READOUT = "tts_readout"
+        private const val KEY_THERMAL_ALERT = "thermal_alert"
+    }
+}

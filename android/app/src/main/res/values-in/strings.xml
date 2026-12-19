@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">ScaleMind AI</string>
+    <string name="tab_assistant">Asisten</string>
+    <string name="tab_cockpit">Kokpit</string>
+    <string name="bt_label">BT</string>
+    <string name="cal_label">KAL</string>
+    <string name="set_label">SET</string>
+    <string name="bt_sheet_title">Koneksi Timbangan (ESP32)</string>
+    <string name="bt_start_scan">Pindai</string>
+    <string name="bt_stop_scan">Stop</string>
+    <string name="bt_disconnect">Putuskan</string>
+    <string name="bt_sim_title">Simulasi Tanpa Hardware</string>
+    <string name="bt_perm_needed">Izin Bluetooth diperlukan untuk memindai/terhubung.</string>
+    <string name="cal_title">Wizard Kalibrasi Manual</string>
+    <string name="cal_safety_note">Kalibrasi perangkat keras &amp; reset pabrik sengaja diblokir dari kendali suara AI.</string>
+    <string name="cal_zero_btn">Kalibrasi Nol (Kosong)</string>
+    <string name="cal_span_btn">Kalibrasi Span (500 g)</string>
+    <string name="cal_sysinfo_btn">Baca SYS_INFO</string>
+    <string name="cal_reset_btn">Reset Pabrik</string>
+    <string name="settings_title">Pengaturan</string>
+    <string name="settings_theme">Tema Instrumen</string>
+    <string name="settings_lang">Bahasa</string>
+    <string name="settings_ai_section">Backend Suara AI (Opsi C)</string>
+    <string name="settings_xz_url">URL WebSocket XiaoZhi (wss://...)</string>
+    <string name="settings_xz_token">Token Bearer XiaoZhi (Terenkripsi)</string>
+    <string name="settings_gemini_key">API Key / Token Gemini (Terenkripsi)</string>
+    <string name="settings_save_connect">Simpan &amp; Hubungkan Agen</string>
+    <string name="settings_clear_chat">Hapus Riwayat Chat Agen</string>
+    <string name="settings_tts">Suara TTS Lokal</string>
+    <string name="settings_barge_in">Interupsi Suara (Barge-In)</string>
+    <string name="settings_overlay">Mini Dock AI di Kokpit</string>
+    <string name="settings_keep_on">Layar Tetap Menyala</string>
+    <string name="settings_close">Tutup</string>
+    <string name="mic_perm_denied">Izin mikrofon ditolak. Anda tetap bisa mengontrol ScaleMind AI lewat teks.</string>
+</resources>
