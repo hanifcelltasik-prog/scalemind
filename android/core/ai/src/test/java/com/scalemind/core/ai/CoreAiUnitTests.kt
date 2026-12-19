@@ -18,7 +18,10 @@ import com.scalemind.core.ai.mcp.ToolExecutionOutcome
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.take
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.runTest
+import okio.ByteString.Companion.encodeUtf8
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -152,5 +155,94 @@ class CoreAiUnitTests {
         val tc = tcDeferred.await() as AgentEvent.ToolCallRequested
         assertEquals("fn1", tc.callId)
         assertEquals("scale_tare", tc.toolName)
+    }
+
+    @Test
+    fun geminiLiveHandlesBinaryWebSocketFrames() = runTest {
+        val backend = GeminiLiveBackend(base64Encoder = { "" }, base64Decoder = { byteArrayOf(1, 2, 3, 4) }, logger = {})
+        val setupDef = async(start = CoroutineStart.UNDISPATCHED) { backend.events.first { it is AgentEvent.StateChanged } }
+        backend.handleIncomingBinary("{\"setupComplete\":{}}".encodeUtf8())
+        assertEquals(AgentState.IDLE, (setupDef.await() as AgentEvent.StateChanged).state)
+
+        val audioDef = async(start = CoroutineStart.UNDISPATCHED) { backend.events.first { it is AgentEvent.AudioPcmOut } }
+        val payload = "{\"serverContent\":{\"outputTranscription\":{\"text\":\"Halo!\"},\"modelTurn\":{\"parts\":[{\"inlineData\":{\"mimeType\":\"audio/pcm;rate=24000\",\"data\":\"AQIDBA==\"}}]},\"turnComplete\":true}}"
+        backend.handleIncomingBinary(payload.encodeUtf8())
+        assertEquals(4, (audioDef.await() as AgentEvent.AudioPcmOut).pcm24kMonoLe.size)
+    }
+
+    @Test
+    fun geminiLiveHandlesCombinedToolCallAndServerContent() = runTest {
+        val backend = GeminiLiveBackend(base64Encoder = { "" }, base64Decoder = { ByteArray(0) }, logger = {})
+        val eventsDef = async(start = CoroutineStart.UNDISPATCHED) {
+            backend.events.take(3).toList()
+        }
+        val combined = """
+            {
+              "toolCall": { "functionCalls": [{ "id": "t1", "name": "scale_get_status", "args": {} }] },
+              "serverContent": { "outputTranscription": { "text": "Checking weight..." } }
+            }
+        """.trimIndent()
+        backend.handleServerMessage(combined)
+        val emitted = eventsDef.await()
+        assertTrue(emitted.any { it is AgentEvent.ToolCallRequested })
+        assertTrue(emitted.any { it is AgentEvent.AssistantTranscript && it.text == "Checking weight..." })
+    }
+
+    @Test
+    fun geminiLiveEphemeralTokenUsesConstrainedEndpointAndEncodesCredential() {
+        val ephUrl = GeminiLiveProtocolCodec.buildEndpointUrl("auth_tokens/abc+def=1", isEphemeralToken = true)
+        assertTrue(ephUrl.contains("BidiGenerateContentConstrained?access_token="))
+        assertTrue(ephUrl.contains("auth_tokens%2Fabc%2Bdef%3D1"))
+
+        val keyUrl = GeminiLiveProtocolCodec.buildEndpointUrl("AIza key+test", isEphemeralToken = false)
+        assertTrue(keyUrl.contains("BidiGenerateContent?key="))
+        assertTrue(keyUrl.contains("AIza+key%2Btest"))
+    }
+
+    @Test
+    fun geminiLiveSurfacesNonNormalCloseCodeAsError() = runTest {
+        val backend = GeminiLiveBackend(logger = {})
+        val errDef = async(start = CoroutineStart.UNDISPATCHED) { backend.events.first { it is AgentEvent.Error } }
+        backend.handleSocketClosed(1008, "API key not valid")
+        val err = errDef.await() as AgentEvent.Error
+        assertTrue(err.message.contains("1008"))
+        assertTrue(err.message.contains("API key not valid"))
+    }
+
+    @Test
+    fun geminiLiveParsesInteractionStatusAndErrorPayload() = runTest {
+        val backend = GeminiLiveBackend(logger = {})
+        val errDef = async(start = CoroutineStart.UNDISPATCHED) { backend.events.first { it is AgentEvent.Error } }
+        backend.handleServerMessage("{\"error\":{\"code\":400,\"message\":\"Invalid model\"}}")
+        val err = errDef.await() as AgentEvent.Error
+        assertTrue(err.message.contains("400"))
+        assertTrue(err.message.contains("Invalid model"))
+
+        val idleDef = async(start = CoroutineStart.UNDISPATCHED) { backend.events.first { it is AgentEvent.StateChanged } }
+        backend.handleServerMessage("{\"serverContent\":{\"interactionStatus\":\"IDLE\",\"turnComplete\":true}}")
+        assertEquals(AgentState.IDLE, (idleDef.await() as AgentEvent.StateChanged).state)
+
+        val progDef = async(start = CoroutineStart.UNDISPATCHED) { backend.events.first { it is AgentEvent.StateChanged } }
+        backend.handleServerMessage("{\"serverContent\":{\"interactionStatus\":\"IN_PROGRESS\"}}")
+        assertEquals(AgentState.THINKING, (progDef.await() as AgentEvent.StateChanged).state)
+    }
+
+    @Test
+    fun geminiLiveStartListeningBeforeSetupEmitsError() = runTest {
+        val backend = GeminiLiveBackend(logger = {})
+        val errDef = async(start = CoroutineStart.UNDISPATCHED) { backend.events.first { it is AgentEvent.Error } }
+        backend.startListening(com.scalemind.core.ai.contract.ListenMode.AUTO)
+        assertTrue((errDef.await() as AgentEvent.Error).message.contains("still connecting"))
+    }
+
+    @Test
+    fun geminiLiveHandlesInactivityCloseGracefully() = runTest {
+        val backend = GeminiLiveBackend(logger = {})
+        val eventsDef = async(start = CoroutineStart.UNDISPATCHED) { backend.events.take(3).toList() }
+        backend.handleSocketClosed(1008, "Session closed due to client inactivity.")
+        val emitted = eventsDef.await()
+        assertTrue(emitted.any { it is AgentEvent.StateChanged && it.state == AgentState.DISCONNECTED })
+        assertTrue(emitted.none { it is AgentEvent.Error })
+        assertTrue(emitted.any { it is AgentEvent.AssistantTranscript })
     }
 }

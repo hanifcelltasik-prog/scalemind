@@ -126,6 +126,8 @@ sealed interface AgentEvent {
 interface AgentBackend {
     val backendType: AgentBackendType
     val events: Flow<AgentEvent>
+    val usesRawPcmInput: Boolean get() = false
+    val isReady: Boolean get() = true
     suspend fun connect(config: AgentConfig, tools: List<AgentTool>)
     suspend fun startListening(mode: ListenMode)
     suspend fun stopListening()

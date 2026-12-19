@@ -1,7 +1,13 @@
 package com.scalemind.core.ai.session
 
 import android.content.Context
+import android.content.Intent
+import android.os.Bundle
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
+import android.util.Log
 import com.scalemind.core.ai.audio.AudioPipelineManager
 import com.scalemind.core.ai.backend.GeminiLiveBackend
 import com.scalemind.core.ai.backend.OfflineCommandBackend
@@ -39,9 +45,12 @@ class AgentSessionController(
     val audioPipeline = AudioPipelineManager(scope)
 
     private var activeBackend: AgentBackend? = null
+    private var lastConfig: AgentConfig? = null
     private var eventJob: Job? = null
     private var tts: TextToSpeech? = null
     private var ttsReady = false
+    private var speechRecognizer: SpeechRecognizer? = null
+    private var usingSpeechRecognizer = false
     private val msgIdGen = AtomicLong(1L)
     private var lastThermalAlertMs = 0L
 
@@ -87,6 +96,7 @@ class AgentSessionController(
     }
 
     fun connect(config: AgentConfig) {
+        lastConfig = config
         scope.launch {
             disconnect()
             _lastError.value = null
@@ -100,6 +110,7 @@ class AgentSessionController(
             eventJob = scope.launch {
                 backend.events.collect { event -> handleEvent(event) }
             }
+            runCatching { Log.i(TAG, "Connecting backend=${config.backendType} lang=${config.languageTag}") }
             backend.connect(
                 config.copy(hasHardwareAec = audioPipeline.isHardwareAecAvailable),
                 toolRegistry.allTools(),
@@ -110,25 +121,73 @@ class AgentSessionController(
     fun sendText(text: String) {
         val cleaned = text.trim()
         if (cleaned.isEmpty()) return
+        _lastError.value = null
         scope.launch {
-            if (activeBackend == null) {
-                connect(AgentConfig(backendType = AgentBackendType.OFFLINE_LOCAL, languageTag = DynamicLocaleManager.activeLanguageTag()))
+            val current = activeBackend
+            if (current == null || _state.value == AgentState.DISCONNECTED) {
+                val cfg = lastConfig ?: AgentConfig(
+                    backendType = AgentBackendType.OFFLINE_LOCAL,
+                    languageTag = DynamicLocaleManager.activeLanguageTag(),
+                )
+                disconnect()
+                _backendType.value = cfg.backendType
+                val backend: AgentBackend = when (cfg.backendType) {
+                    AgentBackendType.OFFLINE_LOCAL -> OfflineCommandBackend()
+                    AgentBackendType.XIAOZHI_WS -> XiaozhiWebSocketBackend()
+                    AgentBackendType.GEMINI_LIVE -> GeminiLiveBackend()
+                }
+                activeBackend = backend
+                eventJob = scope.launch {
+                    backend.events.collect { event -> handleEvent(event) }
+                }
+                backend.connect(
+                    cfg.copy(
+                        languageTag = DynamicLocaleManager.activeLanguageTag(),
+                        hasHardwareAec = audioPipeline.isHardwareAecAvailable,
+                    ),
+                    toolRegistry.allTools(),
+                )
+                backend.sendTextMessage(cleaned)
+                return@launch
             }
-            activeBackend?.sendTextMessage(cleaned)
+            current.sendTextMessage(cleaned)
         }
     }
 
     fun startVoiceCapture(mode: ListenMode = ListenMode.AUTO) {
         if (_isMicCapturing.value) return
-        val backend = activeBackend ?: return
+        val backend = activeBackend ?: run {
+            _lastError.value = "Agent backend is not connected"
+            return
+        }
+        if (!backend.isReady) {
+            _lastError.value = if (DynamicLocaleManager.isIndonesian()) {
+                "Sesi ${backend.backendType.name} belum siap. Tunggu status SIAGA atau tekan Ulang."
+            } else {
+                "${backend.backendType.name} session is not ready yet. Wait for READY or tap Retry."
+            }
+            return
+        }
+        _lastError.value = null
         if (bargeInEnabled && _state.value == AgentState.SPEAKING) {
             abort("barge_in")
+        } else {
+            runCatching { tts?.stop() }
         }
+
+        if (backend.usesRawPcmInput) {
+            startRawPcmCapture(backend, mode)
+        } else {
+            startSpeechRecognizerCapture(backend)
+        }
+    }
+
+    private fun startRawPcmCapture(backend: AgentBackend, mode: ListenMode) {
+        usingSpeechRecognizer = false
         val res = audioPipeline.startCapture(
             onPcmChunk = { chunk ->
-                scope.launch(Dispatchers.IO) {
-                    backend.sendAudioPcm16(chunk)
-                }
+                // Executes sequentially inside AudioPipelineManager's IO coroutine (strict FIFO, zero churn).
+                backend.sendAudioPcm16(chunk)
             },
             onSpeechStarted = {
                 if (bargeInEnabled && _state.value == AgentState.SPEAKING) {
@@ -137,7 +196,20 @@ class AgentSessionController(
             },
             onSpeechEnded = {
                 if (mode == ListenMode.AUTO) {
-                    scope.launch { backend.stopListening() }
+                    scope.launch {
+                        // Stop AudioRecord immediately so we never stream silence after audioStreamEnd=true.
+                        audioPipeline.stopCapture()
+                        _isMicCapturing.value = false
+                        backend.stopListening()
+                    }
+                }
+            },
+            onCaptureError = { msg ->
+                scope.launch {
+                    audioPipeline.stopCapture()
+                    _isMicCapturing.value = false
+                    _lastError.value = msg
+                    _state.value = AgentState.ERROR
                 }
             },
         )
@@ -149,14 +221,127 @@ class AgentSessionController(
         }
     }
 
+    private fun startSpeechRecognizerCapture(backend: AgentBackend) {
+        if (!SpeechRecognizer.isRecognitionAvailable(appContext)) {
+            _lastError.value = if (DynamicLocaleManager.isIndonesian()) {
+                "Layanan SpeechRecognizer Android tidak tersedia di perangkat ini. Gunakan input teks atau backend Gemini Live."
+            } else {
+                "Android SpeechRecognizer is unavailable on this device. Use text input or Gemini Live backend."
+            }
+            return
+        }
+        stopSpeechRecognizer()
+        usingSpeechRecognizer = true
+        val localeTag = if (DynamicLocaleManager.isIndonesian()) "id-ID" else "en-US"
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, localeTag)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, localeTag)
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+        }
+        runCatching {
+            val recognizer = SpeechRecognizer.createSpeechRecognizer(appContext)
+            speechRecognizer = recognizer
+            recognizer.setRecognitionListener(object : RecognitionListener {
+                override fun onReadyForSpeech(params: Bundle?) {
+                    _isMicCapturing.value = true
+                    _state.value = AgentState.LISTENING
+                    _emotion.value = AgentEmotion.SURPRISED
+                    runCatching { Log.i(TAG, "SpeechRecognizer ready ($localeTag)") }
+                }
+
+                override fun onBeginningOfSpeech() = Unit
+                override fun onRmsChanged(rmsdB: Float) = Unit
+                override fun onBufferReceived(buffer: ByteArray?) = Unit
+
+                override fun onEndOfSpeech() {
+                    _isMicCapturing.value = false
+                    _state.value = AgentState.THINKING
+                }
+
+                override fun onError(error: Int) {
+                    _isMicCapturing.value = false
+                    usingSpeechRecognizer = false
+                    val msg = describeSpeechError(error)
+                    runCatching { Log.w(TAG, "SpeechRecognizer error=$error ($msg)") }
+                    if (error != SpeechRecognizer.ERROR_NO_MATCH && error != SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
+                        _lastError.value = msg
+                    } else {
+                        appendEntry(TranscriptEntry.Role.SYSTEM, msg, AgentEmotion.NEUTRAL)
+                    }
+                    _state.value = AgentState.IDLE
+                    stopSpeechRecognizer()
+                }
+
+                override fun onResults(results: Bundle?) {
+                    _isMicCapturing.value = false
+                    usingSpeechRecognizer = false
+                    val spoken = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim()
+                    stopSpeechRecognizer()
+                    if (!spoken.isNullOrEmpty()) {
+                        runCatching { Log.i(TAG, "SpeechRecognizer result (${spoken.length} chars)") }
+                        scope.launch { backend.sendTextMessage(spoken) }
+                    } else {
+                        _state.value = AgentState.IDLE
+                    }
+                }
+
+                override fun onPartialResults(partialResults: Bundle?) = Unit
+                override fun onEvent(eventType: Int, params: Bundle?) = Unit
+            })
+            recognizer.startListening(intent)
+        }.onFailure { err ->
+            usingSpeechRecognizer = false
+            _isMicCapturing.value = false
+            _lastError.value = err.message ?: "SpeechRecognizer failed to start"
+            stopSpeechRecognizer()
+        }
+    }
+
+    private fun stopSpeechRecognizer() {
+        val sr = speechRecognizer
+        speechRecognizer = null
+        if (sr != null) {
+            runCatching { sr.stopListening() }
+            runCatching { sr.cancel() }
+            runCatching { sr.destroy() }
+        }
+    }
+
+    private fun describeSpeechError(code: Int): String {
+        val isId = DynamicLocaleManager.isIndonesian()
+        return when (code) {
+            SpeechRecognizer.ERROR_NO_MATCH -> if (isId) "Suara tidak dikenali, coba ulangi lebih jelas." else "No speech match. Please try again."
+            SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> if (isId) "Tidak ada suara terdeteksi." else "No speech detected."
+            SpeechRecognizer.ERROR_AUDIO -> if (isId) "Gangguan input audio mikrofon." else "Microphone audio error."
+            SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> if (isId) "Izin mikrofon diperlukan." else "Microphone permission required."
+            SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT ->
+                if (isId) "SpeechRecognizer butuh jaringan (coba teks atau cek koneksi)." else "SpeechRecognizer needs network access (try text or check connection)."
+            SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> if (isId) "Pengenal suara sedang sibuk." else "Speech recognizer is busy."
+            else -> if (isId) "SpeechRecognizer gagal (kode $code)." else "SpeechRecognizer failed (code $code)."
+        }
+    }
+
     fun stopVoiceCapture() {
+        if (usingSpeechRecognizer) {
+            usingSpeechRecognizer = false
+            _isMicCapturing.value = false
+            stopSpeechRecognizer()
+            _state.value = if (activeBackend?.isReady == true) AgentState.IDLE else AgentState.DISCONNECTED
+            return
+        }
         audioPipeline.stopCapture()
         _isMicCapturing.value = false
         scope.launch { activeBackend?.stopListening() }
     }
 
     fun abort(reason: String = "user_interrupt") {
+        stopSpeechRecognizer()
+        usingSpeechRecognizer = false
+        audioPipeline.stopCapture()
         audioPipeline.stopPlaybackImmediately()
+        _isMicCapturing.value = false
         runCatching { tts?.stop() }
         scope.launch { activeBackend?.abort(reason) }
     }
@@ -208,6 +393,8 @@ class AgentSessionController(
     }
 
     fun disconnect() {
+        stopSpeechRecognizer()
+        usingSpeechRecognizer = false
         audioPipeline.stopCapture()
         audioPipeline.stopPlaybackImmediately()
         runCatching { tts?.stop() }
@@ -237,6 +424,7 @@ class AgentSessionController(
                 else appendEntry(TranscriptEntry.Role.ASSISTANT, event.text, _emotion.value)
             }
             is AgentEvent.SpeakTextLocally -> speakLocally(event.text)
+            // Non-blocking enqueue to IO playback queue (safe on Main thread).
             is AgentEvent.AudioPcmOut -> audioPipeline.writePlaybackPcm24k(event.pcm24kMonoLe)
             AgentEvent.AudioOutputStarted -> Unit
             AgentEvent.AudioOutputStopped -> audioPipeline.stopPlaybackImmediately()
@@ -244,7 +432,10 @@ class AgentSessionController(
             is AgentEvent.McpRawOutbound -> {
                 scope.launch { activeBackend?.sendRawMcpPayload(event.payloadJson) }
             }
-            is AgentEvent.Error -> _lastError.value = event.message
+            is AgentEvent.Error -> {
+                runCatching { Log.w(TAG, "Agent error: ${event.message}") }
+                _lastError.value = event.message
+            }
         }
     }
 
@@ -298,5 +489,9 @@ class AgentSessionController(
                     .takeLast(80)
             }
         }
+    }
+
+    companion object {
+        private const val TAG = "ScaleAgent"
     }
 }

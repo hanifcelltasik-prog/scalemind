@@ -26,6 +26,10 @@
     <string name="settings_xz_url">URL WebSocket XiaoZhi (wss://...)</string>
     <string name="settings_xz_token">Token Bearer XiaoZhi (Terenkripsi)</string>
     <string name="settings_gemini_key">API Key / Token Gemini (Terenkripsi)</string>
+    <string name="settings_gemini_model">Model Gemini Live (default: gemini-4-live)</string>
+    <string name="settings_key_status_saved">API Key tersimpan di Android Keystore</string>
+    <string name="settings_key_status_memory">API Key hanya di memori sesi (fallback Keystore)</string>
+    <string name="settings_key_status_empty">API Key masih kosong</string>
     <string name="settings_save_connect">Simpan &amp; Hubungkan Agen</string>
     <string name="settings_clear_chat">Hapus Riwayat Chat Agen</string>
     <string name="settings_tts">Suara TTS Lokal</string>

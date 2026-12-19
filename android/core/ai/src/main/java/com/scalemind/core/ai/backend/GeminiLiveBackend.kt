@@ -1,6 +1,7 @@
 package com.scalemind.core.ai.backend
 
 import android.util.Base64
+import android.util.Log
 import com.scalemind.core.ai.contract.AgentBackend
 import com.scalemind.core.ai.contract.AgentBackendType
 import com.scalemind.core.ai.contract.AgentConfig
@@ -10,40 +11,71 @@ import com.scalemind.core.ai.contract.AgentState
 import com.scalemind.core.ai.contract.AgentTool
 import com.scalemind.core.ai.contract.ListenMode
 import com.scalemind.core.ai.mcp.ScaleToolRegistry
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import okio.ByteString
 import org.json.JSONArray
 import org.json.JSONObject
+import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Direct speech-to-speech Gemini 4 Live WebSocket backend (v1beta BidiGenerateContent).
  * Uses raw 16kHz mono PCM uplink and 24kHz mono PCM downlink — zero libopus NDK dependency!
- * Supports asynchronous NON_BLOCKING function calling mapped from ScaleToolRegistry.
+ *
+ * CRITICAL: Google's BidiGenerateContent server sends JSON payloads as **binary** WebSocket
+ * frames (UTF-8 bytes). Both `onMessage(WebSocket, String)` and `onMessage(WebSocket, ByteString)`
+ * must be handled or every server event (`setupComplete`, audio, transcripts, `toolCall`) is dropped.
  */
 class GeminiLiveBackend(
     private val client: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
         .pingInterval(20, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
         .build(),
     private val base64Encoder: (ByteArray) -> String = { Base64.encodeToString(it, Base64.NO_WRAP) },
     private val base64Decoder: (String) -> ByteArray = { Base64.decode(it, Base64.DEFAULT) },
+    private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+    private val logger: (String) -> Unit = { msg -> runCatching { Log.i(TAG, msg) } },
 ) : AgentBackend {
     override val backendType: AgentBackendType = AgentBackendType.GEMINI_LIVE
+    override val usesRawPcmInput: Boolean = true
+    override val isReady: Boolean get() = isSetupComplete.get() && webSocket != null
 
-    private val _events = MutableSharedFlow<AgentEvent>(extraBufferCapacity = 128)
+    private val _events = MutableSharedFlow<AgentEvent>(extraBufferCapacity = 256)
     override val events: Flow<AgentEvent> = _events.asSharedFlow()
 
+    @Volatile
     private var webSocket: WebSocket? = null
+    @Volatile
     private var activeConfig: AgentConfig? = null
+    @Volatile
     private var activeTools: List<AgentTool> = emptyList()
+    @Volatile
     private var isSpeaking = false
+    @Volatile
+    private var hasSentTurnAudio = false
+    @Volatile
+    private var pendingTextAfterSetup: String? = null
+    @Volatile
+    private var isDisconnecting = false
+
+    private val isSetupComplete = AtomicBoolean(false)
+    private var setupTimeoutJob: Job? = null
+    private var responseTimeoutJob: Job? = null
 
     override suspend fun connect(config: AgentConfig, tools: List<AgentTool>) {
         disconnect()
@@ -53,19 +85,61 @@ class GeminiLiveBackend(
             _events.tryEmit(AgentEvent.Error("Gemini API key or ephemeral token is required"))
             return
         }
+        val useEphemeral = config.geminiUseEphemeralToken || cred.startsWith("auth_tokens/")
+        isDisconnecting = false
+        isSetupComplete.set(false)
+        hasSentTurnAudio = false
+        pendingTextAfterSetup = null
         activeConfig = config
         activeTools = tools
         _events.tryEmit(AgentEvent.StateChanged(AgentState.THINKING))
 
-        val url = GeminiLiveProtocolCodec.buildEndpointUrl(cred, config.geminiUseEphemeralToken)
+        val url = GeminiLiveProtocolCodec.buildEndpointUrl(cred, useEphemeral)
+        logger("Connecting model=${config.geminiModel} ephemeral=$useEphemeral tools=${tools.size}")
+        startSetupWatchdog()
         val req = Request.Builder().url(url).build()
         webSocket = client.newWebSocket(req, listener)
     }
 
+    private fun startSetupWatchdog() {
+        setupTimeoutJob?.cancel()
+        setupTimeoutJob = scope.launch {
+            delay(SETUP_TIMEOUT_MS)
+            if (!isSetupComplete.get() && !isDisconnecting && webSocket != null) {
+                logger("Setup watchdog timed out after ${SETUP_TIMEOUT_MS}ms")
+                _events.tryEmit(AgentEvent.StateChanged(AgentState.ERROR))
+                _events.tryEmit(AgentEvent.Error("Gemini Live setup timeout (no setupComplete received)"))
+                runCatching { webSocket?.close(1000, "Setup timeout") }
+                webSocket = null
+            }
+        }
+    }
+
+    private fun startResponseWatchdog() {
+        responseTimeoutJob?.cancel()
+        responseTimeoutJob = scope.launch {
+            delay(RESPONSE_TIMEOUT_MS)
+            if (!isSpeaking && !isDisconnecting && isSetupComplete.get()) {
+                logger("Response watchdog timed out after ${RESPONSE_TIMEOUT_MS}ms; returning to IDLE")
+                _events.tryEmit(AgentEvent.StateChanged(AgentState.IDLE))
+                _events.tryEmit(AgentEvent.Error("Gemini Live did not respond in time (check model/quota/mic audio)"))
+            }
+        }
+    }
+
+    private fun cancelWatchdogs() {
+        setupTimeoutJob?.cancel()
+        setupTimeoutJob = null
+        responseTimeoutJob?.cancel()
+        responseTimeoutJob = null
+    }
+
     private val listener = object : WebSocketListener() {
         override fun onOpen(webSocket: WebSocket, response: Response) {
+            if (isDisconnecting) return
             val cfg = activeConfig ?: return
             val setup = GeminiLiveProtocolCodec.buildSetupMessage(cfg, activeTools)
+            logger("WebSocket OPEN (http=${response.code}); sending setup (${setup.length} chars)")
             webSocket.send(setup)
         }
 
@@ -73,28 +147,117 @@ class GeminiLiveBackend(
             handleServerMessage(text)
         }
 
+        override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+            handleIncomingBinary(bytes)
+        }
+
+        override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+            logger("WebSocket CLOSING code=$code reason=$reason")
+            webSocket.close(code, reason)
+        }
+
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+            if (isDisconnecting) return
+            cancelWatchdogs()
+            isSetupComplete.set(false)
+            isSpeaking = false
+            val httpInfo = response?.let {
+                val body = runCatching { it.body?.string()?.take(200) }.getOrNull().orEmpty()
+                "HTTP ${it.code}${if (body.isNotBlank()) ": $body" else ""}"
+            }.orEmpty()
+            val detail = listOfNotNull(httpInfo.ifBlank { null }, t.message).joinToString(" — ")
+                .ifBlank { "Gemini Live connection failed" }
+            logger("WebSocket FAILURE: $detail")
+            _events.tryEmit(AgentEvent.AudioOutputStopped)
             _events.tryEmit(AgentEvent.StateChanged(AgentState.ERROR))
-            _events.tryEmit(AgentEvent.Error(t.message ?: "Gemini Live connection failed"))
+            _events.tryEmit(AgentEvent.Error(detail))
         }
 
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-            isSpeaking = false
+            handleSocketClosed(code, reason)
+        }
+    }
+
+    internal fun handleIncomingBinary(bytes: ByteString) {
+        val text = runCatching { bytes.utf8() }.getOrElse {
+            logger("Failed to decode binary WebSocket frame (${bytes.size} bytes)")
+            return
+        }
+        handleServerMessage(text)
+    }
+
+    internal fun handleSocketClosed(code: Int, reason: String) {
+        cancelWatchdogs()
+        isSetupComplete.set(false)
+        isSpeaking = false
+        webSocket = null
+        logger("WebSocket CLOSED code=$code reason=$reason userDisconnect=$isDisconnecting")
+        _events.tryEmit(AgentEvent.AudioOutputStopped)
+        val isIdleTimeout = code == 1008 && reason.contains("inactivity", ignoreCase = true)
+        if (isIdleTimeout && !isDisconnecting) {
+            val lang = activeConfig?.languageTag ?: "id"
+            val note = if (lang == "id" || lang == "in") {
+                "Sesi Gemini dijeda otomatis karena idle 2 menit. Ketuk Coba Lagi atau kirim pesan untuk terhubung ulang."
+            } else {
+                "Gemini session paused after 2 minutes of inactivity. Tap Retry or send a message to reconnect."
+            }
+            _events.tryEmit(AgentEvent.AssistantTranscript(note))
+            _events.tryEmit(AgentEvent.StateChanged(AgentState.DISCONNECTED))
+        } else if (!isDisconnecting && code != 1000) {
+            val msg = if (reason.isNotBlank()) "Gemini closed ($code): $reason" else "Gemini closed (code $code)"
+            _events.tryEmit(AgentEvent.StateChanged(AgentState.ERROR))
+            _events.tryEmit(AgentEvent.Error(msg))
+        } else {
             _events.tryEmit(AgentEvent.StateChanged(AgentState.DISCONNECTED))
         }
     }
 
     internal fun handleServerMessage(rawJson: String) {
-        val obj = runCatching { JSONObject(rawJson) }.getOrNull() ?: return
+        val obj = runCatching { JSONObject(rawJson) }.getOrElse {
+            logger("Ignored non-JSON frame (${rawJson.take(80)})")
+            return
+        }
+
+        val errObj = obj.optJSONObject("error")
+        if (errObj != null) {
+            cancelWatchdogs()
+            val code = errObj.optInt("code", -1)
+            val msg = errObj.optString("message", errObj.toString())
+            logger("Server error payload ($code): $msg")
+            _events.tryEmit(AgentEvent.StateChanged(AgentState.ERROR))
+            _events.tryEmit(AgentEvent.Error("Gemini error ($code): $msg"))
+            return
+        }
 
         if (obj.has("setupComplete")) {
+            setupTimeoutJob?.cancel()
+            setupTimeoutJob = null
+            isSetupComplete.set(true)
+            logger("setupComplete received — session ready")
             _events.tryEmit(AgentEvent.StateChanged(AgentState.IDLE))
             _events.tryEmit(AgentEvent.EmotionChanged(AgentEmotion.HAPPY))
+            val queued = pendingTextAfterSetup
+            pendingTextAfterSetup = null
+            if (!queued.isNullOrBlank()) {
+                sendRealtimeTextInternal(queued)
+            }
             return
+        }
+
+        obj.optJSONObject("goAway")?.let { ga ->
+            val timeLeft = ga.optString("timeLeft", "soon")
+            logger("goAway received (timeLeft=$timeLeft)")
+            _events.tryEmit(AgentEvent.AssistantTranscript("[Gemini session ending in $timeLeft — tap Retry to reconnect]"))
+        }
+
+        obj.optJSONObject("toolCallCancellation")?.let { cancel ->
+            val ids = cancel.optJSONArray("ids")
+            logger("toolCallCancellation received: ${ids?.toString() ?: "[]"}")
         }
 
         val toolCall = obj.optJSONObject("toolCall")
         if (toolCall != null) {
+            responseTimeoutJob?.cancel()
             val calls = toolCall.optJSONArray("functionCalls")
             if (calls != null) {
                 for (i in 0 until calls.length()) {
@@ -103,16 +266,19 @@ class GeminiLiveBackend(
                     val name = fc.optString("name", "")
                     val args = fc.optJSONObject("args")?.toString() ?: "{}"
                     if (name.isNotBlank()) {
+                        logger("toolCall: $name (id=$id)")
                         _events.tryEmit(AgentEvent.EmotionChanged(AgentEmotion.THINKING))
                         _events.tryEmit(AgentEvent.ToolCallRequested(callId = id, toolName = name, argsJson = args))
                     }
                 }
             }
-            return
         }
 
         val sc = obj.optJSONObject("serverContent") ?: return
+        responseTimeoutJob?.cancel()
+
         if (sc.optBoolean("interrupted", false)) {
+            logger("serverContent.interrupted=true")
             isSpeaking = false
             _events.tryEmit(AgentEvent.AudioOutputStopped)
             _events.tryEmit(AgentEvent.StateChanged(AgentState.LISTENING))
@@ -140,6 +306,7 @@ class GeminiLiveBackend(
                     if (b64.isNotBlank()) {
                         if (!isSpeaking) {
                             isSpeaking = true
+                            logger("Audio output started (24kHz PCM)")
                             _events.tryEmit(AgentEvent.AudioOutputStarted)
                             _events.tryEmit(AgentEvent.StateChanged(AgentState.SPEAKING))
                             _events.tryEmit(AgentEvent.EmotionChanged(AgentEmotion.HAPPY))
@@ -156,29 +323,57 @@ class GeminiLiveBackend(
             }
         }
 
-        if (sc.optBoolean("turnComplete", false)) {
+        val interactionStatus = sc.optString("interactionStatus", "")
+        val turnComplete = sc.optBoolean("turnComplete", false)
+        val genComplete = sc.optBoolean("generationComplete", false)
+        if (interactionStatus == "IDLE" || (interactionStatus.isEmpty() && turnComplete)) {
+            logger("Turn complete (turnComplete=$turnComplete genComplete=$genComplete status=${interactionStatus.ifEmpty { "-" }})")
             isSpeaking = false
             _events.tryEmit(AgentEvent.AudioOutputStopped)
             _events.tryEmit(AgentEvent.StateChanged(AgentState.IDLE))
+        } else if (interactionStatus == "IN_PROGRESS") {
+            _events.tryEmit(AgentEvent.StateChanged(AgentState.THINKING))
         }
     }
 
     override suspend fun startListening(mode: ListenMode) {
+        if (!isReady) {
+            logger("startListening called while session not ready (setupComplete=${isSetupComplete.get()})")
+            _events.tryEmit(AgentEvent.Error("Gemini Live session is still connecting — wait until READY"))
+            return
+        }
+        hasSentTurnAudio = false
+        responseTimeoutJob?.cancel()
         _events.tryEmit(AgentEvent.StateChanged(AgentState.LISTENING))
         _events.tryEmit(AgentEvent.EmotionChanged(AgentEmotion.SURPRISED))
     }
 
     override suspend fun stopListening() {
-        webSocket?.send(
+        val ws = webSocket
+        if (ws == null || !isSetupComplete.get()) {
+            logger("stopListening ignored (not ready)")
+            return
+        }
+        if (!hasSentTurnAudio) {
+            logger("stopListening with no audio sent — returning to IDLE")
+            _events.tryEmit(AgentEvent.StateChanged(AgentState.IDLE))
+            return
+        }
+        hasSentTurnAudio = false
+        ws.send(
             JSONObject()
                 .put("realtimeInput", JSONObject().put("audioStreamEnd", true))
                 .toString(),
         )
+        logger("Sent realtimeInput.audioStreamEnd=true")
         _events.tryEmit(AgentEvent.StateChanged(AgentState.THINKING))
+        startResponseWatchdog()
     }
 
     override suspend fun sendAudioPcm16(samples: ByteArray) {
         val ws = webSocket ?: return
+        if (!isSetupComplete.get() || samples.isEmpty()) return
+        hasSentTurnAudio = true
         val b64 = base64Encoder(samples)
         val payload = JSONObject()
             .put(
@@ -195,17 +390,35 @@ class GeminiLiveBackend(
     }
 
     override suspend fun sendTextMessage(text: String) {
-        val ws = webSocket ?: return
+        val ws = webSocket
+        if (ws == null) {
+            _events.tryEmit(AgentEvent.Error("Gemini Live is not connected"))
+            return
+        }
         _events.tryEmit(AgentEvent.UserTranscript(text, isFinal = true))
+        if (!isSetupComplete.get()) {
+            logger("Queueing text until setupComplete")
+            pendingTextAfterSetup = text
+            _events.tryEmit(AgentEvent.StateChanged(AgentState.THINKING))
+            return
+        }
+        sendRealtimeTextInternal(text)
+    }
+
+    private fun sendRealtimeTextInternal(text: String) {
+        val ws = webSocket ?: return
         val payload = JSONObject()
             .put("realtimeInput", JSONObject().put("text", text))
             .toString()
         ws.send(payload)
+        logger("Sent realtimeInput.text (${text.length} chars)")
         _events.tryEmit(AgentEvent.StateChanged(AgentState.THINKING))
+        startResponseWatchdog()
     }
 
     override suspend fun injectSystemContext(contextNote: String) {
         val ws = webSocket ?: return
+        if (!isSetupComplete.get()) return
         val payload = JSONObject()
             .put("realtimeInput", JSONObject().put("text", "[SMART_SCALE_EVENT] $contextNote"))
             .toString()
@@ -214,6 +427,7 @@ class GeminiLiveBackend(
 
     override suspend fun sendToolResult(callId: String, toolName: String, resultJson: String) {
         val ws = webSocket ?: return
+        if (!isSetupComplete.get()) return
         val responseObj = runCatching { JSONObject(resultJson) }
             .getOrElse { JSONObject().put("result", resultJson) }
         val fnResp = JSONObject()
@@ -227,35 +441,52 @@ class GeminiLiveBackend(
             )
             .toString()
         ws.send(payload)
+        logger("Sent toolResponse for $toolName (id=$callId)")
+        startResponseWatchdog()
     }
 
     override suspend fun abort(reason: String) {
+        responseTimeoutJob?.cancel()
         isSpeaking = false
+        hasSentTurnAudio = false
         _events.tryEmit(AgentEvent.AudioOutputStopped)
-        _events.tryEmit(AgentEvent.StateChanged(AgentState.IDLE))
+        _events.tryEmit(AgentEvent.StateChanged(if (isReady) AgentState.IDLE else AgentState.DISCONNECTED))
     }
 
     override suspend fun disconnect() {
+        isDisconnecting = true
+        cancelWatchdogs()
+        isSetupComplete.set(false)
         isSpeaking = false
-        webSocket?.close(1000, "Client disconnect")
+        hasSentTurnAudio = false
+        pendingTextAfterSetup = null
+        val old = webSocket
         webSocket = null
+        old?.close(1000, "Client disconnect")
         _events.tryEmit(AgentEvent.StateChanged(AgentState.DISCONNECTED))
+    }
+
+    companion object {
+        private const val TAG = "GeminiLive"
+        private const val SETUP_TIMEOUT_MS = 12_000L
+        private const val RESPONSE_TIMEOUT_MS = 25_000L
     }
 }
 
 object GeminiLiveProtocolCodec {
     private const val WS_HOST =
         "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
+    private const val WS_CONSTRAINED_HOST =
+        "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained"
 
-    fun buildEndpointUrl(credential: String, isEphemeralToken: Boolean): String =
-        if (isEphemeralToken) "$WS_HOST?access_token=$credential" else "$WS_HOST?key=$credential"
+    fun buildEndpointUrl(credential: String, isEphemeralToken: Boolean): String {
+        val encoded = URLEncoder.encode(credential.trim(), "UTF-8")
+        return if (isEphemeralToken) "$WS_CONSTRAINED_HOST?access_token=$encoded" else "$WS_HOST?key=$encoded"
+    }
 
     fun buildSetupMessage(config: AgentConfig, tools: List<AgentTool>): String {
-        val modelPath = if (config.geminiModel.startsWith("models/")) {
-            config.geminiModel
-        } else {
-            "models/${config.geminiModel}"
-        }
+        val cleanModel = config.geminiModel.trim().ifEmpty { "gemini-4-live" }
+        val modelPath = if (cleanModel.startsWith("models/")) cleanModel else "models/$cleanModel"
         val registry = ScaleToolRegistry()
         registry.registerAll(tools)
 
@@ -271,7 +502,7 @@ object GeminiLiveProtocolCodec {
                             "voiceConfig",
                             JSONObject().put(
                                 "prebuiltVoiceConfig",
-                                JSONObject().put("voiceName", config.geminiVoiceName),
+                                JSONObject().put("voiceName", config.geminiVoiceName.ifBlank { "Aoede" }),
                             ),
                         ),
                     ),
@@ -300,8 +531,8 @@ object GeminiLiveProtocolCodec {
 
     private fun defaultPrompt(lang: String): String =
         if (lang == "id" || lang == "in") {
-            "Kamu adalah ScaleMind, asisten suara timbangan pintar bergaya ramah, ringkas, dan akurat. Gunakan Bahasa Indonesia. Selalu panggil tool untuk membaca berat, suhu, laju alir, atau melakukan tare. Tolak permintaan kalibrasi, reset pabrik, atau OTA karena harus lewat tombol manual."
+            "Kamu adalah ScaleMind, asisten suara timbangan pintar bergaya ramah, ringkas, dan akurat. Gunakan Bahasa Indonesia. Setiap kali ditanya berat, suhu, laju alir, atau status, SELALU panggil tool scale_get_status terbaru (jangan ulangi angka lama). Untuk tare panggil scale_tare. Tolak permintaan kalibrasi, reset pabrik, atau OTA karena harus lewat tombol manual."
         } else {
-            "You are ScaleMind, a friendly, concise, accurate smart-scale voice agent. Reply in English. Always call tools to read weight, temperature, flow rate, or tare the scale. Refuse calibration, factory reset, or OTA requests because they require manual button confirmation."
+            "You are ScaleMind, a friendly, concise, accurate smart-scale voice agent. Reply in English. Whenever asked about weight, temperature, flow rate, or status, ALWAYS call scale_get_status fresh (never repeat cached numbers). For tare call scale_tare. Refuse calibration, factory reset, or OTA requests because they require manual button confirmation."
         }
 }

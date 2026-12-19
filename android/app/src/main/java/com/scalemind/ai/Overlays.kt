@@ -199,7 +199,10 @@ fun SettingsOverlayScreen(
     var xzUrl by remember(settings.xiaozhiServerUrl) { mutableStateOf(settings.xiaozhiServerUrl) }
     var xzToken by remember { mutableStateOf(credentialStore.getXiaozhiBearerToken()) }
     var geminiKey by remember { mutableStateOf(credentialStore.getGeminiApiKey()) }
+    var geminiModel by remember(settings.geminiModel) { mutableStateOf(settings.geminiModel) }
     val selectedBackend = AgentBackendType.fromName(settings.aiBackendName)
+    val hasGeminiKey = geminiKey.trim().isNotEmpty()
+    val secureStorageOk = credentialStore.isPersistentSecureStorageAvailable
 
     Column(
         modifier = Modifier
@@ -305,11 +308,30 @@ fun SettingsOverlayScreen(
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
+            OutlinedTextField(
+                value = geminiModel,
+                onValueChange = { geminiModel = it },
+                label = { Text(stringResource(R.string.settings_gemini_model)) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = if (hasGeminiKey) {
+                    if (secureStorageOk) stringResource(R.string.settings_key_status_saved)
+                    else stringResource(R.string.settings_key_status_memory)
+                } else {
+                    stringResource(R.string.settings_key_status_empty)
+                },
+                style = SkeuoTypography.microLabel,
+                color = if (hasGeminiKey) colors.ledEmeraldActive else colors.ledAmberThermal,
+            )
             Spacer(Modifier.height(8.dp))
             SkeuoTactileButton(
                 label = stringResource(R.string.settings_save_connect),
                 onClick = {
                     settingsStore.setXiaozhiServerUrl(xzUrl)
+                    settingsStore.setGeminiModel(geminiModel)
                     credentialStore.setXiaozhiBearerToken(xzToken)
                     credentialStore.setGeminiApiKey(geminiKey)
                     onReconnectAgent()

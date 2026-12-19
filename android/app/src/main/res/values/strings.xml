@@ -26,6 +26,10 @@
     <string name="settings_xz_url">XiaoZhi WebSocket URL (wss://...)</string>
     <string name="settings_xz_token">XiaoZhi Bearer Token (Encrypted)</string>
     <string name="settings_gemini_key">Gemini API Key / Token (Encrypted)</string>
+    <string name="settings_gemini_model">Gemini Live Model (default: gemini-4-live)</string>
+    <string name="settings_key_status_saved">API Key saved in Android Keystore</string>
+    <string name="settings_key_status_memory">API Key saved in session memory (Keystore fallback)</string>
+    <string name="settings_key_status_empty">API Key is empty</string>
     <string name="settings_save_connect">Save &amp; Connect Agent</string>
     <string name="settings_clear_chat">Clear Agent Transcript</string>
     <string name="settings_tts">Spoken Local TTS Replies</string>

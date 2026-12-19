@@ -1,5 +1,6 @@
 package com.scalemind.core.ai.backend
 
+import android.util.Log
 import com.scalemind.core.ai.audio.OpusCodecBridge
 import com.scalemind.core.ai.audio.UnbundledOpusCodecBridge
 import com.scalemind.core.ai.contract.AgentBackend
@@ -39,6 +40,8 @@ class XiaozhiWebSocketBackend(
     private val mcpAdapter: McpJsonRpcAdapter = McpJsonRpcAdapter(),
 ) : AgentBackend {
     override val backendType: AgentBackendType = AgentBackendType.XIAOZHI_WS
+    override val usesRawPcmInput: Boolean get() = opusCodec.isAvailable
+    override val isReady: Boolean get() = sessionId != null && webSocket != null
 
     private val _events = MutableSharedFlow<AgentEvent>(extraBufferCapacity = 128)
     override val events: Flow<AgentEvent> = _events.asSharedFlow()
@@ -94,13 +97,22 @@ class XiaozhiWebSocketBackend(
         }
 
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+            val code = response?.code?.let { "HTTP $it: " }.orEmpty()
+            val msg = "$code${t.message ?: "XiaoZhi WebSocket failed"}"
+            runCatching { Log.w("XiaozhiWS", "Failure: $msg") }
             _events.tryEmit(AgentEvent.StateChanged(AgentState.ERROR))
-            _events.tryEmit(AgentEvent.Error(t.message ?: "XiaoZhi WebSocket failed"))
+            _events.tryEmit(AgentEvent.Error(msg))
         }
 
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+            runCatching { Log.i("XiaozhiWS", "Closed code=$code reason=$reason") }
             sessionId = null
-            _events.tryEmit(AgentEvent.StateChanged(AgentState.DISCONNECTED))
+            if (code != 1000) {
+                _events.tryEmit(AgentEvent.StateChanged(AgentState.ERROR))
+                _events.tryEmit(AgentEvent.Error("XiaoZhi closed ($code): $reason"))
+            } else {
+                _events.tryEmit(AgentEvent.StateChanged(AgentState.DISCONNECTED))
+            }
         }
     }
 

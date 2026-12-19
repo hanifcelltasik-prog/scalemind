@@ -9,6 +9,7 @@ import com.scalemind.core.scalelink.protocol.ScaleCommand
 import com.scalemind.core.scalelink.protocol.ScaleProtocolCodec
 import com.scalemind.core.scalelink.transport.ScaleTransportManager
 import com.scalemind.core.ui.i18n.MassUnit
+import com.scalemind.core.ui.i18n.ScaleFormatting
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -16,6 +17,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
+import kotlin.math.roundToInt
 
 data class LiveScaleSnapshot(
     val connected: Boolean,
@@ -49,15 +51,19 @@ object SmartScaleToolAdapters {
             override val safetyLevel = ToolSafetyLevel.READ
             override suspend fun execute(argsJson: String): String {
                 val s = snapshotProvider()
+                val displayVal = ScaleFormatting.convertFromGrams(s.weightGrams, s.unit)
                 return JSONObject()
                     .put("ok", true)
                     .put("connected", s.connected)
-                    .put("weight_g", s.weightGrams.toDouble())
+                    .put("weight_g", round2(s.weightGrams))
+                    .put("display_weight", round2(displayVal))
                     .put("unit", s.unit.symbol)
-                    .put("temp_c", s.tempCelsius?.toDouble() ?: JSONObject.NULL)
+                    .put("temp_c", s.tempCelsius?.let { round1(it) } ?: JSONObject.NULL)
+                    .put("probe_attached", s.connected && s.tempCelsius != null)
                     .put("stable", s.isStable)
-                    .put("flow_gs", s.flowRateGs.toDouble())
+                    .put("flow_gs", round2(s.flowRateGs))
                     .put("held", s.isHeld)
+                    .put("timer_running", s.timerRunning)
                     .toString()
             }
         },
@@ -172,6 +178,7 @@ object SmartScaleToolAdapters {
                 val s = snapshotProvider()
                 val t = s.tempCelsius
                 val risk = when {
+                    !s.connected -> "SCALE_DISCONNECTED"
                     t == null -> "PROBE_DETACHED"
                     t >= s.thermalThresholdC -> "CRITICAL_RUNAWAY"
                     t >= s.thermalThresholdC - 10f -> "ELEVATED"
@@ -179,8 +186,9 @@ object SmartScaleToolAdapters {
                 }
                 return JSONObject()
                     .put("ok", true)
-                    .put("temp_c", t?.toDouble() ?: JSONObject.NULL)
-                    .put("threshold_c", s.thermalThresholdC.toDouble())
+                    .put("connected", s.connected)
+                    .put("temp_c", t?.let { round1(it) } ?: JSONObject.NULL)
+                    .put("threshold_c", round1(s.thermalThresholdC))
                     .put("risk", risk)
                     .toString()
             }
@@ -199,8 +207,8 @@ object SmartScaleToolAdapters {
                 val partB = partA * (bRatio / aRatio)
                 return JSONObject()
                     .put("ok", true)
-                    .put("part_a_g", partA)
-                    .put("part_b_g", partB)
+                    .put("part_a_g", round2(partA.toFloat()))
+                    .put("part_b_g", round2(partB.toFloat()))
                     .put("ratio", "$aRatio:$bRatio")
                     .toString()
             }
@@ -216,10 +224,10 @@ object SmartScaleToolAdapters {
                 val flour = snapshotProvider().weightGrams.toDouble().coerceAtLeast(0.0)
                 return JSONObject()
                     .put("ok", true)
-                    .put("flour_g", flour)
-                    .put("water_g", flour * waterPct / 100.0)
-                    .put("salt_g", flour * 0.02)
-                    .put("yeast_g", flour * 0.012)
+                    .put("flour_g", round2(flour.toFloat()))
+                    .put("water_g", round2((flour * waterPct / 100.0).toFloat()))
+                    .put("salt_g", round2((flour * 0.02).toFloat()))
+                    .put("yeast_g", round2((flour * 0.012).toFloat()))
                     .toString()
             }
         },
@@ -285,4 +293,7 @@ object SmartScaleToolAdapters {
         }
         waiter.await()
     }
+
+    private fun round2(v: Float): Double = (v * 100.0).roundToInt() / 100.0
+    private fun round1(v: Float): Double = (v * 10.0).roundToInt() / 10.0
 }

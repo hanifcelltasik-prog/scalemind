@@ -8,9 +8,12 @@ import android.media.AudioTrack
 import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.NoiseSuppressor
+import android.util.Log
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -28,7 +31,7 @@ interface VoiceActivityDetector {
  * Can be swapped cleanly with sherpa-onnx Silero VAD in Phase 4.
  */
 class RmsEnergyVad(
-    private val threshold: Float = 0.035f,
+    private val threshold: Float = 0.025f,
 ) : VoiceActivityDetector {
     override fun computeRmsNormalized(pcm16Le: ByteArray, length: Int): Float {
         val safeLen = length.coerceAtMost(pcm16Le.size) and 0x7FFFFFFE
@@ -54,7 +57,7 @@ class RmsEnergyVad(
 }
 
 /**
- * Manages 16 kHz mono PCM capture (with guarded hardware AEC/NS) and 24 kHz mono PCM playback.
+ * Manages 16 kHz mono PCM capture (with guarded hardware AEC/NS) and non-blocking 24 kHz mono PCM playback.
  * Compatible with Android 6.0 (API 23) through Android 15+ (API 35+).
  */
 class AudioPipelineManager(
@@ -62,11 +65,18 @@ class AudioPipelineManager(
     private val vad: VoiceActivityDetector = RmsEnergyVad(),
 ) {
     private var recordJob: Job? = null
+    private var playbackJob: Job? = null
     private var audioRecord: AudioRecord? = null
     private var aec: AcousticEchoCanceler? = null
     private var ns: NoiseSuppressor? = null
     private var audioTrack: AudioTrack? = null
     private val playbackLock = Any()
+
+    // Non-blocking playback queue so AudioTrack.write() NEVER runs on the Android UI thread.
+    private val playbackQueue = Channel<ByteArray>(
+        capacity = 64,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
 
     private val _inputLevel = MutableStateFlow(0f)
     val inputLevel: StateFlow<Float> = _inputLevel.asStateFlow()
@@ -74,14 +84,21 @@ class AudioPipelineManager(
     private val _outputLevel = MutableStateFlow(0f)
     val outputLevel: StateFlow<Float> = _outputLevel.asStateFlow()
 
+    @Volatile
+    private var lastInputLevelMs = 0L
+
+    @Volatile
+    private var lastOutputLevelMs = 0L
+
     val isHardwareAecAvailable: Boolean
         get() = runCatching { AcousticEchoCanceler.isAvailable() }.getOrDefault(false)
 
     @SuppressLint("MissingPermission")
     fun startCapture(
-        onPcmChunk: (ByteArray) -> Unit,
+        onPcmChunk: suspend (ByteArray) -> Unit,
         onSpeechStarted: () -> Unit = {},
         onSpeechEnded: () -> Unit = {},
+        onCaptureError: (String) -> Unit = {},
     ): Result<Unit> {
         stopCapture()
         val minBuf = AudioRecord.getMinBufferSize(
@@ -124,6 +141,7 @@ class AudioPipelineManager(
             stopCapture()
             return Result.failure(it)
         }
+        runCatching { Log.i(TAG, "AudioRecord started (16kHz mono, aec=${aec != null}, ns=${ns != null})") }
 
         recordJob = scope.launch(Dispatchers.IO) {
             val buf = ByteArray(chunkBytes)
@@ -133,8 +151,15 @@ class AudioPipelineManager(
                 val read = record.read(buf, 0, buf.size)
                 if (read > 0) {
                     val rms = vad.computeRmsNormalized(buf, read)
-                    _inputLevel.value = rms
-                    val speaking = rms >= 0.035f
+                    val now = System.currentTimeMillis()
+                    if (now - lastInputLevelMs >= LEVEL_THROTTLE_MS) {
+                        lastInputLevelMs = now
+                        _inputLevel.value = rms
+                    }
+                    // Send ordered chunk directly on IO thread (no per-chunk coroutine churn).
+                    onPcmChunk(buf.copyOf(read))
+
+                    val speaking = vad.isSpeech(buf, read)
                     if (speaking) {
                         silenceFrames = 0
                         if (!wasSpeaking) {
@@ -143,13 +168,16 @@ class AudioPipelineManager(
                         }
                     } else if (wasSpeaking) {
                         silenceFrames++
-                        if (silenceFrames >= 14) { // ~840ms silence endpointing
+                        if (silenceFrames >= SILENCE_END_FRAMES) { // ~1.08s silence endpointing
                             wasSpeaking = false
                             silenceFrames = 0
                             onSpeechEnded()
                         }
                     }
-                    onPcmChunk(buf.copyOf(read))
+                } else if (read < 0) {
+                    runCatching { Log.w(TAG, "AudioRecord.read error code=$read") }
+                    onCaptureError("Microphone read failed (code $read)")
+                    break
                 }
             }
         }
@@ -159,9 +187,13 @@ class AudioPipelineManager(
     fun stopCapture() {
         recordJob?.cancel()
         recordJob = null
-        runCatching { audioRecord?.stop() }
-        runCatching { audioRecord?.release() }
+        val rec = audioRecord
         audioRecord = null
+        if (rec != null) {
+            runCatching { rec.stop() }
+            runCatching { rec.release() }
+            runCatching { Log.i(TAG, "AudioRecord stopped") }
+        }
         runCatching { aec?.release() }
         aec = null
         runCatching { ns?.release() }
@@ -169,22 +201,45 @@ class AudioPipelineManager(
         _inputLevel.value = 0f
     }
 
+    /**
+     * Non-blocking enqueue for 24 kHz mono 16-bit LE PCM output.
+     */
     fun writePlaybackPcm24k(pcm24kMonoLe: ByteArray) {
         if (pcm24kMonoLe.isEmpty()) return
-        val rms = vad.computeRmsNormalized(pcm24kMonoLe)
-        _outputLevel.value = rms
-        synchronized(playbackLock) {
-            val track = audioTrack ?: createAudioTrack().also { audioTrack = it }
-            if (track != null) {
-                if (track.playState != AudioTrack.PLAYSTATE_PLAYING) {
-                    runCatching { track.play() }
+        ensurePlaybackWorker()
+        playbackQueue.trySend(pcm24kMonoLe)
+    }
+
+    private fun ensurePlaybackWorker() {
+        if (playbackJob?.isActive == true) return
+        playbackJob = scope.launch(Dispatchers.IO) {
+            for (chunk in playbackQueue) {
+                val rms = vad.computeRmsNormalized(chunk)
+                val now = System.currentTimeMillis()
+                if (now - lastOutputLevelMs >= LEVEL_THROTTLE_MS) {
+                    lastOutputLevelMs = now
+                    _outputLevel.value = rms
                 }
-                runCatching { track.write(pcm24kMonoLe, 0, pcm24kMonoLe.size) }
+                synchronized(playbackLock) {
+                    val track = audioTrack ?: createAudioTrack().also { audioTrack = it }
+                    if (track != null) {
+                        if (track.playState != AudioTrack.PLAYSTATE_PLAYING) {
+                            runCatching { track.play() }
+                        }
+                        val written = runCatching { track.write(chunk, 0, chunk.size) }.getOrDefault(0)
+                        if (written < 0) {
+                            runCatching { Log.w(TAG, "AudioTrack.write error code=$written") }
+                        }
+                    }
+                }
             }
         }
     }
 
     fun stopPlaybackImmediately() {
+        while (playbackQueue.tryReceive().isSuccess) {
+            // drain queued PCM chunks immediately for barge-in / turn end
+        }
         synchronized(playbackLock) {
             audioTrack?.let { track ->
                 runCatching { track.pause() }
@@ -196,6 +251,9 @@ class AudioPipelineManager(
 
     fun release() {
         stopCapture()
+        playbackJob?.cancel()
+        playbackJob = null
+        stopPlaybackImmediately()
         synchronized(playbackLock) {
             runCatching { audioTrack?.stop() }
             runCatching { audioTrack?.release() }
@@ -204,16 +262,20 @@ class AudioPipelineManager(
         _outputLevel.value = 0f
     }
 
+    /**
+     * Uses USAGE_MEDIA + CONTENT_TYPE_SPEECH so replies play cleanly over the main loudspeaker
+     * on devices (such as MIUI/Redmi Note 7) where USAGE_VOICE_COMMUNICATION routes quietly to earpiece.
+     */
     private fun createAudioTrack(): AudioTrack? = runCatching {
         val minBuf = AudioTrack.getMinBufferSize(
             OUTPUT_SAMPLE_RATE,
             AudioFormat.CHANNEL_OUT_MONO,
             AudioFormat.ENCODING_PCM_16BIT,
         ).coerceAtLeast(4800)
-        AudioTrack.Builder()
+        val track = AudioTrack.Builder()
             .setAudioAttributes(
                 AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
                     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                     .build(),
             )
@@ -227,10 +289,23 @@ class AudioPipelineManager(
             .setBufferSizeInBytes(minBuf * 2)
             .setTransferMode(AudioTrack.MODE_STREAM)
             .build()
+        if (track.state != AudioTrack.STATE_INITIALIZED) {
+            track.release()
+            runCatching { Log.w(TAG, "AudioTrack failed to initialize") }
+            null
+        } else {
+            runCatching { Log.i(TAG, "AudioTrack initialized (24kHz mono, MEDIA/SPEECH, buf=${minBuf * 2})") }
+            track
+        }
+    }.onFailure {
+        runCatching { Log.w(TAG, "AudioTrack creation error: ${it.message}") }
     }.getOrNull()
 
     companion object {
+        private const val TAG = "ScaleAudio"
         const val INPUT_SAMPLE_RATE = 16_000
         const val OUTPUT_SAMPLE_RATE = 24_000
+        private const val SILENCE_END_FRAMES = 18 // 18 * 60ms = ~1.08s
+        private const val LEVEL_THROTTLE_MS = 80L // ~12.5 Hz UI updates
     }
 }

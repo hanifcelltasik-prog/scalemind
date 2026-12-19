@@ -17,7 +17,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
@@ -27,6 +27,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.scalemind.core.ai.contract.AgentEmotion
@@ -53,18 +54,22 @@ fun AgentAvatarLcd(
 ) {
     val colors = LocalSkeuoColors.current
     val transition = rememberInfiniteTransition(label = "agentFace")
-    val phase by transition.animateFloat(
+    // Read animated State.value ONLY inside Canvas draw lambda so the composable tree does NOT recompose 60x/s.
+    val phaseState = transition.animateFloat(
         initialValue = 0f,
         targetValue = 6.28318f,
         animationSpec = infiniteRepeatable(tween(2400, easing = LinearEasing), RepeatMode.Restart),
         label = "phase",
     )
-    val blinkCycle by transition.animateFloat(
+    val blinkState = transition.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(tween(3800, easing = LinearEasing), RepeatMode.Restart),
         label = "blink",
     )
+    val happyPath = remember { Path() }
+    val density = LocalDensity.current
+    val happyStroke = remember(density) { Stroke(width = with(density) { 6.dp.toPx() }, cap = StrokeCap.Round) }
 
     val eyeColor = when (state) {
         AgentState.ALERT, AgentState.ERROR -> colors.ledCrimsonAlert
@@ -101,6 +106,8 @@ fun AgentAvatarLcd(
                 .fillMaxWidth()
                 .height(faceHeight),
         ) {
+            val phase = phaseState.value
+            val blinkCycle = blinkState.value
             val w = size.width
             val h = size.height
             val cx = w / 2f
@@ -121,33 +128,38 @@ fun AgentAvatarLcd(
 
             // Subtle OLED scanline dots
             val gridColor = eyeColor.copy(alpha = 0.05f)
+            val stepY = 10.dp.toPx()
             var gy = 8.dp.toPx()
             while (gy < h) {
                 drawLine(gridColor, Offset(0f, gy), Offset(w, gy), strokeWidth = 1f)
-                gy += 10.dp.toPx()
+                gy += stepY
             }
 
-            listOf(-eyeSpacing, eyeSpacing).forEach { dx ->
-                val ex = cx + dx + gazeX
+            // Avoid per-frame listOf() allocation
+            val glowPad = 4.dp.toPx()
+            val glowCorner = CornerRadius(eyeW * 0.45f, eyeW * 0.45f)
+            val eyeCorner = CornerRadius(eyeW * 0.35f, eyeW * 0.35f)
+            val glowColor = eyeColor.copy(alpha = 0.2f)
+            for (side in -1..1 step 2) {
+                val ex = cx + side * eyeSpacing + gazeX
                 val ey = cy + gazeY
                 if (emotion == AgentEmotion.HAPPY && !isBlinking) {
-                    val arc = Path().apply {
-                        moveTo(ex - eyeW / 2f, ey + baseEyeH * 0.2f)
-                        quadraticTo(ex, ey - baseEyeH * 0.7f, ex + eyeW / 2f, ey + baseEyeH * 0.2f)
-                    }
-                    drawPath(arc, color = eyeColor, style = Stroke(width = 6.dp.toPx(), cap = StrokeCap.Round))
+                    happyPath.reset()
+                    happyPath.moveTo(ex - eyeW / 2f, ey + baseEyeH * 0.2f)
+                    happyPath.quadraticTo(ex, ey - baseEyeH * 0.7f, ex + eyeW / 2f, ey + baseEyeH * 0.2f)
+                    drawPath(happyPath, color = eyeColor, style = happyStroke)
                 } else {
                     drawRoundRect(
-                        color = eyeColor.copy(alpha = 0.2f),
-                        topLeft = Offset(ex - eyeW / 2f - 4.dp.toPx(), ey - baseEyeH / 2f - 4.dp.toPx()),
-                        size = Size(eyeW + 8.dp.toPx(), baseEyeH + 8.dp.toPx()),
-                        cornerRadius = CornerRadius(eyeW * 0.45f, eyeW * 0.45f),
+                        color = glowColor,
+                        topLeft = Offset(ex - eyeW / 2f - glowPad, ey - baseEyeH / 2f - glowPad),
+                        size = Size(eyeW + glowPad * 2f, baseEyeH + glowPad * 2f),
+                        cornerRadius = glowCorner,
                     )
                     drawRoundRect(
                         color = eyeColor,
                         topLeft = Offset(ex - eyeW / 2f, ey - baseEyeH / 2f),
                         size = Size(eyeW, baseEyeH),
-                        cornerRadius = CornerRadius(eyeW * 0.35f, eyeW * 0.35f),
+                        cornerRadius = eyeCorner,
                     )
                 }
             }

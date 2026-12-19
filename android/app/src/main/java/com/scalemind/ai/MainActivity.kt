@@ -28,6 +28,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -46,6 +47,7 @@ import com.scalemind.core.scalelink.permissions.BluetoothPermissionHelper
 import com.scalemind.core.scalelink.protocol.LedPulseMode
 import com.scalemind.core.scalelink.protocol.LedTarget
 import com.scalemind.core.scalelink.protocol.ScaleCommand
+import com.scalemind.core.scalelink.protocol.TelemetryFrame
 import com.scalemind.core.scalelink.transport.ScaleConnectionState
 import com.scalemind.core.ui.components.SkeuoTactileButton
 import com.scalemind.core.ui.i18n.DynamicLocaleManager
@@ -60,6 +62,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicReference
 
 private enum class MainTab { ASSISTANT, COCKPIT }
 
@@ -93,8 +96,8 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
 
     val settings by app.settingsStore.settings.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
     val connState by app.transport.connectionState.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
-    val latestFrame by app.transport.telemetry.collectAsStateWithLifecycle(initialValue = null, context = Dispatchers.Main.immediate)
     val lastAck by app.transport.lastAck.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
+    var latestFrame by remember { mutableStateOf<TelemetryFrame?>(null) }
     val devices by app.transport.discoveredDevices.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
     val isScanning by app.transport.isScanning.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
 
@@ -129,6 +132,45 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
     val displayWeight = if (isHeld) heldWeight else liveWeight
     val isThermalAlert = liveTemp != null && liveTemp >= settings.thermalAlertThresholdC
 
+    // Always-fresh thread-safe snapshot for AI/MCP tools (avoids stale closures inside LaunchedEffect).
+    val liveSnapshotRef = remember {
+        AtomicReference(
+            LiveScaleSnapshot(
+                connected = false,
+                weightGrams = 0f,
+                tempCelsius = null,
+                isStable = false,
+                flowRateGs = 0f,
+                unit = unit,
+                isHeld = isHeld,
+                timerRunning = timerRunning,
+                thermalThresholdC = settings.thermalAlertThresholdC,
+            ),
+        )
+    }
+    val currentLiveWeight by rememberUpdatedState(liveWeight)
+    val currentIsHeld by rememberUpdatedState(isHeld)
+    val currentHeldWeight by rememberUpdatedState(heldWeight)
+    val currentUnit by rememberUpdatedState(unit)
+    val currentTimerRunning by rememberUpdatedState(timerRunning)
+    val currentThermalThreshold by rememberUpdatedState(settings.thermalAlertThresholdC)
+
+    LaunchedEffect(isConnected, displayWeight, liveTemp, isStable, flowRateGs, unit, isHeld, timerRunning, settings.thermalAlertThresholdC) {
+        liveSnapshotRef.set(
+            LiveScaleSnapshot(
+                connected = isConnected,
+                weightGrams = displayWeight,
+                tempCelsius = liveTemp,
+                isStable = isStable,
+                flowRateGs = flowRateGs,
+                unit = unit,
+                isHeld = isHeld,
+                timerRunning = timerRunning,
+                thermalThresholdC = settings.thermalAlertThresholdC,
+            ),
+        )
+    }
+
     val micDeniedMsg = stringResource(R.string.mic_perm_denied)
     val audioPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) app.agentController.startVoiceCapture(ListenMode.AUTO)
@@ -156,61 +198,88 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
         )
     }
 
-    // Wire MCP / AI tools once
+    // Bind MCP / AI tools to ALWAYS-FRESH state on every Activity launch (prevents stale closures
+    // after rotation/locale change or first composition), without killing an active agent session.
     LaunchedEffect(Unit) {
         val registry = app.agentController.toolRegistry
-        if (registry.allTools().isEmpty()) {
-            registry.registerAll(
-                SmartScaleToolAdapters.createAll(
-                    snapshotProvider = {
-                        LiveScaleSnapshot(
-                            connected = connState is ScaleConnectionState.Connected,
-                            weightGrams = displayWeight,
-                            tempCelsius = liveTemp,
-                            isStable = isStable,
-                            flowRateGs = flowRateGs,
-                            unit = unit,
-                            isHeld = isHeld,
-                            timerRunning = timerRunning,
-                            thermalThresholdC = settings.thermalAlertThresholdC,
-                        )
-                    },
-                    transport = app.transport,
-                    database = app.database,
-                    onSetUnit = { unit = it },
-                    onToggleHold = {
-                        if (!isHeld) heldWeight = liveWeight
-                        isHeld = !isHeld
-                        isHeld
-                    },
-                    onTimerAction = { action ->
-                        when (action.lowercase(Locale.US)) {
-                            "start" -> timerRunning = true
-                            "pause", "stop" -> timerRunning = false
-                            "reset" -> {
-                                timerRunning = false
-                                timerElapsedMs = 0L
-                            }
+        registry.registerAll(
+            SmartScaleToolAdapters.createAll(
+                snapshotProvider = {
+                    val liveConn = app.transport.connectionState.value is ScaleConnectionState.Connected
+                    liveSnapshotRef.get().copy(connected = liveConn)
+                },
+                transport = app.transport,
+                database = app.database,
+                onSetUnit = { newUnit -> unit = newUnit },
+                onToggleHold = {
+                    val nextHeld = !currentIsHeld
+                    if (nextHeld) heldWeight = currentLiveWeight
+                    isHeld = nextHeld
+                    nextHeld
+                },
+                onTimerAction = { action ->
+                    when (action.lowercase(Locale.US)) {
+                        "start" -> timerRunning = true
+                        "pause", "stop" -> timerRunning = false
+                        "reset" -> {
+                            timerRunning = false
+                            timerElapsedMs = 0L
                         }
-                    },
-                ),
-            )
+                    }
+                },
+            ),
+        )
+        if (app.agentController.state.value == AgentState.DISCONNECTED) {
+            connectConfiguredAgent()
         }
-        connectConfiguredAgent()
     }
 
-    // Flow rate estimator & proactive thermal alert hook
+    // Flow rate estimator, live tool snapshot & proactive thermal alert hook (20 Hz math, throttled UI state updates)
     LaunchedEffect(isConnected, app.transport.telemetry) {
         if (isConnected) {
+            var lastUiPushMs = 0L
             app.transport.telemetry.collect { frame ->
-                flowRateGs = flowEstimator.pushAndCompute(frame.weightGrams)
+                val computedFlow = flowEstimator.pushAndCompute(frame.weightGrams)
+                // Keep tool snapshot at FULL 20 Hz freshness regardless of UI throttling.
+                val effectiveWeight = if (currentIsHeld) currentHeldWeight else frame.weightGrams
+                liveSnapshotRef.set(
+                    LiveScaleSnapshot(
+                        connected = true,
+                        weightGrams = effectiveWeight,
+                        tempCelsius = frame.temperatureCelsius,
+                        isStable = frame.isStable,
+                        flowRateGs = computedFlow,
+                        unit = currentUnit,
+                        isHeld = currentIsHeld,
+                        timerRunning = currentTimerRunning,
+                        thermalThresholdC = currentThermalThreshold,
+                    ),
+                )
                 frame.temperatureCelsius?.let { t ->
-                    app.agentController.notifyThermalAlertIfNeeded(t, settings.thermalAlertThresholdC)
+                    app.agentController.notifyThermalAlertIfNeeded(t, currentThermalThreshold)
+                }
+                val now = System.currentTimeMillis()
+                val changedMeaningfully = latestFrame == null ||
+                    latestFrame?.isStable != frame.isStable ||
+                    kotlin.math.abs((latestFrame?.weightGrams ?: 0f) - frame.weightGrams) >= 0.05f ||
+                    latestFrame?.temperatureCelsius != frame.temperatureCelsius
+                if (changedMeaningfully && now - lastUiPushMs >= 100L) {
+                    lastUiPushMs = now
+                    latestFrame = frame
+                    flowRateGs = computedFlow
+                } else if (now - lastUiPushMs >= 250L) {
+                    lastUiPushMs = now
+                    latestFrame = frame
+                    flowRateGs = computedFlow
                 }
             }
         } else {
             flowEstimator.reset()
             flowRateGs = 0f
+            latestFrame = null
+            liveSnapshotRef.updateAndGet {
+                it.copy(connected = false, weightGrams = 0f, tempCelsius = null, isStable = false, flowRateGs = 0f)
+            }
         }
     }
 
@@ -350,7 +419,7 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
                         isScaleConnected = isConnected,
                         onToggleMic = toggleMic,
                         onAbort = { app.agentController.abort() },
-                        onSendText = { app.agentController.sendText(it) },
+                        onSendText = { txt -> app.agentController.sendText(txt) },
                         onResolveConfirmation = { app.agentController.resolveConfirmation(it) },
                         onReconnectBackend = connectConfiguredAgent,
                         onDismissError = { app.agentController.clearError() },
