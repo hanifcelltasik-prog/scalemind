@@ -29,11 +29,11 @@
 
 static const char *TAG = "bt_transport";
 static const char *DEVICE_NAME = "SmartScale-Pro";
-static const char *FW_VERSION = "1.1.0";
+static const char *FW_VERSION = "1.2.0";
 
 #define TELEMETRY_PERIOD_MS 50 // 20 Hz
-#define RX_LINE_BUF_SIZE    192
-#define TX_FRAME_BUF_SIZE   160
+#define RX_LINE_BUF_SIZE    256
+#define TX_FRAME_BUF_SIZE   512
 #define CMD_QUEUE_LEN       8
 
 // BLE Custom Service & Characteristic UUIDs (PROTOCOL_CONTRACT.md)
@@ -135,12 +135,13 @@ static uint8_t compute_xor_cs(const char *buf, size_t len) {
 }
 
 static size_t finalize_signed_frame(char *buf, size_t cap, int prefix_len) {
-    if (prefix_len <= 0 || (size_t)(prefix_len + 14) >= cap) {
+    if (prefix_len <= 0 || (size_t)prefix_len >= cap || (size_t)(prefix_len + 14) >= cap) {
+        ESP_LOGW(TAG, "TX frame truncated or too large (len=%d cap=%u)", prefix_len, (unsigned)cap);
         return 0;
     }
     uint8_t cs = compute_xor_cs(buf, (size_t)prefix_len);
     int tail = snprintf(buf + prefix_len, cap - (size_t)prefix_len, ",\"cs\":\"%02X\"}\r\n", cs);
-    if (tail <= 0) {
+    if (tail <= 0 || (size_t)(prefix_len + tail) >= cap) {
         return 0;
     }
     return (size_t)(prefix_len + tail);
@@ -207,7 +208,20 @@ static const char *cmd_err_to_str(metrology_cmd_err_t err) {
         case CMD_ERR_PROBE_DISCONNECTED: return "PROBE_DISCONNECTED";
         case CMD_ERR_NVS_FAIL: return "NVS_ERROR";
         case CMD_ERR_INVALID_ARG: return "INVALID_CAL_VALUE";
+        case CMD_ERR_BUSY: return "BUSY";
+        case CMD_ERR_SCALE_OUT_OF_RANGE: return "SCALE_OUT_OF_RANGE";
+        case CMD_ERR_OVERLOAD: return "OVERLOAD";
         default: return "UNKNOWN_ERROR";
+    }
+}
+
+static const char *nvs_status_to_str(uint8_t status) {
+    switch (status) {
+        case 1: return "OK";
+        case 2: return "MIGRATED_V2";
+        case 3: return "CRC_RESET";
+        case 4: return "SAVE_ERROR";
+        default: return "DEFAULTS";
     }
 }
 
@@ -227,9 +241,12 @@ static void emit_completed_cmd_ack(void) {
     metrology_cmd_kind_t kind = (metrology_cmd_kind_t)atomic_load_explicit(&g_metrology_shared.last_cmd_kind, memory_order_acquire);
     bool ok = atomic_load_explicit(&g_metrology_shared.last_cmd_ok, memory_order_acquire);
     metrology_cmd_err_t err = (metrology_cmd_err_t)atomic_load_explicit(&g_metrology_shared.last_cmd_err, memory_order_acquire);
-    float scale = (float)atomic_load_explicit(&g_metrology_shared.last_cal_scale_milli, memory_order_acquire) / 1000.0f;
+    double scale = (double)atomic_load_explicit(&g_metrology_shared.last_cal_scale_micro, memory_order_acquire) / 1000000.0;
     int32_t zero_v = atomic_load_explicit(&g_metrology_shared.last_cal_zero_val, memory_order_acquire);
     float t_off = (float)atomic_load_explicit(&g_metrology_shared.last_cal_toff_centic, memory_order_acquire) / 100.0f;
+    uint32_t cal_flags = atomic_load_explicit(&g_metrology_shared.last_cal_flags, memory_order_acquire);
+    uint32_t cal_count = atomic_load_explicit(&g_metrology_shared.last_cal_count, memory_order_acquire);
+    uint8_t nvs_st = atomic_load_explicit(&g_metrology_shared.last_nvs_status, memory_order_acquire);
 
     char tx[TX_FRAME_BUF_SIZE];
     uint64_t ts = (uint64_t)(esp_timer_get_time() / 1000LL);
@@ -239,6 +256,7 @@ static void emit_completed_cmd_ack(void) {
         const char *name = (kind == CMD_ACK_CAL_ZERO) ? "CAL_ZERO" :
                            (kind == CMD_ACK_CAL_SPAN) ? "CAL" :
                            (kind == CMD_ACK_CAL_TEMP) ? "CAL_TEMP" :
+                           (kind == CMD_ACK_SET_LOADCELL) ? "SET_LOADCELL" :
                            (kind == CMD_ACK_FACTORY_RESET) ? "FACTORY_RESET" : "TARE";
         send_ack(name, false, cmd_err_to_str(err));
         return;
@@ -249,17 +267,33 @@ static void emit_completed_cmd_ack(void) {
             send_ack("TARE", true, NULL);
             return;
         case CMD_ACK_CAL_ZERO:
-            n = snprintf(tx, sizeof(tx), "{\"ack\":\"CAL_ZERO\",\"ok\":true,\"zero\":%ld,\"ts\":%llu",
-                         (long)zero_v, (unsigned long long)ts);
+            n = snprintf(tx, sizeof(tx),
+                         "{\"ack\":\"CAL_ZERO\",\"ok\":true,\"zero\":%ld,\"cal_flags\":%lu,\"cal_cnt\":%lu,\"nvs\":\"%s\",\"ts\":%llu",
+                         (long)zero_v, (unsigned long)cal_flags, (unsigned long)cal_count,
+                         nvs_status_to_str(nvs_st), (unsigned long long)ts);
             break;
         case CMD_ACK_CAL_SPAN:
-            n = snprintf(tx, sizeof(tx), "{\"ack\":\"CAL\",\"ok\":true,\"scale\":%.2f,\"ts\":%llu",
-                         (double)scale, (unsigned long long)ts);
+            n = snprintf(tx, sizeof(tx),
+                         "{\"ack\":\"CAL\",\"ok\":true,\"scale\":%.4f,\"cal_flags\":%lu,\"cal_cnt\":%lu,\"nvs\":\"%s\",\"ts\":%llu",
+                         scale, (unsigned long)cal_flags, (unsigned long)cal_count,
+                         nvs_status_to_str(nvs_st), (unsigned long long)ts);
             break;
         case CMD_ACK_CAL_TEMP:
-            n = snprintf(tx, sizeof(tx), "{\"ack\":\"CAL_TEMP\",\"ok\":true,\"t_off\":%.2f,\"ts\":%llu",
-                         (double)t_off, (unsigned long long)ts);
+            n = snprintf(tx, sizeof(tx),
+                         "{\"ack\":\"CAL_TEMP\",\"ok\":true,\"t_off\":%.2f,\"cal_flags\":%lu,\"cal_cnt\":%lu,\"nvs\":\"%s\",\"ts\":%llu",
+                         (double)t_off, (unsigned long)cal_flags, (unsigned long)cal_count,
+                         nvs_status_to_str(nvs_st), (unsigned long long)ts);
             break;
+        case CMD_ACK_SET_LOADCELL: {
+            metrology_snapshot_t snap;
+            metrology_read_snapshot(&snap);
+            n = snprintf(tx, sizeof(tx),
+                         "{\"ack\":\"SET_LOADCELL\",\"ok\":true,\"lc_type\":%u,\"cap_g\":%.1f,\"res_g\":%.3f,\"flt\":%u,\"azt_g\":%.3f,\"dz_g\":%.3f,\"k_temp\":%.4f,\"nvs\":\"%s\",\"ts\":%llu",
+                         (unsigned)snap.loadcell_type, (double)snap.capacity_g, (double)snap.readability_g,
+                         (unsigned)snap.filter_preset, (double)snap.azt_band_g, (double)snap.zero_deadband_g,
+                         (double)snap.thermal_drift_coeff, nvs_status_to_str(nvs_st), (unsigned long long)ts);
+            break;
+        }
         case CMD_ACK_FACTORY_RESET:
             send_ack("FACTORY_RESET", true, NULL);
             return;
@@ -302,7 +336,7 @@ static void send_sys_info(void) {
     char tx[TX_FRAME_BUF_SIZE];
     uint64_t ts = (uint64_t)(esp_timer_get_time() / 1000LL);
     int n = snprintf(tx, sizeof(tx),
-                     "{\"ack\":\"SYS_INFO\",\"ok\":true,\"fw\":\"%s\",\"cal\":%s,\"hx711\":%s,\"temp_ok\":%s,\"rate_hz\":%lu,\"heap_free\":%lu,\"raw\":%ld,\"scale\":%.2f,\"t_off\":%.2f,\"part\":\"%s\",\"ts\":%llu",
+                     "{\"ack\":\"SYS_INFO\",\"ok\":true,\"fw\":\"%s\",\"cal\":%s,\"hx711\":%s,\"temp_ok\":%s,\"rate_hz\":%lu,\"heap_free\":%lu,\"raw\":%ld,\"zero\":%ld,\"scale\":%.4f,\"t_off\":%.2f,\"nvs\":\"%s\",\"cap_g\":%.0f,\"lc_type\":%u,\"flt\":%u,\"sps\":%.1f,\"rms_g\":%.3f,\"ovl\":%s,\"sat\":%s,\"part\":\"%s\",\"ts\":%llu",
                      FW_VERSION,
                      snap.calibrated ? "true" : "false",
                      snap.hx711_ok ? "true" : "false",
@@ -310,9 +344,55 @@ static void send_sys_info(void) {
                      (unsigned long)rate,
                      (unsigned long)heap,
                      (long)snap.raw_adc,
+                     (long)snap.zero_offset,
                      (double)snap.scale_factor,
                      (double)snap.temp_offset_c,
+                     nvs_status_to_str(snap.nvs_status),
+                     (double)snap.capacity_g,
+                     (unsigned)snap.loadcell_type,
+                     (unsigned)snap.filter_preset,
+                     (double)snap.sps_hz,
+                     (double)snap.noise_rms_g,
+                     snap.overload ? "true" : "false",
+                     snap.saturated ? "true" : "false",
                      part_label,
+                     (unsigned long long)ts);
+    send_frame_bytes(tx, finalize_signed_frame(tx, sizeof(tx), n), true);
+}
+
+static void send_cal_status(void) {
+    metrology_snapshot_t snap;
+    metrology_read_snapshot(&snap);
+    bool temp_ok = atomic_load_explicit(&g_metrology_shared.temp_available, memory_order_acquire);
+    char tx[TX_FRAME_BUF_SIZE];
+    uint64_t ts = (uint64_t)(esp_timer_get_time() / 1000LL);
+    int n = snprintf(tx, sizeof(tx),
+                     "{\"ack\":\"CAL_STATUS\",\"ok\":true,\"nvs\":\"%s\",\"cal_flags\":%lu,\"cal_cnt\":%lu,\"zero\":%ld,\"scale\":%.4f,\"t_ref\":%.1f,\"t_off\":%.2f,\"k_temp\":%.4f,\"cap_g\":%.0f,\"res_g\":%.3f,\"lc_type\":%u,\"flt\":%u,\"azt_g\":%.3f,\"dz_g\":%.3f,\"ovl_pct\":%.0f,\"mv_v\":%.2f,\"ref_g\":%.1f,\"sps\":%.1f,\"rms_g\":%.3f,\"p2p\":%ld,\"raw\":%ld,\"hx711\":%s,\"temp_ok\":%s,\"ovl\":%s,\"sat\":%s,\"ts\":%llu",
+                     nvs_status_to_str(snap.nvs_status),
+                     (unsigned long)snap.cal_flags,
+                     (unsigned long)snap.cal_count,
+                     (long)snap.zero_offset,
+                     (double)snap.scale_factor,
+                     (double)snap.temp_cal_ref,
+                     (double)snap.temp_offset_c,
+                     (double)snap.thermal_drift_coeff,
+                     (double)snap.capacity_g,
+                     (double)snap.readability_g,
+                     (unsigned)snap.loadcell_type,
+                     (unsigned)snap.filter_preset,
+                     (double)snap.azt_band_g,
+                     (double)snap.zero_deadband_g,
+                     (double)snap.overload_pct,
+                     (double)snap.rated_mv_per_v,
+                     (double)snap.ref_mass_g,
+                     (double)snap.sps_hz,
+                     (double)snap.noise_rms_g,
+                     (long)snap.p2p_adc,
+                     (long)snap.raw_adc,
+                     snap.hx711_ok ? "true" : "false",
+                     temp_ok ? "true" : "false",
+                     snap.overload ? "true" : "false",
+                     snap.saturated ? "true" : "false",
                      (unsigned long long)ts);
     send_frame_bytes(tx, finalize_signed_frame(tx, sizeof(tx), n), true);
 }
@@ -389,8 +469,12 @@ static void handle_command_line(const char *line) {
         atomic_store_explicit(&g_metrology_shared.last_cmd_done, false, memory_order_release);
         atomic_store_explicit(&g_metrology_shared.cmd_tare, true, memory_order_release);
     } else if (strcmp(cmd, "CAL_ZERO") == 0) {
-        atomic_store_explicit(&g_metrology_shared.last_cmd_done, false, memory_order_release);
-        atomic_store_explicit(&g_metrology_shared.cmd_cal_zero, true, memory_order_release);
+        if (atomic_load_explicit(&g_metrology_shared.cal_burst_active, memory_order_acquire)) {
+            send_ack("CAL_ZERO", false, "BUSY");
+        } else {
+            atomic_store_explicit(&g_metrology_shared.last_cmd_done, false, memory_order_release);
+            atomic_store_explicit(&g_metrology_shared.cmd_cal_zero, true, memory_order_release);
+        }
     } else if (strcmp(cmd, "CAL_TEMP") == 0) {
         float ref_c = 0.0f;
         if (!extract_json_float_field(line, "val", &ref_c)) {
@@ -404,7 +488,9 @@ static void handle_command_line(const char *line) {
         }
     } else if (strcmp(cmd, "CAL") == 0) {
         float ref_g = 0.0f;
-        if (!extract_json_float_field(line, "val", &ref_g)) {
+        if (atomic_load_explicit(&g_metrology_shared.cal_burst_active, memory_order_acquire)) {
+            send_ack("CAL", false, "BUSY");
+        } else if (!extract_json_float_field(line, "val", &ref_g)) {
             send_ack("CAL", false, "MISSING_OR_INVALID_VAL");
         } else if (ref_g <= 0.0f || ref_g > 500000.0f) {
             send_ack("CAL", false, "INVALID_CAL_VALUE");
@@ -412,6 +498,66 @@ static void handle_command_line(const char *line) {
             atomic_store_explicit(&g_metrology_shared.cal_target_centig, (int32_t)lroundf(ref_g * 100.0f), memory_order_release);
             atomic_store_explicit(&g_metrology_shared.last_cmd_done, false, memory_order_release);
             atomic_store_explicit(&g_metrology_shared.cmd_cal, true, memory_order_release);
+        }
+    } else if (strcmp(cmd, "CAL_STATUS") == 0) {
+        send_cal_status();
+    } else if (strcmp(cmd, "SET_LOADCELL") == 0) {
+        if (atomic_load_explicit(&g_metrology_shared.cal_burst_active, memory_order_acquire)) {
+            send_ack("SET_LOADCELL", false, "BUSY");
+        } else {
+            loadcell_cmd_cfg_t cfg;
+            memset(&cfg, 0, sizeof(cfg));
+            float lc_type_f = 1.0f;
+            float cap_g = 5000.0f;
+            if (!extract_json_float_field(line, "type", &lc_type_f) ||
+                !extract_json_float_field(line, "cap_g", &cap_g)) {
+                send_ack("SET_LOADCELL", false, "MISSING_LOADCELL_ARGS");
+            } else {
+                int lc_type = (int)lroundf(lc_type_f);
+                if (lc_type < 0 || lc_type > 5 || cap_g < 50.0f || cap_g > 500000.0f) {
+                    send_ack("SET_LOADCELL", false, "INVALID_CAL_VALUE");
+                } else {
+                    cfg.loadcell_type = (uint8_t)lc_type;
+                    cfg.capacity_g = cap_g;
+                    float preset_f = 0.0f;
+                    cfg.use_preset_defaults = extract_json_float_field(line, "preset", &preset_f) ? (preset_f > 0.5f) : true;
+                    float v = 0.0f;
+                    if (extract_json_float_field(line, "flt", &v)) {
+                        int flt = (int)lroundf(v);
+                        if (flt >= 0 && flt <= 2) {
+                            cfg.has_filter_preset = true;
+                            cfg.filter_preset = (uint8_t)flt;
+                        }
+                    }
+                    if (extract_json_float_field(line, "res_g", &v)) {
+                        cfg.has_readability = true;
+                        cfg.readability_g = v;
+                    }
+                    if (extract_json_float_field(line, "azt_g", &v)) {
+                        cfg.has_azt = true;
+                        cfg.azt_band_g = v;
+                    }
+                    if (extract_json_float_field(line, "dz_g", &v)) {
+                        cfg.has_deadband = true;
+                        cfg.zero_deadband_g = v;
+                    }
+                    if (extract_json_float_field(line, "k_temp", &v)) {
+                        cfg.has_k_temp = true;
+                        cfg.thermal_drift_coeff = v;
+                    }
+                    if (extract_json_float_field(line, "ovl_pct", &v)) {
+                        cfg.has_overload_pct = true;
+                        cfg.overload_pct = v;
+                    }
+                    if (extract_json_float_field(line, "mv_v", &v)) {
+                        cfg.has_mv_per_v = true;
+                        cfg.rated_mv_per_v = v;
+                    }
+                    g_metrology_shared.pending_lc_cfg = cfg;
+                    atomic_store_explicit(&g_metrology_shared.last_cmd_done, false, memory_order_release);
+                    atomic_store_explicit(&g_metrology_shared.cmd_set_loadcell, true, memory_order_release);
+                }
+            }
         }
     } else if (strcmp(cmd, "FACTORY_RESET") == 0) {
         atomic_store_explicit(&g_metrology_shared.last_cmd_done, false, memory_order_release);
@@ -772,7 +918,7 @@ esp_err_t bt_transport_start(void) {
     BaseType_t ok = xTaskCreatePinnedToCore(
         telemetry_tx_task,
         "bt_tx_c0",
-        4096,
+        5120, // Extra headroom for 512-byte CAL_STATUS/SYS_INFO JSON frames
         NULL,
         tskIDLE_PRIORITY + 4,
         NULL,

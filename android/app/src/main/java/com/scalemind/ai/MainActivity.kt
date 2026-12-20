@@ -42,6 +42,9 @@ import com.scalemind.core.ai.contract.AgentBackendType
 import com.scalemind.core.ai.contract.AgentConfig
 import com.scalemind.core.ai.contract.AgentState
 import com.scalemind.core.ai.contract.ListenMode
+import com.scalemind.core.ai.memory.PatternLearnerEngine
+import com.scalemind.core.data.entity.AgentMemoryEntity
+import com.scalemind.core.data.entity.AgentNoteEntity
 import com.scalemind.core.data.entity.MeasurementLogEntity
 import com.scalemind.core.scalelink.permissions.BluetoothPermissionHelper
 import com.scalemind.core.scalelink.protocol.LedPulseMode
@@ -112,6 +115,15 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
     val outputLevel by app.agentController.audioPipeline.outputLevel.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
     val recentLogs by app.database.measurementLogDao().observeRecent(30)
         .collectAsStateWithLifecycle(initialValue = emptyList(), context = Dispatchers.Main.immediate)
+    val rawMemories by app.database.agentMemoryDao().observeAll()
+        .collectAsStateWithLifecycle(initialValue = emptyList(), context = Dispatchers.Main.immediate)
+    val rawNotes by app.database.agentNoteDao().observeAll()
+        .collectAsStateWithLifecycle(initialValue = emptyList(), context = Dispatchers.Main.immediate)
+    val rawPatterns by app.database.scalePatternDao().observeAll()
+        .collectAsStateWithLifecycle(initialValue = emptyList(), context = Dispatchers.Main.immediate)
+    val memories = remember(rawMemories) { rawMemories.map { it.toDomain() } }
+    val notes = remember(rawNotes) { rawNotes.map { it.toDomain() } }
+    val patterns = remember(rawPatterns) { rawPatterns.map { it.toDomain() } }
 
     var activeTab by rememberSaveable { mutableStateOf(MainTab.ASSISTANT) }
     var showBt by rememberSaveable { mutableStateOf(false) }
@@ -210,7 +222,16 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
                 },
                 transport = app.transport,
                 database = app.database,
-                onSetUnit = { newUnit -> unit = newUnit },
+                onSetUnit = { newUnit ->
+                    unit = newUnit
+                    scope.launch(Dispatchers.IO) {
+                        app.recordPatternObservation(
+                            domain = "GENERAL",
+                            label = "Preferred unit ${newUnit.symbol}",
+                            unitSymbol = newUnit.symbol,
+                        )
+                    }
+                },
                 onToggleHold = {
                     val nextHeld = !currentIsHeld
                     if (nextHeld) heldWeight = currentLiveWeight
@@ -227,8 +248,19 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
                         }
                     }
                 },
+                onMemoryChanged = { summary ->
+                    app.agentController.notifyMemoryContextUpdated(summary)
+                },
+                onObservation = { domain, label, w, t, u ->
+                    scope.launch(Dispatchers.IO) {
+                        app.recordPatternObservation(domain, label, w, t, u)
+                    }
+                },
             ),
         )
+        // Hydrate last 50 persisted messages so chat & context continue cleanly across restarts.
+        val hydrated = app.loadHydratedTranscript(50)
+        app.agentController.hydrateTranscript(hydrated)
         if (app.agentController.state.value == AgentState.DISCONNECTED) {
             connectConfiguredAgent()
         }
@@ -239,7 +271,7 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
         if (isConnected) {
             var lastUiPushMs = 0L
             app.transport.telemetry.collect { frame ->
-                val computedFlow = flowEstimator.pushAndCompute(frame.weightGrams)
+                val computedFlow = flowEstimator.pushAndCompute(frame.weightGrams, frame.timestampMs)
                 // Keep tool snapshot at FULL 20 Hz freshness regardless of UI throttling.
                 val effectiveWeight = if (currentIsHeld) currentHeldWeight else frame.weightGrams
                 liveSnapshotRef.set(
@@ -417,12 +449,89 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
                         unitSymbol = unit.symbol,
                         formattedTemp = formattedTemp,
                         isScaleConnected = isConnected,
+                        memories = memories,
+                        notes = notes,
+                        patterns = patterns,
                         onToggleMic = toggleMic,
                         onAbort = { app.agentController.abort() },
                         onSendText = { txt -> app.agentController.sendText(txt) },
                         onResolveConfirmation = { app.agentController.resolveConfirmation(it) },
                         onReconnectBackend = connectConfiguredAgent,
                         onDismissError = { app.agentController.clearError() },
+                        onAddMemory = { rawKey, content, category ->
+                            scope.launch(Dispatchers.IO) {
+                                val normKey = PatternLearnerEngine.normalizeKey(rawKey)
+                                val existing = app.database.agentMemoryDao().getByKey(normKey)
+                                app.database.agentMemoryDao().upsert(
+                                    AgentMemoryEntity(
+                                        id = existing?.id ?: 0,
+                                        key = normKey,
+                                        category = category,
+                                        content = content,
+                                        confidence = 1.0f,
+                                        source = "USER",
+                                        hitCount = (existing?.hitCount ?: 0) + 1,
+                                        pinned = existing?.pinned ?: true,
+                                        updatedAtMs = System.currentTimeMillis(),
+                                    ),
+                                )
+                                app.agentController.notifyMemoryContextUpdated("$normKey: $content")
+                            }
+                        },
+                        onTogglePinMemory = { id, pinned ->
+                            scope.launch(Dispatchers.IO) {
+                                app.database.agentMemoryDao().updatePin(id, pinned, System.currentTimeMillis())
+                            }
+                        },
+                        onDeleteMemory = { id ->
+                            scope.launch(Dispatchers.IO) {
+                                app.database.agentMemoryDao().deleteById(id)
+                            }
+                        },
+                        onRefreshContext = {
+                            scope.launch {
+                                val ctx = app.buildLiveAgentContext()
+                                if (ctx.isNotBlank()) app.agentController.notifyMemoryContextUpdated(ctx)
+                                connectConfiguredAgent()
+                            }
+                        },
+                        onSaveNote = { editId, title, body, category, attachLive ->
+                            scope.launch(Dispatchers.IO) {
+                                val now = System.currentTimeMillis()
+                                if (editId != null) {
+                                    app.database.agentNoteDao().update(editId, title, body, category, now)
+                                } else {
+                                    val snap = liveSnapshotRef.get()
+                                    val w = if (attachLive && snap.connected) snap.weightGrams else null
+                                    val t = if (attachLive && snap.connected) snap.tempCelsius else null
+                                    app.database.agentNoteDao().insert(
+                                        AgentNoteEntity(
+                                            title = title,
+                                            body = body,
+                                            category = category,
+                                            weightGrams = w,
+                                            tempCelsius = t,
+                                            pinned = false,
+                                            createdAtMs = now,
+                                            updatedAtMs = now,
+                                        ),
+                                    )
+                                    if (w != null) {
+                                        app.recordPatternObservation(category, title, w, t, snap.unit.symbol)
+                                    }
+                                }
+                            }
+                        },
+                        onTogglePinNote = { id, pinned ->
+                            scope.launch(Dispatchers.IO) {
+                                app.database.agentNoteDao().updatePin(id, pinned, System.currentTimeMillis())
+                            }
+                        },
+                        onDeleteNote = { id ->
+                            scope.launch(Dispatchers.IO) {
+                                app.database.agentNoteDao().deleteById(id)
+                            }
+                        },
                     )
                     MainTab.COCKPIT -> Column(modifier = Modifier.fillMaxSize()) {
                         CockpitScreen(
@@ -455,18 +564,24 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
                             },
                             onSaveLog = { cat ->
                                 scope.launch(Dispatchers.IO) {
+                                    val snap = liveSnapshotRef.get()
                                     app.database.measurementLogDao().insert(
                                         MeasurementLogEntity(
                                             category = cat,
                                             label = "Scale Log",
-                                            weightGrams = displayWeight,
-                                            tempCelsius = liveTemp,
+                                            weightGrams = snap.weightGrams,
+                                            tempCelsius = snap.tempCelsius,
                                             loggedAtMs = System.currentTimeMillis(),
                                         ),
                                     )
+                                    app.recordPatternObservation(cat, "Scale Log", snap.weightGrams, snap.tempCelsius, snap.unit.symbol)
                                 }
                             },
                             onAskAiSkill = { cmd ->
+                                scope.launch(Dispatchers.IO) {
+                                    val snap = liveSnapshotRef.get()
+                                    app.recordPatternObservation("SKILL", cmd.take(24), snap.weightGrams, snap.tempCelsius, snap.unit.symbol)
+                                }
                                 activeTab = MainTab.ASSISTANT
                                 app.agentController.sendText(cmd)
                             },
@@ -510,9 +625,13 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
         }
 
         if (showCal) {
-            CalibrationOverlayScreen(
-                lastAck = lastAck,
-                onSendCommand = { cmd -> scope.launch { app.transport.sendCommand(cmd) } },
+            CalibrationWizardScreen(
+                transport = app.transport,
+                settingsStore = app.settingsStore,
+                onOpenBluetoothManager = {
+                    showCal = false
+                    showBt = true
+                },
                 onClose = { showCal = false },
             )
         }

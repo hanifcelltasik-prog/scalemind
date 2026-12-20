@@ -22,7 +22,9 @@ import android.os.Build
 import android.util.Log
 import com.scalemind.core.scalelink.permissions.BluetoothPermissionHelper
 import com.scalemind.core.scalelink.protocol.AckFrame
+import com.scalemind.core.scalelink.protocol.FilterPreset
 import com.scalemind.core.scalelink.protocol.LineStreamReassembler
+import com.scalemind.core.scalelink.protocol.LoadCellType
 import com.scalemind.core.scalelink.protocol.ScaleCommand
 import com.scalemind.core.scalelink.protocol.ScalePacket
 import com.scalemind.core.scalelink.protocol.ScaleProtocolCodec
@@ -169,7 +171,49 @@ class ScaleTransportManager(
     private var simCalibrated = true
 
     @Volatile
-    private var simScaleFactor = 421.35f
+    private var simScaleFactor = 421.3520f
+
+    @Volatile
+    private var simZeroOffset = 10240L
+
+    @Volatile
+    private var simCalFlags = 3
+
+    @Volatile
+    private var simCalCount = 2
+
+    @Volatile
+    private var simNvsStatus = "OK"
+
+    @Volatile
+    private var simLoadCellType = LoadCellType.BAR_STANDARD
+
+    @Volatile
+    private var simFilterPreset = FilterPreset.BALANCED
+
+    @Volatile
+    private var simCapacityG = 5000f
+
+    @Volatile
+    private var simReadabilityG = 0.02f
+
+    @Volatile
+    private var simAztG = 0.08f
+
+    @Volatile
+    private var simDeadbandG = 0.05f
+
+    @Volatile
+    private var simKTemp = 0.0f
+
+    @Volatile
+    private var simOverloadPct = 105f
+
+    @Volatile
+    private var simMvPerV = 1.0f
+
+    @Volatile
+    private var simRefMassG = 500f
 
     @Volatile
     private var simProbeEnabled = true
@@ -619,30 +663,72 @@ class ScaleTransportManager(
                 ScaleCommand.Tare -> simTareOffset = currentSimRawMass
                 ScaleCommand.CalibrateZero -> {
                     simTareOffset = currentSimRawMass
+                    simZeroOffset = (currentSimRawMass * simScaleFactor).toLong() + 10240L
+                    simCalFlags = simCalFlags or 1
+                    simCalCount++
+                    simNvsStatus = "OK"
                 }
                 is ScaleCommand.Calibrate -> {
-                    simScaleFactor = 421.35f
+                    simScaleFactor = 421.3520f
+                    simRefMassG = command.referenceGrams
                     simCalibrated = true
+                    simCalFlags = simCalFlags or 2
+                    simCalCount++
+                    simNvsStatus = "OK"
                 }
                 is ScaleCommand.CalibrateTemperature -> {
                     simTempOffset = command.referenceCelsius - 92.5f
+                    simCalFlags = simCalFlags or 4
+                    simCalCount++
+                    simNvsStatus = "OK"
+                }
+                is ScaleCommand.SetLoadCellConfig -> {
+                    simLoadCellType = command.type
+                    simCapacityG = command.capacityGrams.coerceIn(50f, 500_000f)
+                    if (command.usePresetDefaults) {
+                        simReadabilityG = command.type.defaultReadabilityG
+                        simAztG = command.type.defaultAztG
+                        simDeadbandG = command.type.defaultDeadbandG
+                        simMvPerV = command.type.defaultMvPerV
+                    }
+                    command.filterPreset?.let { simFilterPreset = it }
+                    command.readabilityGrams?.let { simReadabilityG = it }
+                    command.aztBandGrams?.let { simAztG = it }
+                    command.zeroDeadbandGrams?.let { simDeadbandG = it }
+                    command.thermalDriftCoeff?.let { simKTemp = it }
+                    command.overloadPct?.let { simOverloadPct = it }
+                    command.ratedMvPerV?.let { simMvPerV = it }
+                    simNvsStatus = "OK"
                 }
                 ScaleCommand.FactoryReset -> {
                     simTareOffset = 0f
                     simTempOffset = 0f
                     simCalibrated = false
                     simScaleFactor = 420.0f
+                    simZeroOffset = 0L
+                    simCalFlags = 0
+                    simCalCount = 0
+                    simNvsStatus = "DEFAULTS"
+                    simLoadCellType = LoadCellType.BAR_STANDARD
+                    simFilterPreset = FilterPreset.BALANCED
+                    simCapacityG = 5000f
+                    simReadabilityG = 0.02f
+                    simAztG = 0.08f
+                    simDeadbandG = 0.05f
+                    simKTemp = 0.0f
                 }
                 is ScaleCommand.StreamRate -> {
                     simStreamRateHz = ScaleProtocolCodec.normalizeStreamRateHz(command.hz)
                 }
-                ScaleCommand.SysInfo, ScaleCommand.Ping, is ScaleCommand.LedPulse, is ScaleCommand.OtaBegin, ScaleCommand.OtaConfirm -> Unit
+                ScaleCommand.CalStatus, ScaleCommand.SysInfo, ScaleCommand.Ping, is ScaleCommand.LedPulse, is ScaleCommand.OtaBegin, ScaleCommand.OtaConfirm -> Unit
             }
             val cmdName = when (command) {
                 ScaleCommand.Tare -> "TARE"
                 ScaleCommand.CalibrateZero -> "CAL_ZERO"
                 is ScaleCommand.Calibrate -> "CAL"
                 is ScaleCommand.CalibrateTemperature -> "CAL_TEMP"
+                ScaleCommand.CalStatus -> "CAL_STATUS"
+                is ScaleCommand.SetLoadCellConfig -> "SET_LOADCELL"
                 ScaleCommand.FactoryReset -> "FACTORY_RESET"
                 ScaleCommand.SysInfo -> "SYS_INFO"
                 ScaleCommand.Ping -> "PING"
@@ -655,17 +741,37 @@ class ScaleTransportManager(
             val ack = AckFrame(
                 command = cmdName,
                 ok = true,
-                firmwareVersion = "1.1.0-sim",
+                firmwareVersion = "1.2.0-sim",
                 calibrated = simCalibrated,
                 partition = "ota_0",
                 scaleFactor = simScaleFactor,
-                zeroOffset = if (command == ScaleCommand.CalibrateZero) 10240L else null,
+                zeroOffset = simZeroOffset,
                 tempOffsetCelsius = simTempOffset,
                 hx711Ready = true,
+                rawAdc = simZeroOffset + ((currentSimRawMass - simTareOffset) * simScaleFactor).toLong(),
                 tempOk = simProbeEnabled,
                 rateHz = simStreamRateHz,
                 heapFreeBytes = 196_608L,
                 uptimeSeconds = ((nowMs - simStartedAtMs) / 1000L).coerceAtLeast(0L),
+                nvsStatus = simNvsStatus,
+                calFlags = simCalFlags,
+                calCount = simCalCount,
+                loadCellType = simLoadCellType.wireId,
+                filterPreset = simFilterPreset.wireId,
+                capacityGrams = simCapacityG,
+                readabilityGrams = simReadabilityG,
+                aztBandGrams = simAztG,
+                zeroDeadbandGrams = simDeadbandG,
+                thermalDriftCoeff = simKTemp,
+                tempCalRef = 25.0f,
+                overloadPct = simOverloadPct,
+                ratedMvPerV = simMvPerV,
+                refMassGrams = simRefMassG,
+                spsHz = 80.0f,
+                noiseRmsGrams = 0.004f,
+                p2pAdc = 18L,
+                overload = kotlin.math.abs(currentSimRawMass - simTareOffset) >= simCapacityG * (simOverloadPct / 100f),
+                saturated = false,
                 timestampMs = nowMs,
             )
             _lastAck.value = ack

@@ -516,7 +516,13 @@ object GeminiLiveProtocolCodec {
                     JSONArray().put(
                         JSONObject().put(
                             "text",
-                            config.systemPrompt.ifBlank { defaultPrompt(config.languageTag) },
+                            buildString {
+                                append(config.systemPrompt.ifBlank { defaultPrompt(config.languageTag) })
+                                if (config.memoryContext.isNotBlank()) {
+                                    append("\n\n")
+                                    append(config.memoryContext.trim())
+                                }
+                            },
                         ),
                     ),
                 ),

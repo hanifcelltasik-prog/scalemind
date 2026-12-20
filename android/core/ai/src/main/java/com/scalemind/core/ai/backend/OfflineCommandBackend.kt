@@ -229,6 +229,50 @@ class OfflineCommandBackend : AgentBackend {
                 val hz = obj.optInt("hz", 20)
                 if (isId()) "Frekuensi stream diubah ke $hz Hz." else "Stream rate set to $hz Hz."
             }
+            "memory_save" -> {
+                val key = obj.optString("key", "")
+                if (isId()) "Siap, saya simpan ke memori: $key." else "Saved to memory: $key."
+            }
+            "memory_list" -> {
+                val arr = obj.optJSONArray("memories")
+                if (arr == null || arr.length() == 0) {
+                    if (isId()) "Belum ada memori tersimpan." else "No saved memories yet."
+                } else {
+                    val items = (0 until minOf(arr.length(), 4)).joinToString("; ") { i ->
+                        val m = arr.getJSONObject(i)
+                        "${m.optString("key")}: ${m.optString("content")}"
+                    }
+                    if (isId()) "Saya ingat ${arr.length()} hal: $items" else "I remember ${arr.length()} items: $items"
+                }
+            }
+            "memory_delete" -> if (isId()) "Memori sudah dihapus." else "Memory deleted."
+            "note_save" -> {
+                val title = obj.optString("title", "Catatan")
+                if (isId()) "Catatan '$title' tersimpan." else "Note '$title' saved."
+            }
+            "note_list", "note_search" -> {
+                val arr = obj.optJSONArray("notes")
+                if (arr == null || arr.length() == 0) {
+                    if (isId()) "Tidak ada catatan ditemukan." else "No notes found."
+                } else {
+                    val items = (0 until minOf(arr.length(), 4)).joinToString("; ") { i ->
+                        arr.getJSONObject(i).optString("title")
+                    }
+                    if (isId()) "Ditemukan ${arr.length()} catatan: $items" else "Found ${arr.length()} notes: $items"
+                }
+            }
+            "pattern_get_summary" -> {
+                val arr = obj.optJSONArray("patterns")
+                if (arr == null || arr.length() == 0) {
+                    if (isId()) "Belum cukup data pola. Simpan beberapa log timbangan dulu." else "Not enough usage data yet. Save a few scale logs first."
+                } else {
+                    val items = (0 until minOf(arr.length(), 3)).joinToString("; ") { i ->
+                        val p = arr.getJSONObject(i)
+                        "${p.optString("label")} (${p.optInt("count")}x)"
+                    }
+                    if (isId()) "Pola teratas: $items" else "Top patterns: $items"
+                }
+            }
             else -> obj.optString("summary").ifBlank { resultOrDefault(obj) }
         }
     }
@@ -339,6 +383,62 @@ class OfflineCommandBackend : AgentBackend {
                     else -> 20
                 }
                 return ParsedIntent("scale_set_stream_rate", JSONObject().put("hz", hz).toString())
+            }
+
+            if (q.contains("apa yang kamu ingat") || q.contains("daftar memori") || q.contains("lihat memori") ||
+                q.contains("what do you remember") || q.contains("show memories") || q == "memori" || q == "memory"
+            ) {
+                return ParsedIntent("memory_list")
+            }
+
+            if (q.startsWith("ingat ") || q.startsWith("ingat bahwa ") || q.startsWith("remember ") || q.startsWith("remember that ")) {
+                val content = input.trim()
+                    .replaceFirst(Regex("^(ingat\\s+bahwa|ingat|remember\\s+that|remember)\\s+", RegexOption.IGNORE_CASE), "")
+                    .trim()
+                if (content.isNotEmpty()) {
+                    val key = content.lowercase(Locale.US).split(Regex("\\s+")).take(3).joinToString("_").take(32)
+                    return ParsedIntent(
+                        "memory_save",
+                        JSONObject().put("key", key).put("content", content).put("category", "CONTEXT").toString(),
+                    )
+                }
+            }
+
+            if (q.startsWith("lupakan ") || q.startsWith("hapus memori ") || q.startsWith("forget ")) {
+                val target = input.trim()
+                    .replaceFirst(Regex("^(lupakan|hapus\\s+memori|forget)\\s+", RegexOption.IGNORE_CASE), "")
+                    .trim()
+                if (target.isNotEmpty()) {
+                    return ParsedIntent("memory_delete", JSONObject().put("key", target).toString())
+                }
+            }
+
+            if (q.contains("cari catatan") || q.contains("search note")) {
+                val query = input.trim()
+                    .replaceFirst(Regex("^(cari\\s+catatan|search\\s+notes?)\\s+", RegexOption.IGNORE_CASE), "")
+                    .trim()
+                return ParsedIntent("note_search", JSONObject().put("query", query).toString())
+            }
+
+            if (q.contains("lihat catatan") || q.contains("daftar catatan") || q.contains("show notes") || q.contains("list notes")) {
+                return ParsedIntent("note_list")
+            }
+
+            if (q.startsWith("catat ") || q.startsWith("buat catatan ") || q.startsWith("take a note ") || q.startsWith("note ")) {
+                val body = input.trim()
+                    .replaceFirst(Regex("^(buat\\s+catatan|catat|take\\s+a\\s+note|notes?)\\s*[:\\-]?\\s*", RegexOption.IGNORE_CASE), "")
+                    .trim()
+                if (body.isNotEmpty()) {
+                    val title = body.split(Regex("\\s+")).take(4).joinToString(" ").take(36)
+                    return ParsedIntent(
+                        "note_save",
+                        JSONObject().put("title", title).put("body", body).put("attach_live_scale", true).toString(),
+                    )
+                }
+            }
+
+            if (q.contains("pola saya") || q.contains("kebiasaan") || q.contains("my pattern") || q.contains("my habit")) {
+                return ParsedIntent("pattern_get_summary")
             }
 
             if (q.contains("berat") || q.contains("weight") || q.contains("status") || q.contains("gram") || q.contains("timbangan")) {

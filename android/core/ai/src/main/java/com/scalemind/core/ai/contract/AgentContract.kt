@@ -102,6 +102,7 @@ data class AgentConfig(
     val clientId: String = "scalemind-app",
     val hasHardwareAec: Boolean = false,
     val systemPrompt: String = "",
+    val memoryContext: String = "",
 )
 
 sealed interface AgentEvent {

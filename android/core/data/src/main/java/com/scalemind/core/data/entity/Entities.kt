@@ -40,3 +40,52 @@ data class PresetSkillEntity(
     val isBuiltIn: Boolean = false,
     val updatedAtMs: Long,
 )
+
+@Entity(
+    tableName = "agent_memories",
+    indices = [Index(value = ["key"], unique = true), Index("category"), Index("pinned")],
+)
+data class AgentMemoryEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val key: String, // normalized topic key (upsert target)
+    val category: String = "CONTEXT", // PREFERENCE | HABIT | CONTEXT | RECIPE
+    val content: String,
+    val confidence: Float = 1.0f,
+    val source: String = "USER", // USER | AI | LEARNED
+    val hitCount: Int = 1,
+    val pinned: Boolean = false,
+    val updatedAtMs: Long,
+)
+
+@Entity(
+    tableName = "agent_notes",
+    indices = [Index("updatedAtMs"), Index("category"), Index("pinned")],
+)
+data class AgentNoteEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val title: String,
+    val body: String,
+    val category: String = "GENERAL", // GENERAL | BARISTA | CULINARY | RESIN | IDEA
+    val weightGrams: Float? = null,
+    val tempCelsius: Float? = null,
+    val pinned: Boolean = false,
+    val createdAtMs: Long,
+    val updatedAtMs: Long,
+)
+
+@Entity(
+    tableName = "scale_patterns",
+    indices = [Index(value = ["patternKey"], unique = true), Index("domain"), Index("sampleCount")],
+)
+data class ScalePatternEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val patternKey: String,
+    val domain: String, // GENERAL | BARISTA | CULINARY | RESIN
+    val label: String,
+    val typicalWeightGrams: Float? = null,
+    val typicalTempC: Float? = null,
+    val typicalUnit: String? = null,
+    val typicalHourOfDay: Int? = null,
+    val sampleCount: Int = 1,
+    val lastSeenMs: Long,
+)

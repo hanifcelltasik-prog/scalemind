@@ -194,8 +194,12 @@ static void ds18b20_task(void *arg) {
 
     ESP_LOGI(TAG, "Core 0 DS18B20 RMT task active on GPIO %d", PIN_DS18B20_DQ);
 
+    bool temp_lpf_init = false;
+    float temp_lpf_millic = 25000.0f;
+
     while (1) {
         if (!onewire_reset_pulse()) {
+            temp_lpf_init = false;
             atomic_store_explicit(&g_metrology_shared.temp_available, false, memory_order_release);
             if (!atomic_load_explicit(&g_metrology_shared.led_temp_override, memory_order_acquire)) { gpio_set_level(PIN_LED_TEMP_PROBE, 0); }
             vTaskDelay(pdMS_TO_TICKS(DS18B20_POLL_MS));
@@ -207,6 +211,7 @@ static void ds18b20_task(void *arg) {
         vTaskDelay(pdMS_TO_TICKS(750)); // 12-bit DS18B20 conversion window without blocking Core 1
 
         if (!onewire_reset_pulse()) {
+            temp_lpf_init = false;
             atomic_store_explicit(&g_metrology_shared.temp_available, false, memory_order_release);
             if (!atomic_load_explicit(&g_metrology_shared.led_temp_override, memory_order_acquire)) { gpio_set_level(PIN_LED_TEMP_PROBE, 0); }
             vTaskDelay(pdMS_TO_TICKS(DS18B20_POLL_MS - 750));
@@ -230,16 +235,30 @@ static void ds18b20_task(void *arg) {
 
         if (!all_zero && !all_ff && onewire_crc8(scratchpad, 8) == scratchpad[8]) {
             int16_t raw_temp = (int16_t)((scratchpad[1] << 8) | scratchpad[0]);
+            // Guard DS18B20 power-on-reset sentinel (85.0 C / 0x0550) before first real conversion
+            if (!temp_lpf_init && raw_temp == 0x0550) {
+                vTaskDelay(pdMS_TO_TICKS(DS18B20_POLL_MS - 750));
+                continue;
+            }
             int32_t millic = (int32_t)raw_temp * 625 / 10; // 0.0625 C/LSB -> milli-C
             if (millic >= -55000 && millic <= 125000) {
-                atomic_store_explicit(&g_metrology_shared.temp_millic, millic, memory_order_release);
+                if (!temp_lpf_init) {
+                    temp_lpf_millic = (float)millic;
+                    temp_lpf_init = true;
+                } else {
+                    // Smooth +/-0.0625 C quantization steps so thermal drift compensation stays quiet
+                    temp_lpf_millic = (0.25f * (float)millic) + (0.75f * temp_lpf_millic);
+                }
+                atomic_store_explicit(&g_metrology_shared.temp_millic, (int32_t)temp_lpf_millic, memory_order_release);
                 atomic_store_explicit(&g_metrology_shared.temp_available, true, memory_order_release);
                 if (!atomic_load_explicit(&g_metrology_shared.led_temp_override, memory_order_acquire)) { gpio_set_level(PIN_LED_TEMP_PROBE, 1); }
             } else {
+                temp_lpf_init = false;
                 atomic_store_explicit(&g_metrology_shared.temp_available, false, memory_order_release);
                 if (!atomic_load_explicit(&g_metrology_shared.led_temp_override, memory_order_acquire)) { gpio_set_level(PIN_LED_TEMP_PROBE, 0); }
             }
         } else {
+            temp_lpf_init = false;
             atomic_store_explicit(&g_metrology_shared.temp_available, false, memory_order_release);
             if (!atomic_load_explicit(&g_metrology_shared.led_temp_override, memory_order_acquire)) { gpio_set_level(PIN_LED_TEMP_PROBE, 0); }
         }

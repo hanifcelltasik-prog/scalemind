@@ -27,7 +27,6 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.scalemind.core.ai.contract.AgentBackendType
 import com.scalemind.core.ai.security.AgentCredentialStore
-import com.scalemind.core.scalelink.protocol.AckFrame
 import com.scalemind.core.scalelink.protocol.ScaleCommand
 import com.scalemind.core.scalelink.transport.DiscoveredScaleDevice
 import com.scalemind.core.scalelink.transport.ScaleConnectionState
@@ -129,56 +128,6 @@ fun BluetoothOverlayScreen(
                         SkeuoTactileButton("BLE", onClick = { onConnectBle(dev.address); onClose() }, height = 34.dp, accentColor = colors.accentCyan)
                     }
                 }
-            }
-        }
-    }
-}
-
-@Composable
-fun CalibrationOverlayScreen(
-    lastAck: AckFrame?,
-    onSendCommand: (ScaleCommand) -> Unit,
-    onClose: () -> Unit,
-) {
-    val colors = LocalSkeuoColors.current
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(colors.chassisBackground)
-            .verticalScroll(rememberScrollState())
-            .padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Text(stringResource(R.string.cal_title), style = SkeuoTypography.tactileLabel, color = colors.lcdDigitPrimary)
-            SkeuoTactileButton(stringResource(R.string.settings_close), onClick = onClose, height = 34.dp)
-        }
-        SkeuoSectionCard {
-            Text(stringResource(R.string.cal_safety_note), style = SkeuoTypography.body, color = colors.ledAmberThermal)
-        }
-        SkeuoTactileButton(stringResource(R.string.cal_zero_btn), onClick = { onSendCommand(ScaleCommand.CalibrateZero) }, modifier = Modifier.fillMaxWidth())
-        SkeuoTactileButton(stringResource(R.string.cal_span_btn), onClick = { onSendCommand(ScaleCommand.Calibrate(500f)) }, modifier = Modifier.fillMaxWidth())
-        SkeuoTactileButton(stringResource(R.string.cal_sysinfo_btn), onClick = { onSendCommand(ScaleCommand.SysInfo) }, accentColor = colors.accentCyan, modifier = Modifier.fillMaxWidth())
-        SkeuoTactileButton(stringResource(R.string.cal_ping_btn), onClick = { onSendCommand(ScaleCommand.Ping) }, accentColor = colors.ledEmeraldActive, modifier = Modifier.fillMaxWidth())
-        SkeuoTactileButton(stringResource(R.string.cal_reset_btn), onClick = { onSendCommand(ScaleCommand.FactoryReset) }, accentColor = colors.ledCrimsonAlert, modifier = Modifier.fillMaxWidth())
-        if (lastAck != null) {
-            SkeuoSectionCard {
-                Text("LAST ACK", style = SkeuoTypography.microLabel, color = colors.labelEngraved)
-                val extras = buildList {
-                    lastAck.firmwareVersion?.let { add("fw=$it") }
-                    lastAck.calibrated?.let { add("cal=$it") }
-                    lastAck.hx711Ready?.let { add("hx711=$it") }
-                    lastAck.tempOk?.let { add("temp_ok=$it") }
-                    lastAck.rateHz?.let { add("rate=${it}Hz") }
-                    lastAck.heapFreeBytes?.let { add("heap=${it / 1024}KB") }
-                    lastAck.uptimeSeconds?.let { add("up=${it}s") }
-                    lastAck.error?.let { add("err=$it") }
-                }.joinToString(" ")
-                Text(
-                    "cmd=${lastAck.command} ok=${lastAck.ok} $extras".trim(),
-                    style = SkeuoTypography.body,
-                    color = if (lastAck.ok) colors.ledEmeraldActive else colors.ledCrimsonAlert,
-                )
             }
         }
     }

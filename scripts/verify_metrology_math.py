@@ -230,6 +230,61 @@ def run_regression_suite() -> None:
     assert compensate_thermal_drift(100.5, None, 25.0, 0.05) == 100.5
     assert compensate_creep(100.1, 0.0, 0.1, 60.0) == 100.1
 
+    # v1.2 idle-drift regression proof:
+    # Old default k_temp=0.02 + +8C ambient rise injected exact -0.16g phantom error at empty pan
+    old_idle_phantom = compensate_thermal_drift(0.0, 33.0, 25.0, 0.02)
+    assert old_idle_phantom == -0.16, f"Expected -0.16 phantom drift, got {old_idle_phantom}"
+    # New default k_temp=0.0 produces exact 0.0g regardless of temperature rise
+    new_idle_zero = compensate_thermal_drift(0.0, 33.0, 25.0, 0.0)
+    assert new_idle_zero == 0.0, f"Expected 0.0 with k_temp=0.0, got {new_idle_zero}"
+
+    # Simulate AZT + zero deadband holding slow 0.06g empty-pan drift at 0.00g while detecting 0.50g drop
+    azt_band = 0.08
+    deadband = 0.05
+    azt_off = 0.0
+    dt = 0.0125  # 80 SPS
+    azt_rate = 0.0096  # 0.08 * 0.12 g/s
+    for _ in range(1600):  # 20 s of slow 0.06g idle drift
+        pre_net = 0.06 - azt_off
+        if abs(pre_net) <= azt_band:
+            step = max(-azt_rate * dt, min(azt_rate * dt, pre_net))
+            azt_off += step
+    idle_out = 0.0 if abs(0.06 - azt_off) <= deadband else (0.06 - azt_off)
+    assert idle_out == 0.0, f"AZT+deadband failed to suppress 0.06g idle drift: {idle_out}"
+    real_drop = 0.50 - azt_off
+    assert real_drop > 0.40, f"AZT swallowed real small load: {real_drop}"
+
+    # Regression for real COM53 hardware (11.2 SPS, raw noise sigma=0.053g, +0.12g/min drift, TARE on trough)
+    import random
+    def sim_real_hw(alpha_slow, azt_band, deadband, azt_rate, blind_s):
+        rng = random.Random(42)
+        dt_hw = 1.0 / 11.2
+        ema1 = ema2 = 0.0
+        tare = -0.10
+        azt = 0.0
+        blind_left = blind_s
+        max_idle = 0.0
+        for i in range(int(90 / dt_hw)):
+            t = i * dt_hw
+            raw = 0.002 * t + rng.gauss(0.0, 0.053)
+            alpha = alpha_slow if abs(raw - ema2) < 0.25 else 0.45
+            ema1 = alpha * raw + (1.0 - alpha) * ema1
+            ema2 = alpha * ema1 + (1.0 - alpha) * ema2
+            pre = ema2 - tare - azt
+            if blind_left > 0.0:
+                blind_left -= dt_hw
+            elif abs(pre) <= azt_band:
+                azt += max(-azt_rate * dt_hw, min(azt_rate * dt_hw, pre))
+            net = ema2 - tare - azt
+            if abs(net) <= deadband and blind_left <= 0.0:
+                net = 0.0
+            if t > 3.0:
+                max_idle = max(max_idle, abs(net))
+        return max_idle
+
+    assert sim_real_hw(0.08, 0.08, 0.05, 0.0096, 1.5) > 0.20, "Old config should escape AZT"
+    assert sim_real_hw(0.045, 0.21, 0.13, 0.042, 0.0) == 0.0, "New noise-aware AZT failed to hold 0.00g"
+
     print("All metrology & domain math assertions passed.")
 
 

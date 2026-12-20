@@ -62,7 +62,21 @@ esp_err_t bsp_hx711_init(TaskHandle_t consumer_task) {
     return gpio_isr_handler_add(PIN_HX711_DOUT, hx711_dout_isr_handler, NULL);
 }
 
-bool bsp_hx711_read_raw(int32_t *out_raw) {
+void bsp_hx711_reset_pulse(void) {
+    atomic_store_explicit(&s_reading_in_progress, true, memory_order_release);
+    gpio_intr_disable(PIN_HX711_DOUT);
+    gpio_set_level(PIN_HX711_SCK, 1);
+    esp_rom_delay_us(80); // >60 us powers down and resets HX711 internal state
+    gpio_set_level(PIN_HX711_SCK, 0);
+    esp_rom_delay_us(10);
+    atomic_store_explicit(&s_reading_in_progress, false, memory_order_release);
+    gpio_intr_enable(PIN_HX711_DOUT);
+}
+
+bool bsp_hx711_read_raw(int32_t *out_raw, bool *out_saturated) {
+    if (out_saturated != NULL) {
+        *out_saturated = false;
+    }
     if (out_raw == NULL || gpio_get_level(PIN_HX711_DOUT) != 0) {
         return false;
     }
@@ -100,6 +114,11 @@ bool bsp_hx711_read_raw(int32_t *out_raw) {
     // If DOUT stayed LOW after 25th pulse with all-zero/all-one word, line is shorted/disconnected
     if (post_pulse_dout == 0 && (raw == 0x000000U || raw == 0xFFFFFFU)) {
         return false;
+    }
+
+    // Detect 24-bit full-scale rail saturation (overload or open bridge)
+    if (out_saturated != NULL && (raw == 0x7FFFFFU || raw == 0x800000U)) {
+        *out_saturated = true;
     }
 
     // Sign-extend 24-bit two's complement to int32_t

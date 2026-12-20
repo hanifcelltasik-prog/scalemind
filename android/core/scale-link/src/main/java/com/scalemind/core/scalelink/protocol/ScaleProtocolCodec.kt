@@ -2,6 +2,38 @@
 
 import java.util.Locale
 
+enum class LoadCellType(
+    val wireId: Int,
+    val defaultCapacityG: Float,
+    val defaultReadabilityG: Float,
+    val defaultAztG: Float,
+    val defaultDeadbandG: Float,
+    val defaultMvPerV: Float,
+) {
+    BAR_PRECISION(0, 1000f, 0.01f, 0.04f, 0.03f, 1.0f),
+    BAR_STANDARD(1, 5000f, 0.02f, 0.08f, 0.05f, 1.0f),
+    PLATFORM_HEAVY(2, 50_000f, 1.0f, 2.5f, 1.5f, 2.0f),
+    HALF_BRIDGE(3, 150_000f, 1.0f, 5.0f, 3.0f, 1.0f),
+    S_TYPE(4, 20_000f, 0.5f, 0.8f, 0.5f, 2.0f),
+    CUSTOM(5, 5000f, 0.01f, 0.08f, 0.05f, 2.0f);
+
+    companion object {
+        fun fromWireId(id: Int?): LoadCellType =
+            entries.firstOrNull { it.wireId == id } ?: BAR_STANDARD
+    }
+}
+
+enum class FilterPreset(val wireId: Int) {
+    BALANCED(0),
+    FAST(1),
+    PRECISION(2);
+
+    companion object {
+        fun fromWireId(id: Int?): FilterPreset =
+            entries.firstOrNull { it.wireId == id } ?: BALANCED
+    }
+}
+
 data class TelemetryFrame(
     val weightGrams: Float,
     val temperatureCelsius: Float?,
@@ -26,6 +58,26 @@ data class AckFrame(
     val rateHz: Int? = null,
     val heapFreeBytes: Long? = null,
     val uptimeSeconds: Long? = null,
+    // v1.2 calibration / NVS v3 / loadcell fields
+    val nvsStatus: String? = null,
+    val calFlags: Int? = null,
+    val calCount: Int? = null,
+    val loadCellType: Int? = null,
+    val filterPreset: Int? = null,
+    val capacityGrams: Float? = null,
+    val readabilityGrams: Float? = null,
+    val aztBandGrams: Float? = null,
+    val zeroDeadbandGrams: Float? = null,
+    val thermalDriftCoeff: Float? = null,
+    val tempCalRef: Float? = null,
+    val overloadPct: Float? = null,
+    val ratedMvPerV: Float? = null,
+    val refMassGrams: Float? = null,
+    val spsHz: Float? = null,
+    val noiseRmsGrams: Float? = null,
+    val p2pAdc: Long? = null,
+    val overload: Boolean? = null,
+    val saturated: Boolean? = null,
     val timestampMs: Long = 0L,
 )
 
@@ -51,6 +103,19 @@ sealed interface ScaleCommand {
     data object CalibrateZero : ScaleCommand
     data class Calibrate(val referenceGrams: Float) : ScaleCommand
     data class CalibrateTemperature(val referenceCelsius: Float) : ScaleCommand
+    data object CalStatus : ScaleCommand
+    data class SetLoadCellConfig(
+        val type: LoadCellType,
+        val capacityGrams: Float,
+        val usePresetDefaults: Boolean = true,
+        val filterPreset: FilterPreset? = null,
+        val readabilityGrams: Float? = null,
+        val aztBandGrams: Float? = null,
+        val zeroDeadbandGrams: Float? = null,
+        val thermalDriftCoeff: Float? = null,
+        val overloadPct: Float? = null,
+        val ratedMvPerV: Float? = null,
+    ) : ScaleCommand
     data object FactoryReset : ScaleCommand
     data object SysInfo : ScaleCommand
     data object Ping : ScaleCommand
@@ -93,6 +158,40 @@ object ScaleProtocolCodec {
         is ScaleCommand.CalibrateTemperature -> {
             val safeTemp = if (command.referenceCelsius.isFinite()) command.referenceCelsius else 0f
             String.format(Locale.US, "{\"cmd\":\"CAL_TEMP\",\"val\":%.2f}\r\n", safeTemp)
+        }
+        ScaleCommand.CalStatus -> "{\"cmd\":\"CAL_STATUS\"}\r\n"
+        is ScaleCommand.SetLoadCellConfig -> {
+            val sb = StringBuilder()
+            sb.append(
+                String.format(
+                    Locale.US,
+                    "{\"cmd\":\"SET_LOADCELL\",\"type\":%d,\"cap_g\":%.1f,\"preset\":%d",
+                    command.type.wireId,
+                    command.capacityGrams.coerceIn(50f, 500_000f),
+                    if (command.usePresetDefaults) 1 else 0,
+                ),
+            )
+            command.filterPreset?.let { sb.append(",\"flt\":").append(it.wireId) }
+            command.readabilityGrams?.takeIf { it.isFinite() && it > 0f }?.let {
+                sb.append(String.format(Locale.US, ",\"res_g\":%.3f", it))
+            }
+            command.aztBandGrams?.takeIf { it.isFinite() && it >= 0f }?.let {
+                sb.append(String.format(Locale.US, ",\"azt_g\":%.3f", it))
+            }
+            command.zeroDeadbandGrams?.takeIf { it.isFinite() && it >= 0f }?.let {
+                sb.append(String.format(Locale.US, ",\"dz_g\":%.3f", it))
+            }
+            command.thermalDriftCoeff?.takeIf { it.isFinite() }?.let {
+                sb.append(String.format(Locale.US, ",\"k_temp\":%.4f", it))
+            }
+            command.overloadPct?.takeIf { it.isFinite() }?.let {
+                sb.append(String.format(Locale.US, ",\"ovl_pct\":%.0f", it.coerceIn(100f, 150f)))
+            }
+            command.ratedMvPerV?.takeIf { it.isFinite() && it > 0f }?.let {
+                sb.append(String.format(Locale.US, ",\"mv_v\":%.2f", it))
+            }
+            sb.append("}\r\n")
+            sb.toString()
         }
         ScaleCommand.FactoryReset -> "{\"cmd\":\"FACTORY_RESET\"}\r\n"
         ScaleCommand.SysInfo -> "{\"cmd\":\"SYS_INFO\"}\r\n"
@@ -190,39 +289,51 @@ object ScaleProtocolCodec {
             ?: return Result.failure(IllegalArgumentException("Missing 'ack'"))
         val ok = (fields["ok"] as? JsonToken.Bool)?.value
             ?: return Result.failure(IllegalArgumentException("Missing 'ok'"))
-        val err = (fields["err"] as? JsonToken.Str)?.value
-        val fw = (fields["fw"] as? JsonToken.Str)?.value
-        val cal = (fields["cal"] as? JsonToken.Bool)?.value
-        val part = (fields["part"] as? JsonToken.Str)?.value
-        val scale = (fields["scale"] as? JsonToken.Number)?.value?.toFloat()?.takeIf { it.isFinite() }
-        val zero = (fields["zero"] as? JsonToken.Number)?.takeIf { !it.isDecimal }?.value?.toLong()
-        val tOff = (fields["t_off"] as? JsonToken.Number)?.value?.toFloat()?.takeIf { it.isFinite() }
-        val hx711 = (fields["hx711"] as? JsonToken.Bool)?.value
-        val rawAdc = (fields["raw"] as? JsonToken.Number)?.takeIf { !it.isDecimal }?.value?.toLong()
-        val tempOk = (fields["temp_ok"] as? JsonToken.Bool)?.value
-        val rateHz = (fields["rate_hz"] as? JsonToken.Number)?.takeIf { !it.isDecimal && it.value > 0.0 }?.value?.toInt()
-        val heapFree = (fields["heap_free"] as? JsonToken.Number)?.takeIf { !it.isDecimal && it.value >= 0.0 }?.value?.toLong()
-        val uptimeS = (fields["uptime_s"] as? JsonToken.Number)?.takeIf { !it.isDecimal && it.value >= 0.0 }?.value?.toLong()
         val ts = (fields["ts"] as? JsonToken.Number)?.takeIf { !it.isDecimal && it.value >= 0.0 }?.value?.toLong()
             ?: return Result.failure(IllegalArgumentException("Missing or invalid 'ts'"))
+
+        fun optFloat(k: String) = (fields[k] as? JsonToken.Number)?.value?.toFloat()?.takeIf { it.isFinite() }
+        fun optLong(k: String) = (fields[k] as? JsonToken.Number)?.takeIf { !it.isDecimal }?.value?.toLong()
+        fun optInt(k: String) = optLong(k)?.toInt()
+        fun optBool(k: String) = (fields[k] as? JsonToken.Bool)?.value
+        fun optStr(k: String) = (fields[k] as? JsonToken.Str)?.value
 
         return Result.success(
             AckFrame(
                 command = ackCmd,
                 ok = ok,
-                error = err,
-                firmwareVersion = fw,
-                calibrated = cal,
-                partition = part,
-                scaleFactor = scale,
-                zeroOffset = zero,
-                tempOffsetCelsius = tOff,
-                hx711Ready = hx711,
-                rawAdc = rawAdc,
-                tempOk = tempOk,
-                rateHz = rateHz,
-                heapFreeBytes = heapFree,
-                uptimeSeconds = uptimeS,
+                error = optStr("err"),
+                firmwareVersion = optStr("fw"),
+                calibrated = optBool("cal"),
+                partition = optStr("part"),
+                scaleFactor = optFloat("scale"),
+                zeroOffset = optLong("zero"),
+                tempOffsetCelsius = optFloat("t_off"),
+                hx711Ready = optBool("hx711"),
+                rawAdc = optLong("raw"),
+                tempOk = optBool("temp_ok"),
+                rateHz = optInt("rate_hz")?.takeIf { it > 0 },
+                heapFreeBytes = optLong("heap_free")?.takeIf { it >= 0L },
+                uptimeSeconds = optLong("uptime_s")?.takeIf { it >= 0L },
+                nvsStatus = optStr("nvs"),
+                calFlags = optInt("cal_flags"),
+                calCount = optInt("cal_cnt"),
+                loadCellType = optInt("lc_type"),
+                filterPreset = optInt("flt"),
+                capacityGrams = optFloat("cap_g"),
+                readabilityGrams = optFloat("res_g"),
+                aztBandGrams = optFloat("azt_g"),
+                zeroDeadbandGrams = optFloat("dz_g"),
+                thermalDriftCoeff = optFloat("k_temp"),
+                tempCalRef = optFloat("t_ref"),
+                overloadPct = optFloat("ovl_pct"),
+                ratedMvPerV = optFloat("mv_v"),
+                refMassGrams = optFloat("ref_g"),
+                spsHz = optFloat("sps"),
+                noiseRmsGrams = optFloat("rms_g"),
+                p2pAdc = optLong("p2p"),
+                overload = optBool("ovl"),
+                saturated = optBool("sat"),
                 timestampMs = ts,
             )
         )
@@ -240,7 +351,7 @@ object ScaleProtocolCodec {
         if (!text.startsWith("{") || !text.endsWith("}")) {
             return Result.failure(IllegalArgumentException("Not a JSON object"))
         }
-        val map = LinkedHashMap<String, JsonToken>(8)
+        val map = LinkedHashMap<String, JsonToken>(16)
         var i = 1
         val end = text.length - 1
 

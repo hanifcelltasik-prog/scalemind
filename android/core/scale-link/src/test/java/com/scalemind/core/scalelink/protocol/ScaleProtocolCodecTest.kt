@@ -88,4 +88,66 @@ class ScaleProtocolCodecTest {
         assertTrue(p2.isEmpty())
         assertEquals(listOf(full.trimEnd('\r', '\n')), p3)
     }
+
+    @Test
+    fun encodesAndParsesV12CalStatusAndSetLoadCell() {
+        assertEquals("{\"cmd\":\"CAL_STATUS\"}\r\n", ScaleProtocolCodec.encodeCommand(ScaleCommand.CalStatus))
+        val setCmd = ScaleProtocolCodec.encodeCommand(
+            ScaleCommand.SetLoadCellConfig(
+                type = LoadCellType.PLATFORM_HEAVY,
+                capacityGrams = 50_000f,
+                usePresetDefaults = false,
+                filterPreset = FilterPreset.PRECISION,
+                readabilityGrams = 1.0f,
+                aztBandGrams = 2.5f,
+                zeroDeadbandGrams = 1.5f,
+                thermalDriftCoeff = 0.0f,
+                overloadPct = 110f,
+                ratedMvPerV = 2.0f,
+            ),
+        )
+        assertTrue(setCmd.contains("\"cmd\":\"SET_LOADCELL\""))
+        assertTrue(setCmd.contains("\"type\":2"))
+        assertTrue(setCmd.contains("\"cap_g\":50000.0"))
+        assertTrue(setCmd.contains("\"flt\":2"))
+        assertTrue(setCmd.endsWith("\r\n"))
+
+        val prefix = "{\"ack\":\"CAL_STATUS\",\"ok\":true,\"nvs\":\"MIGRATED_V2\",\"cal_flags\":7,\"cal_cnt\":4," +
+            "\"zero\":-25000,\"scale\":421.3520,\"t_ref\":26.5,\"t_off\":-0.25,\"k_temp\":0.0000," +
+            "\"cap_g\":5000,\"res_g\":0.020,\"lc_type\":1,\"flt\":0,\"azt_g\":0.080,\"dz_g\":0.050," +
+            "\"ovl_pct\":105,\"mv_v\":1.00,\"ref_g\":500.0,\"sps\":80.0,\"rms_g\":0.004,\"p2p\":18," +
+            "\"raw\":-24998,\"hx711\":true,\"temp_ok\":true,\"ovl\":false,\"sat\":false,\"ts\":99999"
+        val cs = ScaleProtocolCodec.computeXorChecksum(prefix)
+        val ack = (ScaleProtocolCodec.parsePacket("$prefix,\"cs\":\"$cs\"}").getOrThrow() as ScalePacket.Ack).ack
+        assertEquals("CAL_STATUS", ack.command)
+        assertEquals("MIGRATED_V2", ack.nvsStatus)
+        assertEquals(7, ack.calFlags)
+        assertEquals(4, ack.calCount)
+        assertEquals(-25000L, ack.zeroOffset)
+        assertEquals(421.3520f, ack.scaleFactor!!, 0.0005f)
+        assertEquals(5000f, ack.capacityGrams!!, 0.1f)
+        assertEquals(80.0f, ack.spsHz!!, 0.1f)
+        assertEquals(0.004f, ack.noiseRmsGrams!!, 0.0005f)
+        assertEquals(18L, ack.p2pAdc)
+        assertEquals(false, ack.overload)
+        assertEquals(false, ack.saturated)
+    }
+
+    @Test
+    fun calibrationAccuracyMathHandlesCapacityAndRecommendations() {
+        val pass = com.scalemind.core.scalelink.calibration.CalibrationAccuracyMath
+            .evaluateVerification(measuredGrams = 500.25f, referenceGrams = 500f, readabilityGrams = 0.02f)
+        assertTrue(pass.withinTolerance)
+        assertEquals(99.95f, pass.accuracyPercent, 0.02f)
+        assertEquals(50f, com.scalemind.core.scalelink.calibration.CalibrationAccuracyMath.utilizationPercent(2500f, 5000f), 0.1f)
+        assertTrue(com.scalemind.core.scalelink.calibration.CalibrationAccuracyMath.recommendedReferenceMasses(50_000f).contains(10_000f))
+        assertEquals(
+            com.scalemind.core.scalelink.calibration.CalibrationHealth.DEFAULTS,
+            com.scalemind.core.scalelink.calibration.CalibrationAccuracyMath.evaluateHealth(0, "DEFAULTS", null),
+        )
+        assertEquals(
+            com.scalemind.core.scalelink.calibration.CalibrationHealth.EXCELLENT,
+            com.scalemind.core.scalelink.calibration.CalibrationAccuracyMath.evaluateHealth(3, "OK", 99.95f),
+        )
+    }
 }

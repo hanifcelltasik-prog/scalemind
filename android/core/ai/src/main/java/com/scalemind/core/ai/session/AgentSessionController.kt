@@ -40,6 +40,7 @@ class AgentSessionController(
     val toolRegistry: ScaleToolRegistry = ScaleToolRegistry(),
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
     private val onPersistMessage: (suspend (TranscriptEntry) -> Unit)? = null,
+    private val contextProvider: (suspend () -> String)? = null,
 ) {
     private val appContext = context.applicationContext
     val audioPipeline = AudioPipelineManager(scope)
@@ -53,6 +54,9 @@ class AgentSessionController(
     private var usingSpeechRecognizer = false
     private val msgIdGen = AtomicLong(1L)
     private var lastThermalAlertMs = 0L
+    private var pendingAssistantPersistId: Long? = null
+    private var lastPersistedAssistantText: String = ""
+    private var lastContextPushMs = 0L
 
     private val _state = MutableStateFlow(AgentState.DISCONNECTED)
     val state: StateFlow<AgentState> = _state.asStateFlow()
@@ -95,6 +99,26 @@ class AgentSessionController(
         }
     }
 
+    fun hydrateTranscript(entries: List<TranscriptEntry>) {
+        if (entries.isEmpty() || _transcript.value.isNotEmpty()) return
+        val maxId = entries.maxOfOrNull { it.id } ?: 0L
+        if (maxId >= msgIdGen.get()) msgIdGen.set(maxId + 1L)
+        _transcript.value = entries.takeLast(80)
+    }
+
+    fun notifyMemoryContextUpdated(summary: String) {
+        val cleaned = summary.trim()
+        if (cleaned.isEmpty()) return
+        val now = System.currentTimeMillis()
+        if (now - lastContextPushMs < 3_000L) return
+        lastContextPushMs = now
+        val backend = activeBackend ?: return
+        if (!backend.isReady) return
+        scope.launch {
+            backend.injectSystemContext("[MEMORY_UPDATED]\n$cleaned")
+        }
+    }
+
     fun connect(config: AgentConfig) {
         lastConfig = config
         scope.launch {
@@ -110,9 +134,13 @@ class AgentSessionController(
             eventJob = scope.launch {
                 backend.events.collect { event -> handleEvent(event) }
             }
-            runCatching { Log.i(TAG, "Connecting backend=${config.backendType} lang=${config.languageTag}") }
+            val memoryCtx = runCatching { contextProvider?.invoke().orEmpty() }.getOrDefault("")
+            runCatching { Log.i(TAG, "Connecting backend=${config.backendType} lang=${config.languageTag} ctxChars=${memoryCtx.length}") }
             backend.connect(
-                config.copy(hasHardwareAec = audioPipeline.isHardwareAecAvailable),
+                config.copy(
+                    hasHardwareAec = audioPipeline.isHardwareAecAvailable,
+                    memoryContext = memoryCtx,
+                ),
                 toolRegistry.allTools(),
             )
         }
@@ -140,10 +168,12 @@ class AgentSessionController(
                 eventJob = scope.launch {
                     backend.events.collect { event -> handleEvent(event) }
                 }
+                val memoryCtx = runCatching { contextProvider?.invoke().orEmpty() }.getOrDefault("")
                 backend.connect(
                     cfg.copy(
                         languageTag = DynamicLocaleManager.activeLanguageTag(),
                         hasHardwareAec = audioPipeline.isHardwareAecAvailable,
+                        memoryContext = memoryCtx,
                     ),
                     toolRegistry.allTools(),
                 )
@@ -385,6 +415,8 @@ class AgentSessionController(
     }
 
     fun clearTranscript() {
+        pendingAssistantPersistId = null
+        lastPersistedAssistantText = ""
         _transcript.value = emptyList()
     }
 
@@ -393,6 +425,7 @@ class AgentSessionController(
     }
 
     fun disconnect() {
+        flushPendingAssistantPersist()
         stopSpeechRecognizer()
         usingSpeechRecognizer = false
         audioPipeline.stopCapture()
@@ -427,7 +460,10 @@ class AgentSessionController(
             // Non-blocking enqueue to IO playback queue (safe on Main thread).
             is AgentEvent.AudioPcmOut -> audioPipeline.writePlaybackPcm24k(event.pcm24kMonoLe)
             AgentEvent.AudioOutputStarted -> Unit
-            AgentEvent.AudioOutputStopped -> audioPipeline.stopPlaybackImmediately()
+            AgentEvent.AudioOutputStopped -> {
+                audioPipeline.stopPlaybackImmediately()
+                flushPendingAssistantPersist()
+            }
             is AgentEvent.ToolCallRequested -> executeTool(event)
             is AgentEvent.McpRawOutbound -> {
                 scope.launch { activeBackend?.sendRawMcpPayload(event.payloadJson) }
@@ -478,17 +514,44 @@ class AgentSessionController(
     }
 
     private fun appendOrExtendAssistant(chunk: String) {
+        val now = System.currentTimeMillis()
+        var targetEntry: TranscriptEntry? = null
         _transcript.update { list ->
             val last = list.lastOrNull()
             if (last != null && last.role == TranscriptEntry.Role.ASSISTANT &&
-                System.currentTimeMillis() - last.timestampMs < 3_500L
+                pendingAssistantPersistId == last.id &&
+                now - last.timestampMs < 15_000L
             ) {
-                list.dropLast(1) + last.copy(text = last.text + chunk)
+                val updated = last.copy(text = last.text + chunk)
+                targetEntry = updated
+                list.dropLast(1) + updated
             } else {
-                (list + TranscriptEntry(msgIdGen.getAndIncrement(), TranscriptEntry.Role.ASSISTANT, chunk, _emotion.value))
-                    .takeLast(80)
+                flushPendingAssistantPersist()
+                val created = TranscriptEntry(msgIdGen.getAndIncrement(), TranscriptEntry.Role.ASSISTANT, chunk, _emotion.value, now)
+                pendingAssistantPersistId = created.id
+                lastPersistedAssistantText = ""
+                targetEntry = created
+                (list + created).takeLast(80)
             }
         }
+        // Persist is deferred until AudioOutputStopped / disconnect so Room receives one complete reply row.
+        if (targetEntry == null) return
+    }
+
+    private fun flushPendingAssistantPersist() {
+        val id = pendingAssistantPersistId ?: return
+        val entry = _transcript.value.lastOrNull { it.id == id } ?: run {
+            pendingAssistantPersistId = null
+            return
+        }
+        val text = entry.text.trim()
+        if (text.isNotEmpty() && text != lastPersistedAssistantText) {
+            lastPersistedAssistantText = text
+            onPersistMessage?.let { saver ->
+                scope.launch(Dispatchers.IO) { runCatching { saver(entry.copy(text = text)) } }
+            }
+        }
+        pendingAssistantPersistId = null
     }
 
     companion object {

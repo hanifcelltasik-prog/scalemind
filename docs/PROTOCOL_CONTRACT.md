@@ -49,3 +49,13 @@ Sudah diterapkan di `firmware/` (`firmware_patches/v1_1_software_only.patch`) da
 - `{"cmd":"STREAM_RATE","hz":5|10|20}\r\n` → `{"ack":"STREAM_RATE","ok":true,"ts":...,"cs":"XX"}\r\n`
 - `{"cmd":"LED_PULSE","target":"BT"|"TEMP","mode":"IDLE"|"LISTEN"|"THINK"|"ALERT"}\r\n` → `{"ack":"LED_PULSE","ok":true,"ts":...,"cs":"XX"}\r\n`
 - `SYS_INFO` diperluas dengan field `"temp_ok"`, `"rate_hz"`, `"heap_free"` (`fw: "1.1.0"`).
+
+---
+
+## 6. Ekstensi v1.2 (Akurasi DSP, NVS v3, & Konfigurasi Loadcell — Aktif)
+Perubahan *software-only*, 100% *backward-compatible* dengan paket telemetri v1.0 & v1.1 (`TX_FRAME_BUF_SIZE = 512`, `RX_LINE_BUF_SIZE = 256`, `fw: "1.2.0"`):
+- **NVS Key `cal_v3`** dengan migrasi otomatis *read-only* dari `cal_v2` (default `thermal_drift_coeff = 0.0` agar tidak ada drift termal palsu `-0.16g`).
+- `{"cmd":"CAL_STATUS"}\r\n` → ACK detail lengkap NVS, kalibrasi, profil loadcell, `sps`, `rms_g`, `p2p`, `ovl`, `sat`.
+- `{"cmd":"SET_LOADCELL","type":0..5,"cap_g":5000,"preset":1,"flt":0..2,"res_g":0.01,"azt_g":0.08,"dz_g":0.05,"k_temp":0.0,"ovl_pct":105,"mv_v":2.0}\r\n` → menyimpan profil kapasitas/tipe loadcell ke NVS `cal_v3` dan langsung menerapkannya ke Core 1 DSP.
+- `SYS_INFO` diperluas dengan `"zero"`, `"nvs"`, `"cap_g"`, `"lc_type"`, `"flt"`, `"sps"`, `"rms_g"`, `"ovl"`, `"sat"`, `"scale"` (4 desimal).
+- Seluruh perintah konfigurasi loadcell & kalibrasi tetap **diblokir** dari AI/MCP (`ScaleToolRegistry`).

@@ -24,6 +24,15 @@ data class ScaleMindSettings(
     val aiTtsReadoutEnabled: Boolean = true,
     val ledPulseSyncEnabled: Boolean = true,
     val thermalAlertThresholdC: Float = 60.0f,
+    // Cached local calibration snapshot (visible even before ESP32 reconnects)
+    val lastCalTimestampMs: Long = 0L,
+    val lastCalScaleFactor: Float = 0f,
+    val lastCalZeroOffset: Long = 0L,
+    val lastCalVerifyAccuracyPct: Float = 0f,
+    val lastCalVerifyErrorG: Float = 0f,
+    val lastCalCapacityG: Float = 5000f,
+    val lastCalLoadCellType: Int = 1,
+    val lastCalNvsStatus: String = "",
 )
 
 class ScaleSettingsStore(context: Context) {
@@ -89,6 +98,37 @@ class ScaleSettingsStore(context: Context) {
             putFloat(KEY_THERMAL_ALERT, thresholdC.coerceIn(30f, 120f))
         }
 
+    fun saveCalibrationSnapshot(
+        timestampMs: Long = System.currentTimeMillis(),
+        scaleFactor: Float? = null,
+        zeroOffset: Long? = null,
+        verifyAccuracyPct: Float? = null,
+        verifyErrorG: Float? = null,
+        capacityG: Float? = null,
+        loadCellType: Int? = null,
+        nvsStatus: String? = null,
+    ) = update({ cur ->
+        cur.copy(
+            lastCalTimestampMs = timestampMs,
+            lastCalScaleFactor = scaleFactor ?: cur.lastCalScaleFactor,
+            lastCalZeroOffset = zeroOffset ?: cur.lastCalZeroOffset,
+            lastCalVerifyAccuracyPct = verifyAccuracyPct ?: cur.lastCalVerifyAccuracyPct,
+            lastCalVerifyErrorG = verifyErrorG ?: cur.lastCalVerifyErrorG,
+            lastCalCapacityG = capacityG ?: cur.lastCalCapacityG,
+            lastCalLoadCellType = loadCellType ?: cur.lastCalLoadCellType,
+            lastCalNvsStatus = nvsStatus ?: cur.lastCalNvsStatus,
+        )
+    }) {
+        putLong(KEY_CAL_TS, timestampMs)
+        scaleFactor?.let { putFloat(KEY_CAL_SCALE, it) }
+        zeroOffset?.let { putLong(KEY_CAL_ZERO, it) }
+        verifyAccuracyPct?.let { putFloat(KEY_CAL_ACC, it) }
+        verifyErrorG?.let { putFloat(KEY_CAL_ERR_G, it) }
+        capacityG?.let { putFloat(KEY_CAL_CAP_G, it) }
+        loadCellType?.let { putInt(KEY_CAL_LC_TYPE, it) }
+        nvsStatus?.let { putString(KEY_CAL_NVS, it) }
+    }
+
     private fun update(
         transform: (ScaleMindSettings) -> ScaleMindSettings,
         persist: SharedPreferences.Editor.() -> Unit,
@@ -114,6 +154,14 @@ class ScaleSettingsStore(context: Context) {
             aiTtsReadoutEnabled = prefs.getBoolean(KEY_TTS_READOUT, true),
             ledPulseSyncEnabled = prefs.getBoolean(KEY_LED_PULSE_SYNC, true),
             thermalAlertThresholdC = prefs.getFloat(KEY_THERMAL_ALERT, 60.0f),
+            lastCalTimestampMs = prefs.getLong(KEY_CAL_TS, 0L),
+            lastCalScaleFactor = prefs.getFloat(KEY_CAL_SCALE, 0f),
+            lastCalZeroOffset = prefs.getLong(KEY_CAL_ZERO, 0L),
+            lastCalVerifyAccuracyPct = prefs.getFloat(KEY_CAL_ACC, 0f),
+            lastCalVerifyErrorG = prefs.getFloat(KEY_CAL_ERR_G, 0f),
+            lastCalCapacityG = prefs.getFloat(KEY_CAL_CAP_G, 5000f),
+            lastCalLoadCellType = prefs.getInt(KEY_CAL_LC_TYPE, 1),
+            lastCalNvsStatus = prefs.getString(KEY_CAL_NVS, "") ?: "",
         )
     }
 
@@ -132,5 +180,13 @@ class ScaleSettingsStore(context: Context) {
         private const val KEY_TTS_READOUT = "tts_readout"
         private const val KEY_LED_PULSE_SYNC = "led_pulse_sync"
         private const val KEY_THERMAL_ALERT = "thermal_alert"
+        private const val KEY_CAL_TS = "cal_ts"
+        private const val KEY_CAL_SCALE = "cal_scale"
+        private const val KEY_CAL_ZERO = "cal_zero"
+        private const val KEY_CAL_ACC = "cal_verify_acc"
+        private const val KEY_CAL_ERR_G = "cal_verify_err_g"
+        private const val KEY_CAL_CAP_G = "cal_cap_g"
+        private const val KEY_CAL_LC_TYPE = "cal_lc_type"
+        private const val KEY_CAL_NVS = "cal_nvs"
     }
 }

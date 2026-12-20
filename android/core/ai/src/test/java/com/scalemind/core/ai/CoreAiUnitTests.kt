@@ -15,6 +15,12 @@ import com.scalemind.core.ai.mcp.McpHandleResult
 import com.scalemind.core.ai.mcp.McpJsonRpcAdapter
 import com.scalemind.core.ai.mcp.ScaleToolRegistry
 import com.scalemind.core.ai.mcp.ToolExecutionOutcome
+import com.scalemind.core.ai.memory.AgentContextBuilder
+import com.scalemind.core.ai.memory.MemoryItem
+import com.scalemind.core.ai.memory.NoteItem
+import com.scalemind.core.ai.memory.PatternItem
+import com.scalemind.core.ai.memory.PatternLearnerEngine
+import com.scalemind.core.ai.contract.TranscriptEntry
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
@@ -54,6 +60,11 @@ class CoreAiUnitTests {
 
         val ota = reg.invoke("2", "ota_begin", "{}")
         assertTrue(ota is ToolExecutionOutcome.Denied)
+
+        assertTrue(reg.invoke("3", "set_loadcell", "{}") is ToolExecutionOutcome.Denied)
+        assertTrue(reg.invoke("4", "cal_status", "{}") is ToolExecutionOutcome.Denied)
+        assertTrue(reg.invoke("5", "set_filter", "{}") is ToolExecutionOutcome.Denied)
+        assertTrue(reg.invoke("6", "nvs_status", "{}") is ToolExecutionOutcome.Denied)
     }
 
     @Test
@@ -244,5 +255,86 @@ class CoreAiUnitTests {
         assertTrue(emitted.any { it is AgentEvent.StateChanged && it.state == AgentState.DISCONNECTED })
         assertTrue(emitted.none { it is AgentEvent.Error })
         assertTrue(emitted.any { it is AgentEvent.AssistantTranscript })
+    }
+
+    @Test
+    fun contextBuilderRespectsMaxCharsAndPrioritizesPinnedMemories() {
+        val memories = listOf(
+            MemoryItem(key = "low", content = "least important", confidence = 0.2f, pinned = false, updatedAtMs = 1L),
+            MemoryItem(key = "fav_v60", content = "15g coffee 1:15 ratio 92C", confidence = 1.0f, pinned = true, updatedAtMs = 2L),
+        )
+        val patterns = listOf(
+            PatternItem(patternKey = "barista:v60", domain = "BARISTA", label = "V60", typicalWeightGrams = 15.2f, typicalTempC = 92.0f, typicalHourOfDay = 8, sampleCount = 4),
+            PatternItem(patternKey = "one_off", domain = "GENERAL", label = "Once", sampleCount = 1),
+        )
+        val notes = listOf(
+            NoteItem(title = "Bean batch A", body = "Sweet acidity at 92C", weightGrams = 15.0f, tempCelsius = 92.0f, pinned = true),
+        )
+        val msgs = listOf(
+            TranscriptEntry(1L, TranscriptEntry.Role.USER, "berapa beratnya"),
+            TranscriptEntry(2L, TranscriptEntry.Role.ASSISTANT, "15.00 gram"),
+        )
+        val block = AgentContextBuilder.buildPromptBlock("id", memories, patterns, notes, msgs, maxChars = 420)
+        assertTrue(block.length <= 420)
+        assertTrue(block.contains("fav_v60"))
+        assertTrue(block.contains("V60"))
+        assertTrue(block.contains("Bean batch A"))
+        assertTrue(block.contains("pagi"))
+        assertTrue(!block.contains("Once"))
+    }
+
+    @Test
+    fun patternLearnerComputesRunningAverageAndPromotesAfterThreeSamples() {
+        val r1 = PatternLearnerEngine.applyObservation(
+            existing = null,
+            obs = PatternLearnerEngine.Observation("barista:v60", "BARISTA", "V60", weightGrams = 14f, tempCelsius = 90f, hourOfDay = 7),
+        )
+        assertEquals(1, r1.updatedPattern.sampleCount)
+        assertEquals(null, r1.promotedMemory)
+
+        val r2 = PatternLearnerEngine.applyObservation(
+            existing = r1.updatedPattern,
+            obs = PatternLearnerEngine.Observation("barista:v60", "BARISTA", "V60", weightGrams = 16f, tempCelsius = 92f, hourOfDay = 9),
+        )
+        assertEquals(2, r2.updatedPattern.sampleCount)
+        assertEquals(15.0f, r2.updatedPattern.typicalWeightGrams!!, 0.01f)
+        assertEquals(null, r2.promotedMemory)
+
+        val r3 = PatternLearnerEngine.applyObservation(
+            existing = r2.updatedPattern,
+            obs = PatternLearnerEngine.Observation("barista:v60", "BARISTA", "V60", weightGrams = 15f, tempCelsius = 94f, hourOfDay = 8),
+        )
+        assertEquals(3, r3.updatedPattern.sampleCount)
+        assertEquals(15.0f, r3.updatedPattern.typicalWeightGrams!!, 0.01f)
+        assertEquals(92.0f, r3.updatedPattern.typicalTempC!!, 0.01f)
+        assertNotNull(r3.promotedMemory)
+        assertEquals("LEARNED", r3.promotedMemory!!.source)
+    }
+
+    @Test
+    fun patternLearnerNeverOverwritesUserPinnedMemory() {
+        val existingPattern = PatternItem(patternKey = "barista:v60", domain = "BARISTA", label = "V60", sampleCount = 3)
+        val userPinned = MemoryItem(key = "pattern:barista:v60", content = "Custom user note", source = "USER", pinned = true)
+        val result = PatternLearnerEngine.applyObservation(
+            existing = existingPattern,
+            obs = PatternLearnerEngine.Observation("barista:v60", "BARISTA", "V60", weightGrams = 18f),
+            existingMemory = userPinned,
+        )
+        assertEquals(4, result.updatedPattern.sampleCount)
+        assertEquals(null, result.promotedMemory)
+    }
+
+    @Test
+    fun offlineIntentParserHandlesMemoryNotesAndPatterns() {
+        assertEquals("memory_save", OfflineCommandBackend.parseIntent("ingat saya suka v60 15 gram")?.toolName)
+        assertEquals("memory_save", OfflineCommandBackend.parseIntent("remember I prefer ounces", lang = "en")?.toolName)
+        assertEquals("memory_list", OfflineCommandBackend.parseIntent("apa yang kamu ingat")?.toolName)
+        assertEquals("memory_delete", OfflineCommandBackend.parseIntent("lupakan v60")?.toolName)
+        assertEquals("note_save", OfflineCommandBackend.parseIntent("catat hasil seduh pagi ini")?.toolName)
+        assertEquals("note_list", OfflineCommandBackend.parseIntent("lihat catatan")?.toolName)
+        assertEquals("note_search", OfflineCommandBackend.parseIntent("cari catatan kopi")?.toolName)
+        assertEquals("pattern_get_summary", OfflineCommandBackend.parseIntent("pola saya")?.toolName)
+        // Calibration safety refusal remains untouched
+        assertNotNull(OfflineCommandBackend.parseIntent("kalibrasi ulang")?.blockedReason)
     }
 }

@@ -129,10 +129,39 @@ def run_self_tests() -> bool:
     ok, _ = validate_frame(bad_st)
     assert not ok, "Invalid stability flag st=2 was accepted"
 
-    # 5. Frame ACK valid
+    # 5. Frame ACK valid (v1.0)
     ack_frame = build_signed_frame('{"ack":"SYS_INFO","ok":true,"fw":"1.0.0","cal":true,"part":"ota_0","ts":171052450')
     ok, msg = validate_ack_frame(ack_frame)
     assert ok, f"Valid ACK frame failed: {msg}"
+
+    # 6. Frame ACK v1.2 CAL_STATUS & SYS_INFO (ensure < 512 byte TX_FRAME_BUF_SIZE)
+    cal_status_v12 = build_signed_frame(
+        '{"ack":"CAL_STATUS","ok":true,"nvs":"OK","cal_flags":7,"cal_cnt":3,'
+        '"zero":-123456,"scale":421.3520,"t_ref":28.4,"t_off":-0.35,"k_temp":0.0000,'
+        '"cap_g":5000,"res_g":0.020,"lc_type":1,"flt":0,"azt_g":0.080,"dz_g":0.050,'
+        '"ovl_pct":105,"mv_v":1.00,"ref_g":500.0,"sps":80.0,"rms_g":0.004,"p2p":18,'
+        '"raw":-123450,"hx711":true,"temp_ok":true,"ovl":false,"sat":false,"ts":171052500'
+    )
+    assert len(cal_status_v12.encode("utf-8")) < 512, f"CAL_STATUS exceeded TX buffer: {len(cal_status_v12)}"
+    ok, msg = validate_ack_frame(cal_status_v12)
+    assert ok, f"CAL_STATUS v1.2 failed: {msg}"
+
+    sys_info_v12 = build_signed_frame(
+        '{"ack":"SYS_INFO","ok":true,"fw":"1.2.0","cal":true,"hx711":true,"temp_ok":true,'
+        '"rate_hz":20,"heap_free":184320,"raw":-8388608,"zero":-123456,"scale":421.3520,'
+        '"t_off":-0.35,"nvs":"OK","cap_g":5000,"lc_type":1,"flt":0,"sps":80.0,'
+        '"rms_g":0.004,"ovl":false,"sat":false,"part":"ota_0","ts":171052600'
+    )
+    assert len(sys_info_v12.encode("utf-8")) < 512, f"SYS_INFO v1.2 exceeded TX buffer: {len(sys_info_v12)}"
+    ok, msg = validate_ack_frame(sys_info_v12)
+    assert ok, f"SYS_INFO v1.2 failed: {msg}"
+
+    set_lc_v12 = build_signed_frame(
+        '{"ack":"SET_LOADCELL","ok":true,"lc_type":2,"cap_g":50000.0,"res_g":1.000,'
+        '"flt":0,"azt_g":2.500,"dz_g":1.500,"k_temp":0.0000,"nvs":"OK","ts":171052700'
+    )
+    ok, msg = validate_ack_frame(set_lc_v12)
+    assert ok, f"SET_LOADCELL v1.2 failed: {msg}"
 
     print("All telemetry & ACK protocol tests passed.")
     return True

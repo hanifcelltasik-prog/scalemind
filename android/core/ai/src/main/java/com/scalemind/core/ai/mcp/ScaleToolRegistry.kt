@@ -126,7 +126,12 @@ class ScaleToolRegistry(
         private val BLOCKED_TOKENS = listOf(
             "cal_zero",
             "cal_temp",
+            "cal_status",
             "calibrate",
+            "set_loadcell",
+            "set_filter",
+            "loadcell",
+            "nvs_status",
             "factory_reset",
             "ota_begin",
             "ota_confirm",
