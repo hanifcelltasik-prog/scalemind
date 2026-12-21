@@ -8,7 +8,7 @@
     <string name="agent_state_alert">Alert</string>
     <string name="agent_state_error">Error</string>
     <string name="backend_offline">Offline Local</string>
-    <string name="backend_xiaozhi">XiaoZhi WS</string>
+    <string name="backend_openai_compat">Multi-AI</string>
     <string name="backend_gemini">Gemini 4 Live</string>
     <string name="agent_confirm_title">Action Confirmation Required</string>
     <string name="agent_btn_retry">Retry</string>

@@ -211,6 +211,7 @@ class ScaleMindApplication : Application() {
             patterns = patterns,
             notes = notes,
             recentMessages = recentMsgs,
+            maxChars = if (settingsStore.settings.value.lowTokenMode) 450 else AgentContextBuilder.DEFAULT_MAX_CHARS,
             activeContainer = proactiveEngine.activeContainer,
             topPrices = topPrices,
             activeRecipeSummary = recipeRunner.buildPromptSummary(lang == "id" || lang == "in"),

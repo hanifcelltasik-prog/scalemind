@@ -19,9 +19,16 @@ data class ScaleMindSettings(
     val beepOnStable: Boolean = true,
     val beepOnWeightChange: Boolean = true,
     val aiBackendName: String = "OFFLINE_LOCAL",
-    val xiaozhiServerUrl: String = "",
+    val openAiPresetId: String = "GROQ",
+    val openAiBaseUrl: String = "",
+    val openAiModel: String = "",
     val geminiModel: String = "gemini-4-live",
     val geminiVoiceName: String = "Aoede",
+    val lowTokenMode: Boolean = true,
+    val toolScopeMode: String = "CONTEXTUAL", // CORE | CONTEXTUAL | ALL
+    val hybridOfflineFirst: Boolean = true,
+    val autoFallbackOffline: Boolean = true,
+    val groqWhisperSttEnabled: Boolean = false,
     val aiBargeInEnabled: Boolean = true,
     val aiOverlayEnabled: Boolean = true,
     val aiTtsReadoutEnabled: Boolean = true,
@@ -90,8 +97,43 @@ class ScaleSettingsStore(context: Context) {
         putString(KEY_AI_BACKEND, name)
     }
 
-    fun setXiaozhiServerUrl(url: String) = update({ it.copy(xiaozhiServerUrl = url.trim()) }) {
-        putString(KEY_XZ_URL, url.trim())
+    fun setOpenAiPresetId(presetId: String) = update({ it.copy(openAiPresetId = presetId.trim().uppercase()) }) {
+        putString(KEY_OAI_PRESET, presetId.trim().uppercase())
+    }
+
+    fun setOpenAiBaseUrl(url: String) = update({ it.copy(openAiBaseUrl = url.trim()) }) {
+        putString(KEY_OAI_BASE_URL, url.trim())
+    }
+
+    fun setOpenAiModel(model: String) = update({ it.copy(openAiModel = model.trim()) }) {
+        putString(KEY_OAI_MODEL, model.trim())
+    }
+
+    fun setLowTokenMode(enabled: Boolean) = update({ it.copy(lowTokenMode = enabled) }) {
+        putBoolean(KEY_AI_LOW_TOKEN, enabled)
+    }
+
+    fun setToolScopeMode(mode: String) {
+        val norm = when (mode.uppercase()) {
+            "CORE" -> "CORE"
+            "ALL" -> "ALL"
+            else -> "CONTEXTUAL"
+        }
+        update({ it.copy(toolScopeMode = norm) }) {
+            putString(KEY_AI_TOOL_SCOPE, norm)
+        }
+    }
+
+    fun setHybridOfflineFirst(enabled: Boolean) = update({ it.copy(hybridOfflineFirst = enabled) }) {
+        putBoolean(KEY_AI_HYBRID_OFFLINE, enabled)
+    }
+
+    fun setAutoFallbackOffline(enabled: Boolean) = update({ it.copy(autoFallbackOffline = enabled) }) {
+        putBoolean(KEY_AI_AUTO_FALLBACK, enabled)
+    }
+
+    fun setGroqWhisperSttEnabled(enabled: Boolean) = update({ it.copy(groqWhisperSttEnabled = enabled) }) {
+        putBoolean(KEY_AI_GROQ_WHISPER, enabled)
     }
 
     fun setGeminiModel(model: String) = update({ it.copy(geminiModel = model.trim().ifEmpty { "gemini-4-live" }) }) {
@@ -223,6 +265,13 @@ class ScaleSettingsStore(context: Context) {
     private fun load(): ScaleMindSettings {
         val themeRaw = prefs.getString(KEY_THEME, InstrumentThemeMode.DARKROOM_CARBON.name)
         val unitRaw = prefs.getString(KEY_UNIT, MassUnit.GRAMS.name)
+        val storedBackend = prefs.getString(KEY_AI_BACKEND, "OFFLINE_LOCAL") ?: "OFFLINE_LOCAL"
+        val migratedBackend = if (storedBackend == "XIAOZHI_WS") {
+            prefs.edit().putString(KEY_AI_BACKEND, "OFFLINE_LOCAL").remove(LEGACY_KEY_XZ_URL).apply()
+            "OFFLINE_LOCAL"
+        } else {
+            storedBackend
+        }
         return ScaleMindSettings(
             themeMode = InstrumentThemeMode.entries.firstOrNull { it.name == themeRaw } ?: InstrumentThemeMode.DARKROOM_CARBON,
             defaultUnit = MassUnit.entries.firstOrNull { it.name == unitRaw } ?: MassUnit.GRAMS,
@@ -231,10 +280,17 @@ class ScaleSettingsStore(context: Context) {
             beepEnabled = prefs.getBoolean(KEY_BEEP_ENABLED, true),
             beepOnStable = prefs.getBoolean(KEY_BEEP_STABLE, true),
             beepOnWeightChange = prefs.getBoolean(KEY_BEEP_WEIGHT_CHANGE, true),
-            aiBackendName = prefs.getString(KEY_AI_BACKEND, "OFFLINE_LOCAL") ?: "OFFLINE_LOCAL",
-            xiaozhiServerUrl = prefs.getString(KEY_XZ_URL, "") ?: "",
+            aiBackendName = migratedBackend,
+            openAiPresetId = prefs.getString(KEY_OAI_PRESET, "GROQ") ?: "GROQ",
+            openAiBaseUrl = prefs.getString(KEY_OAI_BASE_URL, "") ?: "",
+            openAiModel = prefs.getString(KEY_OAI_MODEL, "") ?: "",
             geminiModel = prefs.getString(KEY_GEMINI_MODEL, "gemini-4-live") ?: "gemini-4-live",
             geminiVoiceName = prefs.getString(KEY_GEMINI_VOICE, "Aoede") ?: "Aoede",
+            lowTokenMode = prefs.getBoolean(KEY_AI_LOW_TOKEN, true),
+            toolScopeMode = prefs.getString(KEY_AI_TOOL_SCOPE, "CONTEXTUAL") ?: "CONTEXTUAL",
+            hybridOfflineFirst = prefs.getBoolean(KEY_AI_HYBRID_OFFLINE, true),
+            autoFallbackOffline = prefs.getBoolean(KEY_AI_AUTO_FALLBACK, true),
+            groqWhisperSttEnabled = prefs.getBoolean(KEY_AI_GROQ_WHISPER, false),
             aiBargeInEnabled = prefs.getBoolean(KEY_BARGE_IN, true),
             aiOverlayEnabled = prefs.getBoolean(KEY_OVERLAY, true),
             aiTtsReadoutEnabled = prefs.getBoolean(KEY_TTS_READOUT, true),
@@ -269,7 +325,15 @@ class ScaleSettingsStore(context: Context) {
         private const val KEY_BEEP_STABLE = "beep_stable"
         private const val KEY_BEEP_WEIGHT_CHANGE = "beep_weight_change"
         private const val KEY_AI_BACKEND = "ai_backend"
-        private const val KEY_XZ_URL = "xz_url"
+        private const val LEGACY_KEY_XZ_URL = "xz_url"
+        private const val KEY_OAI_PRESET = "oai_preset"
+        private const val KEY_OAI_BASE_URL = "oai_base_url"
+        private const val KEY_OAI_MODEL = "oai_model"
+        private const val KEY_AI_LOW_TOKEN = "ai_low_token"
+        private const val KEY_AI_TOOL_SCOPE = "ai_tool_scope"
+        private const val KEY_AI_HYBRID_OFFLINE = "ai_hybrid_offline"
+        private const val KEY_AI_AUTO_FALLBACK = "ai_auto_fallback"
+        private const val KEY_AI_GROQ_WHISPER = "ai_groq_whisper"
         private const val KEY_GEMINI_MODEL = "gemini_model"
         private const val KEY_GEMINI_VOICE = "gemini_voice"
         private const val KEY_BARGE_IN = "barge_in"

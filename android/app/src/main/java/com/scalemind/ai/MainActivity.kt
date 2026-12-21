@@ -77,6 +77,8 @@ import com.scalemind.core.ai.contract.AgentBackendType
 import com.scalemind.core.ai.contract.AgentConfig
 import com.scalemind.core.ai.contract.AgentState
 import com.scalemind.core.ai.contract.ListenMode
+import com.scalemind.core.ai.contract.OpenAiProviderPreset
+import com.scalemind.core.ai.contract.ToolScopeMode
 import com.scalemind.core.ai.memory.PatternLearnerEngine
 import com.scalemind.core.ai.offline.OfflineIntentTrainer
 import com.scalemind.core.ai.offline.PredictionDecision
@@ -184,6 +186,7 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
     val pendingConfirm by app.agentController.pendingConfirmation.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
     val isMicCapturing by app.agentController.isMicCapturing.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
     val agentError by app.agentController.lastError.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
+    val tokenUsage by app.agentController.tokenUsage.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
     val inputLevel by app.agentController.audioPipeline.inputLevel.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
     val outputLevel by app.agentController.audioPipeline.outputLevel.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
     val recentLogs by app.database.measurementLogDao().observeRecent(150)
@@ -456,23 +459,38 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
         }
     }
 
+    val buildAgentConfigFrom: (com.scalemind.core.ui.settings.ScaleMindSettings) -> AgentConfig = { s ->
+        val preset = OpenAiProviderPreset.fromId(s.openAiPresetId)
+        val effKey = app.credentialStore.resolveEffectiveProviderKey(preset.id)
+        AgentConfig(
+            backendType = AgentBackendType.fromName(s.aiBackendName),
+            languageTag = DynamicLocaleManager.activeLanguageTag(),
+            openAiPresetId = preset.id,
+            openAiBaseUrl = s.openAiBaseUrl,
+            openAiApiKey = effKey,
+            openAiModel = s.openAiModel,
+            groqApiKeyForStt = app.credentialStore.getProviderApiKey(OpenAiProviderPreset.GROQ.id),
+            geminiApiKey = app.credentialStore.getGeminiApiKey(),
+            geminiModel = s.geminiModel,
+            geminiVoiceName = s.geminiVoiceName,
+            lowTokenMode = s.lowTokenMode,
+            toolScopeMode = ToolScopeMode.fromName(s.toolScopeMode),
+            hybridOfflineFirst = s.hybridOfflineFirst,
+            autoFallbackOffline = s.autoFallbackOffline,
+            groqWhisperSttEnabled = s.groqWhisperSttEnabled,
+            activeClusterName = currentActiveTab.toCluster().name,
+        )
+    }
+
+    // Always read the synchronous StateFlow value so Save & Connect never races Compose recomposition.
     val connectConfiguredAgent: () -> Unit = {
-        val type = AgentBackendType.fromName(settings.aiBackendName)
-        app.agentController.ttsReadoutEnabled = settings.aiTtsReadoutEnabled
-        app.agentController.bargeInEnabled = settings.aiBargeInEnabled
+        val latest = app.settingsStore.settings.value
+        app.agentController.ttsReadoutEnabled = latest.aiTtsReadoutEnabled
+        app.agentController.bargeInEnabled = latest.aiBargeInEnabled
+        app.agentController.currentClusterProvider = { currentActiveTab.toCluster().name }
         app.agentController.syncLanguage()
         app.recipeRunner.setLanguage(DynamicLocaleManager.isIndonesian())
-        app.agentController.connect(
-            AgentConfig(
-                backendType = type,
-                languageTag = DynamicLocaleManager.activeLanguageTag(),
-                xiaozhiServerUrl = settings.xiaozhiServerUrl,
-                xiaozhiBearerToken = app.credentialStore.getXiaozhiBearerToken(),
-                geminiApiKey = app.credentialStore.getGeminiApiKey(),
-                geminiModel = settings.geminiModel,
-                geminiVoiceName = settings.geminiVoiceName,
-            ),
-        )
+        app.agentController.connect(buildAgentConfigFrom(latest))
     }
 
     // ACK-safe Tare helper: only locks activeContainer after TARE command actually succeeds!
@@ -2053,6 +2071,12 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
                 settings = settings,
                 settingsStore = app.settingsStore,
                 credentialStore = app.credentialStore,
+                agentState = agentState,
+                agentLastError = agentError,
+                tokenUsage = tokenUsage,
+                onTestAgentConnection = { cfg -> app.agentController.testConnection(cfg) },
+                onDisconnectAgent = { app.agentController.disconnect() },
+                onResetTokenUsage = { app.agentController.resetTokenUsage() },
                 onReconnectAgent = connectConfiguredAgent,
                 onSendScaleCommand = { cmd -> scope.launch { app.transport.sendCommand(cmd) } },
                 onLanguageChanged = {

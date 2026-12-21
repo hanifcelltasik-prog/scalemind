@@ -8,7 +8,7 @@
     <string name="agent_state_alert">Peringatan</string>
     <string name="agent_state_error">Galat</string>
     <string name="backend_offline">Offline Lokal</string>
-    <string name="backend_xiaozhi">XiaoZhi WS</string>
+    <string name="backend_openai_compat">Multi-AI</string>
     <string name="backend_gemini">Gemini 4 Live</string>
     <string name="agent_confirm_title">Perlu Konfirmasi Aksi</string>
     <string name="agent_btn_retry">Ulang</string>

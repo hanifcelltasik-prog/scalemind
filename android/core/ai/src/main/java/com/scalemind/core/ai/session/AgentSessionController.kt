@@ -11,15 +11,19 @@ import android.util.Log
 import com.scalemind.core.ai.audio.AudioPipelineManager
 import com.scalemind.core.ai.backend.GeminiLiveBackend
 import com.scalemind.core.ai.backend.OfflineCommandBackend
-import com.scalemind.core.ai.backend.XiaozhiWebSocketBackend
+import com.scalemind.core.ai.backend.OpenAiCompatBackend
+import com.scalemind.core.ai.backend.OpenAiCompatProtocolCodec
 import com.scalemind.core.ai.contract.AgentBackend
 import com.scalemind.core.ai.contract.AgentBackendType
 import com.scalemind.core.ai.contract.AgentConfig
 import com.scalemind.core.ai.contract.AgentEmotion
+import com.scalemind.core.ai.contract.AgentErrorKind
 import com.scalemind.core.ai.contract.AgentEvent
 import com.scalemind.core.ai.contract.AgentState
+import com.scalemind.core.ai.contract.ConnectionTestResult
 import com.scalemind.core.ai.contract.ListenMode
 import com.scalemind.core.ai.contract.PendingToolConfirmation
+import com.scalemind.core.ai.contract.TokenUsageStats
 import com.scalemind.core.ai.contract.TranscriptEntry
 import com.scalemind.core.ai.mcp.ScaleToolRegistry
 import com.scalemind.core.ai.mcp.ToolExecutionOutcome
@@ -60,6 +64,8 @@ class AgentSessionController(
     private var pendingAssistantPersistId: Long? = null
     private var lastPersistedAssistantText: String = ""
     private var lastContextPushMs = 0L
+    private var lastUserTextSent: String = ""
+    private var lastFallbackHandledForText: String = ""
 
     private val _state = MutableStateFlow(AgentState.DISCONNECTED)
     val state: StateFlow<AgentState> = _state.asStateFlow()
@@ -82,6 +88,9 @@ class AgentSessionController(
     private val _lastError = MutableStateFlow<String?>(null)
     val lastError: StateFlow<String?> = _lastError.asStateFlow()
 
+    private val _tokenUsage = MutableStateFlow(TokenUsageStats())
+    val tokenUsage: StateFlow<TokenUsageStats> = _tokenUsage.asStateFlow()
+
     private val _proactiveCard = MutableStateFlow<ProactiveCard?>(null)
     val proactiveCard: StateFlow<ProactiveCard?> = _proactiveCard.asStateFlow()
 
@@ -92,6 +101,7 @@ class AgentSessionController(
     var bargeInEnabled: Boolean = true
     var proactiveTtsMode: ProactiveTtsMode = ProactiveTtsMode.MANUAL
     var quietModeEnabled: Boolean = false
+    var currentClusterProvider: () -> String = { "ASSISTANT" }
     var offlineFallbackMatcher: ((input: String, lang: String) -> OfflineCommandBackend.ParsedIntent?)? = null
     var offlineDisambiguateHandler: ((input: String, lang: String) -> Boolean)? = null
 
@@ -132,28 +142,55 @@ class AgentSessionController(
         }
     }
 
+    fun resetTokenUsage() {
+        _tokenUsage.value = TokenUsageStats()
+    }
+
+    suspend fun testConnection(config: AgentConfig): ConnectionTestResult =
+        when (config.backendType) {
+            AgentBackendType.OFFLINE_LOCAL -> ConnectionTestResult(
+                ok = true,
+                latencyMs = 1L,
+                message = if (DynamicLocaleManager.isIndonesian()) "Mode offline lokal siap (0 token)." else "Local offline mode ready (0 tokens).",
+            )
+            AgentBackendType.OPENAI_COMPAT -> OpenAiCompatProtocolCodec.testConnection(config)
+            AgentBackendType.GEMINI_LIVE -> {
+                val key = config.geminiApiKey.trim()
+                if (key.isEmpty()) {
+                    ConnectionTestResult(
+                        ok = false,
+                        latencyMs = 0L,
+                        message = if (DynamicLocaleManager.isIndonesian()) "API Key Gemini masih kosong." else "Gemini API key is empty.",
+                        errorKind = AgentErrorKind.AUTH,
+                    )
+                } else {
+                    ConnectionTestResult(
+                        ok = true,
+                        latencyMs = 1L,
+                        message = if (DynamicLocaleManager.isIndonesian()) "Kunci terisi. Ketuk Simpan & Hubungkan untuk membuka sesi Live." else "Key present. Tap Save & Connect to open the Live session.",
+                    )
+                }
+            }
+        }
+
     fun connect(config: AgentConfig) {
-        lastConfig = config
+        val enriched = config.copy(activeClusterName = currentClusterProvider())
+        lastConfig = enriched
         scope.launch {
             disconnect()
             _lastError.value = null
-            _backendType.value = config.backendType
-            val backend: AgentBackend = when (config.backendType) {
-                AgentBackendType.OFFLINE_LOCAL -> OfflineCommandBackend().apply {
-                    fallbackIntentMatcher = offlineFallbackMatcher
-                    onLowConfidenceDisambiguate = offlineDisambiguateHandler
-                }
-                AgentBackendType.XIAOZHI_WS -> XiaozhiWebSocketBackend()
-                AgentBackendType.GEMINI_LIVE -> GeminiLiveBackend()
-            }
+            _backendType.value = enriched.backendType
+            val backend: AgentBackend = createBackend(enriched.backendType)
             activeBackend = backend
             eventJob = scope.launch {
                 backend.events.collect { event -> handleEvent(event) }
             }
             val memoryCtx = runCatching { contextProvider?.invoke().orEmpty() }.getOrDefault("")
-            runCatching { Log.i(TAG, "Connecting backend=${config.backendType} lang=${config.languageTag} ctxChars=${memoryCtx.length}") }
+            runCatching {
+                Log.i(TAG, "Connecting backend=${enriched.backendType} lang=${enriched.languageTag} lowToken=${enriched.lowTokenMode} ctxChars=${memoryCtx.length}")
+            }
             backend.connect(
-                config.copy(
+                enriched.copy(
                     hasHardwareAec = audioPipeline.isHardwareAecAvailable,
                     memoryContext = memoryCtx,
                 ),
@@ -162,27 +199,37 @@ class AgentSessionController(
         }
     }
 
+    private fun createBackend(type: AgentBackendType): AgentBackend = when (type) {
+        AgentBackendType.OFFLINE_LOCAL -> OfflineCommandBackend().apply {
+            fallbackIntentMatcher = offlineFallbackMatcher
+            onLowConfidenceDisambiguate = offlineDisambiguateHandler
+        }
+        AgentBackendType.OPENAI_COMPAT -> OpenAiCompatBackend()
+        AgentBackendType.GEMINI_LIVE -> GeminiLiveBackend()
+    }
+
     fun sendText(text: String) {
         val cleaned = text.trim()
         if (cleaned.isEmpty()) return
         _lastError.value = null
+        lastUserTextSent = cleaned
+        lastFallbackHandledForText = ""
         scope.launch {
+            val cfg = lastConfig ?: AgentConfig(
+                backendType = AgentBackendType.OFFLINE_LOCAL,
+                languageTag = DynamicLocaleManager.activeLanguageTag(),
+            )
+            // Zero-token fast path for deterministic scale commands when Hybrid Offline-First is ON.
+            if (cfg.backendType != AgentBackendType.OFFLINE_LOCAL && cfg.hybridOfflineFirst) {
+                if (tryHandleOfflineFastPath(cleaned, isFallback = false)) {
+                    return@launch
+                }
+            }
             val current = activeBackend
             if (current == null || _state.value == AgentState.DISCONNECTED) {
-                val cfg = lastConfig ?: AgentConfig(
-                    backendType = AgentBackendType.OFFLINE_LOCAL,
-                    languageTag = DynamicLocaleManager.activeLanguageTag(),
-                )
                 disconnect()
                 _backendType.value = cfg.backendType
-                val backend: AgentBackend = when (cfg.backendType) {
-                    AgentBackendType.OFFLINE_LOCAL -> OfflineCommandBackend().apply {
-                        fallbackIntentMatcher = offlineFallbackMatcher
-                        onLowConfidenceDisambiguate = offlineDisambiguateHandler
-                    }
-                    AgentBackendType.XIAOZHI_WS -> XiaozhiWebSocketBackend()
-                    AgentBackendType.GEMINI_LIVE -> GeminiLiveBackend()
-                }
+                val backend = createBackend(cfg.backendType)
                 activeBackend = backend
                 eventJob = scope.launch {
                     backend.events.collect { event -> handleEvent(event) }
@@ -191,6 +238,7 @@ class AgentSessionController(
                 backend.connect(
                     cfg.copy(
                         languageTag = DynamicLocaleManager.activeLanguageTag(),
+                        activeClusterName = currentClusterProvider(),
                         hasHardwareAec = audioPipeline.isHardwareAecAvailable,
                         memoryContext = memoryCtx,
                     ),
@@ -200,6 +248,117 @@ class AgentSessionController(
                 return@launch
             }
             current.sendTextMessage(cleaned)
+        }
+    }
+
+    private suspend fun tryHandleOfflineFastPath(text: String, isFallback: Boolean): Boolean {
+        val lang = DynamicLocaleManager.activeLanguageTag()
+        val isId = lang == "id" || lang == "in"
+        val parsed = OfflineCommandBackend.parseIntent(text, lang) ?: return false
+
+        // Always intercept safety-blocked calibration/reset requests locally.
+        if (parsed.blockedReason != null) {
+            appendEntry(TranscriptEntry.Role.USER, text, AgentEmotion.NEUTRAL)
+            _emotion.value = AgentEmotion.ALERT
+            appendEntry(TranscriptEntry.Role.ASSISTANT, parsed.blockedReason, AgentEmotion.ALERT)
+            speakLocally(parsed.blockedReason)
+            _tokenUsage.update { it.copy(offlineSavedCount = it.offlineSavedCount + 1) }
+            _state.value = if (activeBackend?.isReady == true) AgentState.IDLE else _state.value
+            return true
+        }
+
+        val toolName = parsed.toolName ?: return false
+        val fastPathTools = if (isFallback) {
+            setOf("scale_get_status", "scale_tare", "scale_set_unit", "scale_hold_toggle", "scale_timer_control", "scale_ping", "maker_get_thermal_risk")
+        } else {
+            setOf("scale_get_status", "scale_tare", "scale_set_unit", "scale_hold_toggle", "scale_timer_control", "scale_ping")
+        }
+        if (toolName !in fastPathTools) return false
+
+        if (!isFallback) {
+            appendEntry(TranscriptEntry.Role.USER, text, AgentEmotion.NEUTRAL)
+        }
+        val outcome = toolRegistry.invoke("fast_${System.currentTimeMillis()}", toolName, parsed.argsJson)
+        val reply = when (outcome) {
+            is ToolExecutionOutcome.Completed -> {
+                val badge = if (isFallback) {
+                    if (isId) "[Fallback Offline]" else "[Offline Fallback]"
+                } else {
+                    if (isId) "[Lokal 0 token]" else "[Local 0 tok]"
+                }
+                appendEntry(TranscriptEntry.Role.TOOL, "$toolName -> ok $badge", AgentEmotion.HAPPY)
+                formatFastPathReply(toolName, outcome.resultJson, isId)
+            }
+            is ToolExecutionOutcome.Denied -> {
+                appendEntry(TranscriptEntry.Role.TOOL, "$toolName -> denied", AgentEmotion.ALERT)
+                if (isId) "Perintah ditolak oleh kebijakan keamanan." else "Command blocked by safety policy."
+            }
+            is ToolExecutionOutcome.AwaitingConfirmation -> {
+                _pendingConfirmation.value = outcome.request
+                return true
+            }
+        }
+        _tokenUsage.update { it.copy(offlineSavedCount = it.offlineSavedCount + 1) }
+        _emotion.value = AgentEmotion.HAPPY
+        appendEntry(TranscriptEntry.Role.ASSISTANT, reply, AgentEmotion.HAPPY)
+        speakLocally(reply)
+        if (!isFallback) {
+            _state.value = if (activeBackend?.isReady == true) AgentState.IDLE else AgentState.IDLE
+        }
+        return true
+    }
+
+    private fun formatFastPathReply(toolName: String, resultJson: String, isId: Boolean): String {
+        val obj = runCatching { org.json.JSONObject(resultJson) }.getOrNull()
+        return when (toolName) {
+            "scale_tare" -> {
+                val ok = obj?.optBoolean("ok", false) == true
+                if (ok) {
+                    if (isId) "Timbangan dinolkan." else "Scale tared."
+                } else {
+                    if (isId) "Gagal tare: pastikan timbangan terhubung." else "Tare failed: check scale connection."
+                }
+            }
+            "scale_get_status" -> {
+                val connected = obj?.optBoolean("connected", false) == true
+                if (!connected) {
+                    if (isId) "Timbangan belum terhubung." else "Scale is not connected."
+                } else {
+                    val w = obj.optDouble("weight_g", 0.0)
+                    val unit = obj.optString("unit", "g")
+                    val temp = if (obj.has("temp_c") && !obj.isNull("temp_c")) {
+                        val t = obj.optDouble("temp_c")
+                        if (isId) ", suhu %.1f °C".format(t) else ", temp %.1f °C".format(t)
+                    } else ""
+                    if (isId) "Berat saat ini %.2f %s%s.".format(w, unit, temp) else "Current weight %.2f %s%s.".format(w, unit, temp)
+                }
+            }
+            "scale_set_unit" -> {
+                val u = obj?.optString("unit", "g").orEmpty().ifBlank { "g" }
+                if (isId) "Satuan diganti ke $u." else "Unit switched to $u."
+            }
+            "scale_hold_toggle" -> {
+                val held = obj?.optBoolean("held", false) == true
+                if (isId) {
+                    if (held) "Angka timbangan ditahan." else "Tahan angka dilepas."
+                } else {
+                    if (held) "Weight reading held." else "Hold released."
+                }
+            }
+            "scale_timer_control" -> if (isId) "Timer diperbarui." else "Timer updated."
+            "scale_ping" -> {
+                val rtt = obj?.optLong("rtt_ms", -1L) ?: -1L
+                if (rtt >= 0L) {
+                    if (isId) "Koneksi aktif (RTT ${rtt} ms)." else "Link healthy (RTT ${rtt} ms)."
+                } else {
+                    if (isId) "Ping selesai." else "Ping completed."
+                }
+            }
+            "maker_get_thermal_risk" -> {
+                val msg = obj?.optString("risk", "").orEmpty().ifBlank { resultJson.take(100) }
+                if (isId) "Status termal: $msg." else "Thermal status: $msg."
+            }
+            else -> if (isId) "Perintah selesai." else "Command completed."
         }
     }
 
@@ -330,7 +489,7 @@ class AgentSessionController(
                     stopSpeechRecognizer()
                     if (!spoken.isNullOrEmpty()) {
                         runCatching { Log.i(TAG, "SpeechRecognizer result (${spoken.length} chars)") }
-                        scope.launch { backend.sendTextMessage(spoken) }
+                        sendText(spoken)
                     } else {
                         _state.value = AgentState.IDLE
                     }
@@ -526,12 +685,28 @@ class AgentSessionController(
                 flushPendingAssistantPersist()
             }
             is AgentEvent.ToolCallRequested -> executeTool(event)
-            is AgentEvent.McpRawOutbound -> {
-                scope.launch { activeBackend?.sendRawMcpPayload(event.payloadJson) }
+            is AgentEvent.TokenUsageRecorded -> {
+                _tokenUsage.update { cur ->
+                    cur.copy(
+                        promptTokens = cur.promptTokens + event.promptTokens,
+                        completionTokens = cur.completionTokens + event.completionTokens,
+                        totalTokens = cur.totalTokens + event.totalTokens,
+                        requestCount = cur.requestCount + 1,
+                    )
+                }
             }
             is AgentEvent.Error -> {
-                runCatching { Log.w(TAG, "Agent error: ${event.message}") }
+                runCatching { Log.w(TAG, "Agent error kind=${event.kind}: ${event.message}") }
                 _lastError.value = event.message
+                val canFallback = lastConfig?.autoFallbackOffline == true &&
+                    (event.kind == AgentErrorKind.RATE_LIMIT || event.kind == AgentErrorKind.QUOTA || event.kind == AgentErrorKind.NETWORK)
+                if (canFallback && lastUserTextSent.isNotBlank() && lastFallbackHandledForText != lastUserTextSent) {
+                    val candidate = lastUserTextSent
+                    lastFallbackHandledForText = candidate
+                    scope.launch {
+                        tryHandleOfflineFastPath(candidate, isFallback = true)
+                    }
+                }
             }
         }
     }

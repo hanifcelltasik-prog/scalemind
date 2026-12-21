@@ -109,7 +109,7 @@ class AudioPipelineManager(
         if (minBuf <= 0) {
             return Result.failure(IllegalStateException("AudioRecord buffer unavailable on this device"))
         }
-        // 60ms chunk = 960 samples * 2 bytes = 1920 bytes @ 16kHz (matches XiaoZhi & Gemini Live sweet spot)
+        // 60ms chunk = 960 samples * 2 bytes = 1920 bytes @ 16kHz (matches Gemini Live & Whisper STT sweet spot)
         val chunkBytes = 1920
         val record = runCatching {
             AudioRecord(

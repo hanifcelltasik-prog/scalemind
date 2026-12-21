@@ -2,7 +2,7 @@
 
 ## 1. Sumber Kebenaran (Source of Truth)
 - `docs/PROTOCOL_CONTRACT.md` — Kontrak telemetri ESP32 20 Hz JSON + XOR checksum & perintah serial (diadopsi utuh dari `SmartScale`).
-- `docs/ARCHITECTURE.md` — Arsitektur 7-modul Android AI-First (Opsi C: Hybrid Pluggable Offline / XiaoZhi WebSocket+MCP / Gemini 4 Live).
+- `docs/ARCHITECTURE.md` — Arsitektur 7-modul Android AI-First (Opsi C: Hybrid Pluggable Offline / OpenAI-Compat Multi-AI / Gemini Live).
 
 ## 2. Invarian Keras (Strict Invariants)
 
@@ -22,9 +22,9 @@
   - `:app` — Shell navigasi, BT manager, Calibration Wizard manual, Settings, wiring `SmartScaleToolAdapters`.
   - `:core:scale-link` — Protokol BT SPP/BLE 20 Hz + XOR CS validator + izin dual-tier API 23/31+ + simulator.
   - `:core:ui` — Design System **Skeuomorphic Modern** (`LocalSkeuoColors`, Canvas-only tanpa `RenderEffect` blur), `DynamicLocaleManager` (EN/ID).
-  - `:core:ai` — Opsi C Hybrid Pluggable (`OfflineCommandBackend`, `XiaozhiWebSocketBackend`, `GeminiLiveBackend`), `AudioPipelineManager`, `ScaleToolRegistry` (MCP JSON-RPC 2.0), `AgentCredentialStore`.
+  - `:core:ai` — Opsi C Hybrid Pluggable (`OfflineCommandBackend`, `OpenAiCompatBackend`, `GeminiLiveBackend`), `AudioPipelineManager`, `ScaleToolRegistry` + `ToolScopeFilter`, `AgentCredentialStore` (per-provider encrypted keys).
   - `:core:data` — Room SQLite ramping (`AgentMessageEntity`, `MeasurementLogEntity`, `PresetSkillEntity`).
-  - `:feature:assistant` — UI XiaoZhi-style (`AgentAvatarLcd` Canvas, transkrip, tombol PTT/VAD/Abort, konfirmasi tool).
+  - `:feature:assistant` — UI avatar ekspresif (`AgentAvatarLcd` Canvas + `AgentEmotion`), transkrip, tombol PTT/VAD/Abort, konfirmasi tool.
   - `:feature:cockpit` — Readout bobot/suhu/flow rate `dm/dt`/timer + quick skill cards + riwayat pengukuran.
 - **Keamanan Tool AI**: Perintah kalibrasi & destruktif (`CAL_ZERO`, `CAL`, `CAL_TEMP`, `FACTORY_RESET`, `OTA_BEGIN`, `OTA_CONFIRM`) **WAJIB DIBLOKIR** dari eksekusi AI/MCP.
 - **Lokalisasi (i18n/L10n)**: `AppCompatDelegate.setApplicationLocales()` + `values` (EN) & `values-in` (ID) di setiap modul UI, sinkron dengan `TextToSpeech` dan `system_instruction` agen.

@@ -6,11 +6,13 @@ import com.scalemind.core.ai.contract.AgentBackend
 import com.scalemind.core.ai.contract.AgentBackendType
 import com.scalemind.core.ai.contract.AgentConfig
 import com.scalemind.core.ai.contract.AgentEmotion
+import com.scalemind.core.ai.contract.AgentErrorKind
 import com.scalemind.core.ai.contract.AgentEvent
 import com.scalemind.core.ai.contract.AgentState
 import com.scalemind.core.ai.contract.AgentTool
 import com.scalemind.core.ai.contract.ListenMode
 import com.scalemind.core.ai.mcp.ScaleToolRegistry
+import com.scalemind.core.ai.mcp.ToolScopeFilter
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -170,7 +172,7 @@ class GeminiLiveBackend(
             logger("WebSocket FAILURE: $detail")
             _events.tryEmit(AgentEvent.AudioOutputStopped)
             _events.tryEmit(AgentEvent.StateChanged(AgentState.ERROR))
-            _events.tryEmit(AgentEvent.Error(detail))
+            _events.tryEmit(AgentEvent.Error(detail, kind = GeminiLiveProtocolCodec.classifyError(detail)))
         }
 
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
@@ -206,7 +208,7 @@ class GeminiLiveBackend(
         } else if (!isDisconnecting && code != 1000) {
             val msg = if (reason.isNotBlank()) "Gemini closed ($code): $reason" else "Gemini closed (code $code)"
             _events.tryEmit(AgentEvent.StateChanged(AgentState.ERROR))
-            _events.tryEmit(AgentEvent.Error(msg))
+            _events.tryEmit(AgentEvent.Error(msg, kind = GeminiLiveProtocolCodec.classifyError(msg)))
         } else {
             _events.tryEmit(AgentEvent.StateChanged(AgentState.DISCONNECTED))
         }
@@ -225,7 +227,8 @@ class GeminiLiveBackend(
             val msg = errObj.optString("message", errObj.toString())
             logger("Server error payload ($code): $msg")
             _events.tryEmit(AgentEvent.StateChanged(AgentState.ERROR))
-            _events.tryEmit(AgentEvent.Error("Gemini error ($code): $msg"))
+            val fullMsg = "Gemini error ($code): $msg"
+            _events.tryEmit(AgentEvent.Error(fullMsg, kind = GeminiLiveProtocolCodec.classifyError(fullMsg, code)))
             return
         }
 
@@ -479,6 +482,32 @@ object GeminiLiveProtocolCodec {
     private const val WS_CONSTRAINED_HOST =
         "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained"
 
+    val PRESET_MODELS = listOf(
+        "gemini-4-live",
+        "gemini-3.8-live",
+        "gemini-3.1-flash-live-preview",
+    )
+
+    val PRESET_VOICES = listOf(
+        "Aoede",
+        "Puck",
+        "Charon",
+        "Kore",
+        "Fenrir",
+    )
+
+    fun classifyError(message: String, code: Int = -1): AgentErrorKind {
+        val m = message.lowercase()
+        return when {
+            code == 401 || code == 403 || m.contains("api key") || m.contains("unauthorized") || m.contains("permission") -> AgentErrorKind.AUTH
+            code == 429 || m.contains("rate limit") || m.contains("resource_exhausted") -> AgentErrorKind.RATE_LIMIT
+            m.contains("quota") -> AgentErrorKind.QUOTA
+            code == 404 || m.contains("invalid model") || m.contains("not found") -> AgentErrorKind.MODEL_NOT_FOUND
+            m.contains("timeout") || m.contains("unable to resolve host") || m.contains("connect") -> AgentErrorKind.NETWORK
+            else -> AgentErrorKind.UNKNOWN
+        }
+    }
+
     fun buildEndpointUrl(credential: String, isEphemeralToken: Boolean): String {
         val encoded = URLEncoder.encode(credential.trim(), "UTF-8")
         return if (isEphemeralToken) "$WS_CONSTRAINED_HOST?access_token=$encoded" else "$WS_HOST?key=$encoded"
@@ -528,7 +557,15 @@ object GeminiLiveProtocolCodec {
                 ),
             )
 
-        val fnDecls = registry.buildGeminiFunctionDeclarations()
+        val scopedTools = ToolScopeFilter.selectTools(
+            allTools = tools,
+            mode = config.toolScopeMode,
+            activeCluster = config.activeClusterName,
+        )
+        val fnDecls = registry.buildGeminiFunctionDeclarations(
+            toolsSubset = scopedTools,
+            compact = config.lowTokenMode,
+        )
         if (fnDecls.length() > 0) {
             setup.put("tools", JSONArray().put(JSONObject().put("functionDeclarations", fnDecls)))
         }

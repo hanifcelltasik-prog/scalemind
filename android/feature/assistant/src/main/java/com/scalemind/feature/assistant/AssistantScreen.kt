@@ -173,7 +173,7 @@ fun AssistantScreen(
     }
     val backendLabel = when (backendType) {
         AgentBackendType.OFFLINE_LOCAL -> stringResource(R.string.backend_offline)
-        AgentBackendType.XIAOZHI_WS -> stringResource(R.string.backend_xiaozhi)
+        AgentBackendType.OPENAI_COMPAT -> stringResource(R.string.backend_openai_compat)
         AgentBackendType.GEMINI_LIVE -> stringResource(R.string.backend_gemini)
     }
     val isBusyAudio = isMicCapturing || state == AgentState.SPEAKING || state == AgentState.LISTENING

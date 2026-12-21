@@ -1,0 +1,181 @@
+package com.scalemind.core.ai.mcp
+
+import com.scalemind.core.ai.contract.AgentTool
+import com.scalemind.core.ai.contract.ToolScopeMode
+import org.json.JSONObject
+import java.util.Locale
+
+/**
+ * Pure-Kotlin token-saving tool selector and JSON schema compactor.
+ * Reduces per-turn schema overhead from ~34 tools down to ~5-11 relevant tools
+ * without weakening `ScaleToolRegistry`'s static deny-list (which always applies).
+ */
+object ToolScopeFilter {
+    val SCALE_ALWAYS_TOOLS = setOf(
+        "scale_get_status",
+        "scale_tare",
+        "scale_set_unit",
+        "scale_hold_toggle",
+        "scale_timer_control",
+    )
+
+    val CORE_TOOLS = SCALE_ALWAYS_TOOLS + setOf(
+        "maker_get_thermal_risk",
+        "price_calculate_live",
+        "measurement_log_save",
+    )
+
+    private val COMMERCE_TOOLS = setOf(
+        "price_save",
+        "price_lookup",
+        "price_calculate_live",
+        "price_delete",
+        "container_save_current",
+        "container_list",
+        "container_match",
+        "container_delete",
+    )
+
+    private val LIBRARY_TOOLS = setOf(
+        "note_save",
+        "note_list",
+        "note_search",
+        "note_update",
+        "note_delete",
+        "memory_save",
+        "memory_list",
+        "memory_delete",
+        "pattern_get_summary",
+        "measurement_get_recent",
+        "measurement_log_save",
+    )
+
+    private val FORMULA_TOOLS = setOf(
+        "maker_get_thermal_risk",
+        "maker_calc_resin_ratio",
+        "culinary_scale_bakers_formula",
+    )
+
+    private val RECIPE_TOOLS = setOf(
+        "recipe_start_from_note",
+        "recipe_control",
+        "recipe_get_progress",
+    )
+
+    private val DIAG_TOOLS = setOf(
+        "scale_ping",
+        "scale_get_device_health",
+        "scale_set_stream_rate",
+    )
+
+    private val PRICE_KEYWORDS = listOf("harga", "price", "rp", "rupiah", "total", "bayar", "cost", "ongkos", "apel", "kg", "ons", "jual", "beli", "niaga")
+    private val VESSEL_KEYWORDS = listOf("wadah", "mangkok", "mangkuk", "gelas", "piring", "container", "vessel", "bowl", "cup", "potong")
+    private val NOTE_KEYWORDS = listOf("catatan", "catat", "note", "notes", "tulis", "cari catatan", "log", "riwayat", "history", "simpan", "save")
+    private val MEMORY_KEYWORDS = listOf("ingat", "memori", "memory", "remember", "lupa", "forget", "pola", "pattern", "kebiasaan", "habit")
+    private val FORMULA_KEYWORDS = listOf("resin", "epoxy", "rasio", "ratio", "roti", "tepung", "flour", "baker", "resep adonan", "suhu", "temp", "panas", "thermal", "exotherm", "°c")
+    private val RECIPE_KEYWORDS = listOf("resep", "recipe", "seduh", "brew", "step", "langkah", "v60", "mulai resep", "lanjut")
+    private val DIAG_KEYWORDS = listOf("ping", "koneksi", "connection", "health", "diagnostik", "firmware", "stream", "hz", "rtt", "heap", "sensor", "baterai")
+
+    fun selectTools(
+        allTools: List<AgentTool>,
+        mode: ToolScopeMode,
+        activeCluster: String,
+        userQuery: String = "",
+    ): List<AgentTool> {
+        val safeTools = allTools.filterNot { ScaleToolRegistry.isBlockedName(it.name) }
+        return when (mode) {
+            ToolScopeMode.ALL -> safeTools
+            ToolScopeMode.CORE -> safeTools.filter { it.name in CORE_TOOLS }
+            ToolScopeMode.CONTEXTUAL -> {
+                val allowed = LinkedHashSet<String>()
+                allowed.addAll(SCALE_ALWAYS_TOOLS)
+
+                when (activeCluster.trim().uppercase(Locale.US)) {
+                    "COMMERCE" -> allowed.addAll(COMMERCE_TOOLS)
+                    "LIBRARY" -> {
+                        allowed.addAll(LIBRARY_TOOLS)
+                        allowed.addAll(RECIPE_TOOLS)
+                    }
+                    "COCKPIT" -> {
+                        allowed.addAll(FORMULA_TOOLS)
+                        allowed.add("measurement_log_save")
+                    }
+                    else -> {
+                        allowed.addAll(listOf("maker_get_thermal_risk", "price_calculate_live", "measurement_log_save"))
+                    }
+                }
+
+                val q = userQuery.trim().lowercase(Locale.US)
+                if (q.isNotEmpty()) {
+                    if (PRICE_KEYWORDS.any { q.contains(it) }) allowed.addAll(COMMERCE_TOOLS.filter { it.startsWith("price_") })
+                    if (VESSEL_KEYWORDS.any { q.contains(it) }) allowed.addAll(COMMERCE_TOOLS.filter { it.startsWith("container_") })
+                    if (NOTE_KEYWORDS.any { q.contains(it) }) {
+                        allowed.addAll(listOf("note_save", "note_list", "note_search", "note_update", "note_delete", "measurement_get_recent", "measurement_log_save"))
+                    }
+                    if (MEMORY_KEYWORDS.any { q.contains(it) }) {
+                        allowed.addAll(listOf("memory_save", "memory_list", "memory_delete", "pattern_get_summary"))
+                    }
+                    if (FORMULA_KEYWORDS.any { q.contains(it) }) allowed.addAll(FORMULA_TOOLS)
+                    if (RECIPE_KEYWORDS.any { q.contains(it) }) allowed.addAll(RECIPE_TOOLS)
+                    if (DIAG_KEYWORDS.any { q.contains(it) }) allowed.addAll(DIAG_TOOLS)
+                }
+
+                safeTools.filter { it.name in allowed }
+            }
+        }
+    }
+
+    /**
+     * Parses a tool JSON schema and normalizes type names (`lowercaseTypes = true` for OpenAI/JSON Schema,
+     * `false` keeps uppercase for Gemini `functionDeclarations`). When `compact = true`, strips verbose
+     * nested property descriptions to trim input token usage.
+     */
+    fun normalizeSchema(
+        rawSchemaJson: String,
+        lowercaseTypes: Boolean,
+        compact: Boolean,
+    ): JSONObject {
+        val fallbackType = if (lowercaseTypes) "object" else "OBJECT"
+        val schema = runCatching { JSONObject(rawSchemaJson) }
+            .getOrElse { JSONObject().put("type", fallbackType).put("properties", JSONObject()) }
+        normalizeNode(schema, lowercaseTypes = lowercaseTypes, stripDescription = false, compactNested = compact)
+        return schema
+    }
+
+    private fun normalizeNode(
+        node: JSONObject,
+        lowercaseTypes: Boolean,
+        stripDescription: Boolean,
+        compactNested: Boolean,
+    ) {
+        if (node.has("type")) {
+            val t = node.optString("type")
+            if (t.isNotBlank()) {
+                node.put("type", if (lowercaseTypes) t.lowercase(Locale.US) else t.uppercase(Locale.US))
+            }
+        }
+        if (stripDescription && node.has("description")) {
+            val d = node.optString("description")
+            if (d.length > 48) {
+                node.put("description", d.take(45).trimEnd() + "...")
+            }
+        }
+        val props = node.optJSONObject("properties") ?: return
+        val keys = props.keys()
+        while (keys.hasNext()) {
+            val child = props.optJSONObject(keys.next()) ?: continue
+            normalizeNode(
+                node = child,
+                lowercaseTypes = lowercaseTypes,
+                stripDescription = compactNested,
+                compactNested = compactNested,
+            )
+        }
+    }
+
+    fun compactDescription(description: String, compact: Boolean): String {
+        val clean = description.trim()
+        if (!compact || clean.length <= 90) return clean
+        return clean.take(87).trimEnd() + "..."
+    }
+}

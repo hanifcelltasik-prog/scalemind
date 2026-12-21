@@ -11,23 +11,22 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
-import com.scalemind.core.ai.contract.AgentBackendType
+import com.scalemind.core.ai.contract.AgentConfig
+import com.scalemind.core.ai.contract.AgentState
+import com.scalemind.core.ai.contract.ConnectionTestResult
+import com.scalemind.core.ai.contract.TokenUsageStats
 import com.scalemind.core.ai.security.AgentCredentialStore
 import com.scalemind.core.scalelink.protocol.ScaleCommand
 import com.scalemind.core.ui.components.SkeuoIconButton
@@ -47,6 +46,12 @@ fun SettingsOverlayScreen(
     settings: ScaleMindSettings,
     settingsStore: ScaleSettingsStore,
     credentialStore: AgentCredentialStore,
+    agentState: AgentState,
+    agentLastError: String?,
+    tokenUsage: TokenUsageStats,
+    onTestAgentConnection: suspend (AgentConfig) -> ConnectionTestResult,
+    onDisconnectAgent: () -> Unit,
+    onResetTokenUsage: () -> Unit,
     onReconnectAgent: () -> Unit,
     onSendScaleCommand: (ScaleCommand) -> Unit,
     onLanguageChanged: () -> Unit,
@@ -55,13 +60,6 @@ fun SettingsOverlayScreen(
     onClose: () -> Unit,
 ) {
     val colors = LocalSkeuoColors.current
-    var xzUrl by remember(settings.xiaozhiServerUrl) { mutableStateOf(settings.xiaozhiServerUrl) }
-    var xzToken by remember { mutableStateOf(credentialStore.getXiaozhiBearerToken()) }
-    var geminiKey by remember { mutableStateOf(credentialStore.getGeminiApiKey()) }
-    var geminiModel by remember(settings.geminiModel) { mutableStateOf(settings.geminiModel) }
-    val selectedBackend = AgentBackendType.fromName(settings.aiBackendName)
-    val hasGeminiKey = geminiKey.trim().isNotEmpty()
-    val secureStorageOk = credentialStore.isPersistentSecureStorageAvailable
     var settingsTab by rememberSaveable { mutableIntStateOf(0) }
 
     Column(
@@ -221,108 +219,20 @@ fun SettingsOverlayScreen(
                 }
 
                 1 -> {
-                    SkeuoSectionCard {
-                        Text(stringResource(R.string.settings_ai_section), style = SkeuoTypography.microLabel, color = colors.cyanText)
-                        Spacer(Modifier.height(6.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                            listOf(
-                                AgentBackendType.OFFLINE_LOCAL to "Offline",
-                                AgentBackendType.XIAOZHI_WS to "XiaoZhi",
-                                AgentBackendType.GEMINI_LIVE to "Gemini",
-                            ).forEach { (type, lbl) ->
-                                SkeuoTactileButton(
-                                    lbl,
-                                    onClick = { settingsStore.setAiBackendName(type.name) },
-                                    selected = selectedBackend == type,
-                                    accentColor = colors.accentCyan,
-                                    modifier = Modifier.weight(1f),
-                                    height = 38.dp,
-                                    horizontalPadding = 6.dp,
-                                )
-                            }
-                        }
-                        Spacer(Modifier.height(8.dp))
-                        OutlinedTextField(
-                            value = xzUrl,
-                            onValueChange = { xzUrl = it },
-                            label = { Text(stringResource(R.string.settings_xz_url)) },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        OutlinedTextField(
-                            value = xzToken,
-                            onValueChange = { xzToken = it },
-                            label = { Text(stringResource(R.string.settings_xz_token)) },
-                            visualTransformation = PasswordVisualTransformation(),
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        OutlinedTextField(
-                            value = geminiKey,
-                            onValueChange = { geminiKey = it },
-                            label = { Text(stringResource(R.string.settings_gemini_key)) },
-                            visualTransformation = PasswordVisualTransformation(),
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        OutlinedTextField(
-                            value = geminiModel,
-                            onValueChange = { geminiModel = it },
-                            label = { Text(stringResource(R.string.settings_gemini_model)) },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = if (hasGeminiKey) {
-                                if (secureStorageOk) stringResource(R.string.settings_key_status_saved)
-                                else stringResource(R.string.settings_key_status_memory)
-                            } else {
-                                stringResource(R.string.settings_key_status_empty)
-                            },
-                            style = SkeuoTypography.microLabel,
-                            color = if (hasGeminiKey) colors.emeraldText else colors.amberText,
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        SkeuoTactileButton(
-                            label = stringResource(R.string.settings_save_connect),
-                            icon = SkeuoIcons.Check,
-                            onClick = {
-                                settingsStore.setXiaozhiServerUrl(xzUrl)
-                                settingsStore.setGeminiModel(geminiModel)
-                                credentialStore.setXiaozhiBearerToken(xzToken)
-                                credentialStore.setGeminiApiKey(geminiKey)
-                                onReconnectAgent()
-                                onClose()
-                            },
-                            selected = true,
-                            accentColor = colors.ledEmeraldActive,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-
-                    SkeuoSectionCard {
-                        Text(stringResource(R.string.settings_stream_rate), style = SkeuoTypography.microLabel, color = colors.labelEngraved)
-                        Spacer(Modifier.height(6.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                            listOf(5, 10, 20).forEach { hz ->
-                                SkeuoTactileButton(
-                                    "$hz Hz",
-                                    onClick = { onSendScaleCommand(ScaleCommand.StreamRate(hz)) },
-                                    accentColor = colors.accentCyan,
-                                    modifier = Modifier.weight(1f),
-                                    height = 38.dp,
-                                )
-                            }
-                        }
-                    }
-
-                    SkeuoTactileButton(
-                        label = stringResource(R.string.settings_clear_chat),
-                        icon = SkeuoIcons.Trash,
-                        onClick = onClearChat,
-                        isDestructive = true,
-                        modifier = Modifier.fillMaxWidth(),
+                    AiSettingsTab(
+                        settings = settings,
+                        settingsStore = settingsStore,
+                        credentialStore = credentialStore,
+                        agentState = agentState,
+                        agentLastError = agentLastError,
+                        tokenUsage = tokenUsage,
+                        onTestConnection = onTestAgentConnection,
+                        onDisconnectAgent = onDisconnectAgent,
+                        onResetTokenUsage = onResetTokenUsage,
+                        onReconnectAgent = onReconnectAgent,
+                        onSendScaleCommand = onSendScaleCommand,
+                        onClearChat = onClearChat,
+                        onClose = onClose,
                     )
                 }
 

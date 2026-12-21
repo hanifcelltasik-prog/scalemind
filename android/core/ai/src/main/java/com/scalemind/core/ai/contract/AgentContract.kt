@@ -42,15 +42,56 @@ enum class AgentEmotion(val wireName: String) {
 
 enum class AgentBackendType {
     OFFLINE_LOCAL,
-    XIAOZHI_WS,
+    OPENAI_COMPAT,
     GEMINI_LIVE,
     ;
 
     companion object {
-        fun fromName(raw: String?): AgentBackendType =
-            entries.firstOrNull { it.name == raw } ?: OFFLINE_LOCAL
+        fun fromName(raw: String?): AgentBackendType {
+            // Safe migration for installs upgraded from legacy XiaoZhi WebSocket builds.
+            if (raw == "XIAOZHI_WS") return OFFLINE_LOCAL
+            return entries.firstOrNull { it.name == raw } ?: OFFLINE_LOCAL
+        }
     }
 }
+
+enum class ToolScopeMode {
+    CORE,
+    CONTEXTUAL,
+    ALL,
+    ;
+
+    companion object {
+        fun fromName(raw: String?): ToolScopeMode =
+            entries.firstOrNull { it.name.equals(raw?.trim(), ignoreCase = true) } ?: CONTEXTUAL
+    }
+}
+
+enum class AgentErrorKind {
+    NONE,
+    AUTH,
+    RATE_LIMIT,
+    QUOTA,
+    NETWORK,
+    MODEL_NOT_FOUND,
+    INVALID_CONFIG,
+    UNKNOWN,
+}
+
+data class TokenUsageStats(
+    val promptTokens: Long = 0L,
+    val completionTokens: Long = 0L,
+    val totalTokens: Long = 0L,
+    val requestCount: Int = 0,
+    val offlineSavedCount: Int = 0,
+)
+
+data class ConnectionTestResult(
+    val ok: Boolean,
+    val latencyMs: Long,
+    val message: String,
+    val errorKind: AgentErrorKind = AgentErrorKind.NONE,
+)
 
 enum class ListenMode(val wireName: String) {
     AUTO("auto"),
@@ -92,14 +133,21 @@ data class TranscriptEntry(
 data class AgentConfig(
     val backendType: AgentBackendType = AgentBackendType.OFFLINE_LOCAL,
     val languageTag: String = "id",
-    val xiaozhiServerUrl: String = "",
-    val xiaozhiBearerToken: String = "",
+    val openAiPresetId: String = OpenAiProviderPreset.GROQ.id,
+    val openAiBaseUrl: String = "",
+    val openAiApiKey: String = "",
+    val openAiModel: String = "",
+    val groqApiKeyForStt: String = "",
     val geminiApiKey: String = "",
     val geminiUseEphemeralToken: Boolean = false,
     val geminiModel: String = "gemini-4-live",
     val geminiVoiceName: String = "Aoede",
-    val deviceId: String = "scalemind-android",
-    val clientId: String = "scalemind-app",
+    val lowTokenMode: Boolean = true,
+    val toolScopeMode: ToolScopeMode = ToolScopeMode.CONTEXTUAL,
+    val hybridOfflineFirst: Boolean = true,
+    val autoFallbackOffline: Boolean = true,
+    val groqWhisperSttEnabled: Boolean = false,
+    val activeClusterName: String = "ASSISTANT",
     val hasHardwareAec: Boolean = false,
     val systemPrompt: String = "",
     val memoryContext: String = "",
@@ -120,8 +168,17 @@ sealed interface AgentEvent {
         val argsJson: String,
         val mcpJsonRpcId: Any? = null,
     ) : AgentEvent
-    data class McpRawOutbound(val payloadJson: String) : AgentEvent
-    data class Error(val message: String, val recoverable: Boolean = true) : AgentEvent
+    data class TokenUsageRecorded(
+        val promptTokens: Long,
+        val completionTokens: Long,
+        val totalTokens: Long,
+    ) : AgentEvent
+    data class Error(
+        val message: String,
+        val recoverable: Boolean = true,
+        val kind: AgentErrorKind = AgentErrorKind.UNKNOWN,
+        val retryAfterSeconds: Int? = null,
+    ) : AgentEvent
 }
 
 interface AgentBackend {
@@ -136,7 +193,6 @@ interface AgentBackend {
     suspend fun sendTextMessage(text: String)
     suspend fun injectSystemContext(contextNote: String)
     suspend fun sendToolResult(callId: String, toolName: String, resultJson: String)
-    suspend fun sendRawMcpPayload(payloadJson: String) {}
     suspend fun abort(reason: String)
     suspend fun disconnect()
 }

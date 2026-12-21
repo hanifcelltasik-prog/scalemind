@@ -3,18 +3,21 @@ package com.scalemind.core.ai
 import com.scalemind.core.ai.backend.GeminiLiveBackend
 import com.scalemind.core.ai.backend.GeminiLiveProtocolCodec
 import com.scalemind.core.ai.backend.OfflineCommandBackend
-import com.scalemind.core.ai.backend.XiaozhiProtocolCodec
-import com.scalemind.core.ai.backend.XiaozhiWebSocketBackend
+import com.scalemind.core.ai.backend.OpenAiCompatBackend
+import com.scalemind.core.ai.backend.OpenAiCompatProtocolCodec
+import com.scalemind.core.ai.contract.AgentBackendType
 import com.scalemind.core.ai.contract.AgentConfig
 import com.scalemind.core.ai.contract.AgentEmotion
+import com.scalemind.core.ai.contract.AgentErrorKind
 import com.scalemind.core.ai.contract.AgentEvent
 import com.scalemind.core.ai.contract.AgentState
 import com.scalemind.core.ai.contract.AgentTool
+import com.scalemind.core.ai.contract.OpenAiProviderPreset
+import com.scalemind.core.ai.contract.ToolScopeMode
 import com.scalemind.core.ai.contract.ToolSafetyLevel
-import com.scalemind.core.ai.mcp.McpHandleResult
-import com.scalemind.core.ai.mcp.McpJsonRpcAdapter
 import com.scalemind.core.ai.mcp.ScaleToolRegistry
 import com.scalemind.core.ai.mcp.ToolExecutionOutcome
+import com.scalemind.core.ai.mcp.ToolScopeFilter
 import com.scalemind.core.ai.memory.AgentContextBuilder
 import com.scalemind.core.ai.memory.MemoryItem
 import com.scalemind.core.ai.memory.NoteItem
@@ -27,9 +30,13 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.runTest
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
 import okio.ByteString.Companion.encodeUtf8
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -81,30 +88,49 @@ class CoreAiUnitTests {
     }
 
     @Test
-    fun mcpAdapterHandlesInitializeListAndCall() {
-        val adapter = McpJsonRpcAdapter()
-        val tools = listOf(FakeTool("scale_get_status"))
+    fun backendTypeMigratesLegacyXiaozhiToOffline() {
+        assertEquals(AgentBackendType.OFFLINE_LOCAL, AgentBackendType.fromName("XIAOZHI_WS"))
+        assertEquals(AgentBackendType.OPENAI_COMPAT, AgentBackendType.fromName("OPENAI_COMPAT"))
+        assertEquals(AgentBackendType.GEMINI_LIVE, AgentBackendType.fromName("GEMINI_LIVE"))
+        assertEquals(AgentBackendType.OFFLINE_LOCAL, AgentBackendType.fromName("UNKNOWN"))
+    }
 
-        val initRes = adapter.handleIncoming("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\"}", tools)
-        assertTrue(initRes is McpHandleResult.ImmediateResponse)
-        val initJson = JSONObject((initRes as McpHandleResult.ImmediateResponse).payloadJson)
-        assertEquals("2024-11-05", initJson.getJSONObject("result").getString("protocolVersion"))
+    @Test
+    fun openAiPresetUrlNormalizationAndCleartextWarning() {
+        assertEquals("https://api.groq.com/openai/v1", OpenAiProviderPreset.normalizeBaseUrl("https://api.groq.com/openai/v1/"))
+        assertEquals("https://api.meta.ai/v1", OpenAiProviderPreset.normalizeBaseUrl("https://api.meta.ai/v1/chat/completions"))
+        assertEquals("", OpenAiProviderPreset.normalizeBaseUrl("ftp://invalid.host/v1"))
 
-        val listRes = adapter.handleIncoming("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}", tools)
-        assertTrue(listRes is McpHandleResult.ImmediateResponse)
-        val listJson = JSONObject((listRes as McpHandleResult.ImmediateResponse).payloadJson)
-        assertEquals("scale_get_status", listJson.getJSONObject("result").getJSONArray("tools").getJSONObject(0).getString("name"))
-        assertEquals(
-            "object",
-            listJson.getJSONObject("result").getJSONArray("tools").getJSONObject(0).getJSONObject("inputSchema").getString("type"),
-        )
+        assertFalse(OpenAiProviderPreset.isCleartextLanUrl("http://localhost:11434/v1"))
+        assertFalse(OpenAiProviderPreset.isCleartextLanUrl("http://10.0.2.2:11434/v1"))
+        assertFalse(OpenAiProviderPreset.isCleartextLanUrl("https://192.168.1.5:11434/v1"))
+        assertTrue(OpenAiProviderPreset.isCleartextLanUrl("http://192.168.1.5:11434/v1"))
+    }
 
-        val callRes = adapter.handleIncoming(
-            "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"scale_get_status\",\"arguments\":{}}}",
-            tools,
-        )
-        assertTrue(callRes is McpHandleResult.DispatchTool)
-        assertEquals("scale_get_status", (callRes as McpHandleResult.DispatchTool).toolName)
+    @Test
+    fun toolScopeFilterReducesSchemaCountByClusterAndKeyword() {
+        val sampleTools = listOf(
+            "scale_get_status", "scale_tare", "scale_set_unit", "scale_hold_toggle", "scale_timer_control",
+            "maker_get_thermal_risk", "maker_calc_resin_ratio", "culinary_scale_bakers_formula",
+            "price_save", "price_lookup", "price_calculate_live", "container_save_current", "container_list",
+            "note_save", "note_list", "memory_save", "memory_list", "recipe_control", "scale_ping",
+            "measurement_log_save", "cal_zero",
+        ).map { FakeTool(it) }
+
+        val core = ToolScopeFilter.selectTools(sampleTools, ToolScopeMode.CORE, "ASSISTANT")
+        assertEquals(8, core.size)
+        assertFalse(core.any { it.name == "cal_zero" })
+
+        val commerce = ToolScopeFilter.selectTools(sampleTools, ToolScopeMode.CONTEXTUAL, "COMMERCE")
+        assertTrue(commerce.any { it.name == "price_save" })
+        assertTrue(commerce.any { it.name == "container_list" })
+        assertFalse(commerce.any { it.name == "maker_calc_resin_ratio" })
+
+        val resinQuery = ToolScopeFilter.selectTools(sampleTools, ToolScopeMode.CONTEXTUAL, "ASSISTANT", "hitung rasio resin 2:1")
+        assertTrue(resinQuery.any { it.name == "maker_calc_resin_ratio" })
+
+        val all = ToolScopeFilter.selectTools(sampleTools, ToolScopeMode.ALL, "ASSISTANT")
+        assertFalse(all.any { it.name == "cal_zero" })
     }
 
     @Test
@@ -131,21 +157,231 @@ class CoreAiUnitTests {
     }
 
     @Test
-    fun xiaozhiProtocolParsesHelloEmotionAndMcp() = runTest {
-        val hello = JSONObject(XiaozhiProtocolCodec.buildHello(hasMcp = true, hasAec = true))
-        assertEquals("hello", hello.getString("type"))
-        assertTrue(hello.getJSONObject("features").getBoolean("mcp"))
+    fun openAiCompatBackendCompletesToolCallLoopAndTracksUsage() = runTest {
+        val server = MockWebServer()
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """
+                {
+                  "choices": [{
+                    "message": {
+                      "role": "assistant",
+                      "content": null,
+                      "tool_calls": [{
+                        "id": "tc_1",
+                        "type": "function",
+                        "function": { "name": "scale_get_status", "arguments": "{}" }
+                      }]
+                    }
+                  }],
+                  "usage": { "prompt_tokens": 120, "completion_tokens": 18, "total_tokens": 138 }
+                }
+                """.trimIndent(),
+            ),
+        )
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """
+                {
+                  "choices": [{
+                    "message": { "role": "assistant", "content": "Berat saat ini 150 gram." }
+                  }],
+                  "usage": { "prompt_tokens": 150, "completion_tokens": 12, "total_tokens": 162 }
+                }
+                """.trimIndent(),
+            ),
+        )
+        server.start()
+        try {
+            val baseUrl = server.url("/v1").toString().trimEnd('/')
+            val backend = OpenAiCompatBackend(logger = {})
+            val cfg = AgentConfig(
+                backendType = AgentBackendType.OPENAI_COMPAT,
+                openAiPresetId = "CUSTOM",
+                openAiBaseUrl = baseUrl,
+                openAiModel = "test-model",
+                lowTokenMode = true,
+                toolScopeMode = ToolScopeMode.CORE,
+            )
+            backend.connect(cfg, listOf(FakeTool("scale_get_status")))
 
-        val backend = XiaozhiWebSocketBackend()
-        val stateDeferred = async(start = CoroutineStart.UNDISPATCHED) { backend.events.first { it is AgentEvent.StateChanged } }
-        backend.handleTextFrame("{\"type\":\"hello\",\"session_id\":\"abc123\"}")
-        val st = stateDeferred.await() as AgentEvent.StateChanged
-        assertEquals(AgentState.IDLE, st.state)
+            val tcDef = async(start = CoroutineStart.UNDISPATCHED) {
+                backend.events.first { it is AgentEvent.ToolCallRequested }
+            }
+            val usageDef = async(start = CoroutineStart.UNDISPATCHED) {
+                backend.events.first { it is AgentEvent.TokenUsageRecorded }
+            }
+            backend.sendTextMessage("berapa berat sekarang?")
+            val tc = tcDef.await() as AgentEvent.ToolCallRequested
+            val u1 = usageDef.await() as AgentEvent.TokenUsageRecorded
+            assertEquals("scale_get_status", tc.toolName)
+            assertEquals(138L, u1.totalTokens)
 
-        val emotionDeferred = async(start = CoroutineStart.UNDISPATCHED) { backend.events.first { it is AgentEvent.EmotionChanged } }
-        backend.handleTextFrame("{\"type\":\"llm\",\"emotion\":\"laughing\",\"text\":\"Halo!\"}")
-        val em = emotionDeferred.await() as AgentEvent.EmotionChanged
-        assertEquals(AgentEmotion.HAPPY, em.emotion)
+            val replyDef = async(start = CoroutineStart.UNDISPATCHED) {
+                backend.events.first { it is AgentEvent.AssistantTranscript }
+            }
+            backend.sendToolResult(tc.callId, tc.toolName, "{\"ok\":true,\"weight_g\":150}")
+            val reply = replyDef.await() as AgentEvent.AssistantTranscript
+            assertTrue(reply.text.contains("150 gram"))
+
+            val req1 = JSONObject(server.takeRequest().body.readUtf8())
+            assertEquals(OpenAiCompatBackend.LOW_TOKEN_MAX_OUTPUT, req1.getInt("max_tokens"))
+            val req2 = JSONObject(server.takeRequest().body.readUtf8())
+            assertEquals("tool", req2.getJSONArray("messages").let { it.getJSONObject(it.length() - 1) }.getString("role"))
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun openAiCompatBackendSetsExplicitMaxTokensAndHandles429RetryAfter() = runTest {
+        val server = MockWebServer()
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(429)
+                .addHeader("Retry-After", "12")
+                .setBody("{\"error\":{\"message\":\"Rate limit exceeded\"}}"),
+        )
+        server.start()
+        try {
+            val baseUrl = server.url("/v1").toString().trimEnd('/')
+            val backend = OpenAiCompatBackend(logger = {})
+            val cfg = AgentConfig(
+                backendType = AgentBackendType.OPENAI_COMPAT,
+                openAiPresetId = "CUSTOM",
+                openAiBaseUrl = baseUrl,
+                openAiModel = "qwen-3.8-27b",
+                lowTokenMode = true,
+            )
+            backend.connect(cfg, listOf(FakeTool("scale_get_status")))
+
+            val errDef = async(start = CoroutineStart.UNDISPATCHED) {
+                backend.events.first { it is AgentEvent.Error }
+            }
+            backend.sendTextMessage("halo")
+            val err = errDef.await() as AgentEvent.Error
+            assertEquals(AgentErrorKind.RATE_LIMIT, err.kind)
+            assertEquals(12, err.retryAfterSeconds)
+
+            val sent = JSONObject(server.takeRequest().body.readUtf8())
+            assertEquals(256, sent.getInt("max_tokens"))
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun openAiCompatBackendSanitizesInvalidToolArgsAndCapsRounds() = runTest {
+        assertEquals("{}", OpenAiCompatProtocolCodec.sanitizeToolArguments("not-json{"))
+        val compressed = OpenAiCompatProtocolCodec.truncateToolResult("a".repeat(900), 120)
+        assertTrue(compressed.length <= 140)
+        assertTrue(compressed.contains("truncated"))
+
+        val server = MockWebServer()
+        repeat(OpenAiCompatBackend.MAX_TOOL_ROUNDS) { idx ->
+            server.enqueue(
+                MockResponse().setResponseCode(200).setBody(
+                    """
+                    {
+                      "choices": [{
+                        "message": {
+                          "role": "assistant",
+                          "tool_calls": [{
+                            "id": "loop_$idx",
+                            "type": "function",
+                            "function": { "name": "scale_get_status", "arguments": "broken-json" }
+                          }]
+                        }
+                      }]
+                    }
+                    """.trimIndent(),
+                ),
+            )
+        }
+        server.start()
+        try {
+            val baseUrl = server.url("/v1").toString().trimEnd('/')
+            val backend = OpenAiCompatBackend(logger = {})
+            backend.connect(
+                AgentConfig(
+                    backendType = AgentBackendType.OPENAI_COMPAT,
+                    openAiPresetId = "CUSTOM",
+                    openAiBaseUrl = baseUrl,
+                    openAiModel = "loop-model",
+                ),
+                listOf(FakeTool("scale_get_status")),
+            )
+
+            // Round 0
+            val tc0Def = async(start = CoroutineStart.UNDISPATCHED) { backend.events.first { it is AgentEvent.ToolCallRequested } }
+            backend.sendTextMessage("status")
+            val tc0 = tc0Def.await() as AgentEvent.ToolCallRequested
+            assertEquals("{}", tc0.argsJson)
+
+            // Round 1
+            val tc1Def = async(start = CoroutineStart.UNDISPATCHED) { backend.events.first { it is AgentEvent.ToolCallRequested } }
+            backend.sendToolResult(tc0.callId, tc0.toolName, "{\"ok\":true}")
+            val tc1 = tc1Def.await() as AgentEvent.ToolCallRequested
+
+            // Round 2
+            val tc2Def = async(start = CoroutineStart.UNDISPATCHED) { backend.events.first { it is AgentEvent.ToolCallRequested } }
+            backend.sendToolResult(tc1.callId, tc1.toolName, "{\"ok\":true}")
+            val tc2 = tc2Def.await() as AgentEvent.ToolCallRequested
+
+            // Final tool result hits cap and summarizes locally without hanging.
+            val doneDef = async(start = CoroutineStart.UNDISPATCHED) { backend.events.first { it is AgentEvent.AssistantTranscript } }
+            backend.sendToolResult(tc2.callId, tc2.toolName, "{\"ok\":true,\"weight_g\":42}")
+            val summary = doneDef.await() as AgentEvent.AssistantTranscript
+            assertTrue(summary.text.contains("42"))
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun openAiCompatTestConnectionReportsLatencyAndAuthError() = runTest {
+        val server = MockWebServer()
+        server.enqueue(MockResponse().setResponseCode(200).setBody("{\"data\":[]}"))
+        server.enqueue(MockResponse().setResponseCode(401).setBody("{\"error\":{\"message\":\"Invalid API key\"}}"))
+        server.start()
+        try {
+            val baseUrl = server.url("/v1").toString().trimEnd('/')
+            val okCfg = AgentConfig(
+                backendType = AgentBackendType.OPENAI_COMPAT,
+                openAiPresetId = "CUSTOM",
+                openAiBaseUrl = baseUrl,
+                openAiModel = "llama3.2",
+                languageTag = "id",
+            )
+            val okRes = OpenAiCompatProtocolCodec.testConnection(okCfg)
+            assertTrue(okRes.ok)
+            assertTrue(okRes.latencyMs >= 1L)
+
+            val badRes = OpenAiCompatProtocolCodec.testConnection(okCfg.copy(openAiApiKey = "bad-key"))
+            assertFalse(badRes.ok)
+            assertEquals(AgentErrorKind.AUTH, badRes.errorKind)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun geminiLiveUsesCompactFilteredToolsWhenLowTokenModeEnabled() {
+        val tools = listOf(
+            FakeTool("scale_get_status"),
+            FakeTool("scale_tare"),
+            FakeTool("maker_calc_resin_ratio"),
+            FakeTool("price_delete"),
+        )
+        val cfg = AgentConfig(
+            geminiModel = "gemini-3.8-live",
+            lowTokenMode = true,
+            toolScopeMode = ToolScopeMode.CORE,
+            activeClusterName = "ASSISTANT",
+        )
+        val setup = JSONObject(GeminiLiveProtocolCodec.buildSetupMessage(cfg, tools)).getJSONObject("setup")
+        val decls = setup.getJSONArray("tools").getJSONObject(0).getJSONArray("functionDeclarations")
+        assertEquals(2, decls.length())
     }
 
     @Test

@@ -15,7 +15,7 @@ sealed interface ToolExecutionOutcome {
 }
 
 /**
- * Central tool registry shared by ALL backends (Offline, XiaoZhi MCP JSON-RPC 2.0, Gemini Live).
+ * Central tool registry shared by ALL backends (Offline, OpenAI-Compat, Gemini Live).
  * Enforces a hard static deny-list protecting NVS calibration, factory reset, and OTA commands.
  */
 class ScaleToolRegistry(
@@ -92,17 +92,49 @@ class ScaleToolRegistry(
         return executeSafely(entry.first, entry.second)
     }
 
-    fun buildGeminiFunctionDeclarations(): JSONArray {
+    fun buildGeminiFunctionDeclarations(
+        toolsSubset: List<AgentTool> = allTools(),
+        compact: Boolean = false,
+    ): JSONArray {
         val arr = JSONArray()
-        for (tool in allTools()) {
-            val schemaObj = runCatching { JSONObject(tool.parametersJsonSchema) }
-                .getOrElse { JSONObject().put("type", "OBJECT").put("properties", JSONObject()) }
+        for (tool in toolsSubset) {
+            if (isBlockedName(tool.name)) continue
+            val schemaObj = ToolScopeFilter.normalizeSchema(
+                rawSchemaJson = tool.parametersJsonSchema,
+                lowercaseTypes = false,
+                compact = compact,
+            )
             val decl = JSONObject()
                 .put("name", tool.name)
-                .put("description", tool.description)
+                .put("description", ToolScopeFilter.compactDescription(tool.description, compact))
                 .put("behavior", "NON_BLOCKING")
                 .put("parameters", schemaObj)
             arr.put(decl)
+        }
+        return arr
+    }
+
+    fun buildOpenAiTools(
+        toolsSubset: List<AgentTool> = allTools(),
+        compact: Boolean = false,
+    ): JSONArray {
+        val arr = JSONArray()
+        for (tool in toolsSubset) {
+            if (isBlockedName(tool.name)) continue
+            val schemaObj = ToolScopeFilter.normalizeSchema(
+                rawSchemaJson = tool.parametersJsonSchema,
+                lowercaseTypes = true,
+                compact = compact,
+            )
+            val fn = JSONObject()
+                .put("name", tool.name)
+                .put("description", ToolScopeFilter.compactDescription(tool.description, compact))
+                .put("parameters", schemaObj)
+            arr.put(
+                JSONObject()
+                    .put("type", "function")
+                    .put("function", fn),
+            )
         }
         return arr
     }
