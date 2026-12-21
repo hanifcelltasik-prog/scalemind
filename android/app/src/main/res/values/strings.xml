@@ -158,4 +158,27 @@
     <string name="lib_new_memory">Add Memory</string>
     <string name="lib_no_history">No measurement logs saved yet.</string>
     <string name="lib_run_recipe">Run</string>
+    <string name="snap_sheet_title">Snapshot History</string>
+    <string name="snap_copy_all">Copy Summary</string>
+    <string name="snap_open_library">Open All in Library</string>
+    <string name="confirm_tap_delete">Sure?</string>
+    <string name="com_edit_price">Edit Price</string>
+    <string name="com_edit_vessel">Edit Vessel</string>
+    <string name="com_vessel_warning">Saved vessel "%1$s" (~%2$.1f g) detected. Tare first before pricing net weight.</string>
+    <string name="com_copy_receipt">Copy Receipt</string>
+    <string name="com_tab_history">History</string>
+    <string name="com_no_history">No commerce transactions saved yet.</string>
+    <string name="com_copy_history">Copy Recap</string>
+    <string name="com_history_count">Transactions (%1$d)</string>
+    <string name="lib_hist_snapshot">Snapshots</string>
+    <string name="lib_hist_commerce">Commerce</string>
+    <string name="lib_hist_other">Others</string>
+    <string name="lib_no_snapshot">No cockpit snapshots saved yet.</string>
+    <string name="lib_no_other_history">No other measurement logs yet.</string>
+    <string name="settings_beep_section">Smart Audio Beep Alerts</string>
+    <string name="settings_beep_enabled">Enable Scale Beep Alerts</string>
+    <string name="settings_beep_stable">Beep on Stable Weight</string>
+    <string name="settings_beep_change">Beep on Weight Change (≥5 g)</string>
+    <string name="settings_beep_note">Urgent alerts (critical temp, Tare error, link lost) still sound in Quiet Mode while master switch is ON.</string>
+    <string name="settings_beep_test">Test Beep</string>
 </resources>

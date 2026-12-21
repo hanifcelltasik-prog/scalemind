@@ -9,5 +9,6 @@
     <string name="skill_resin">Resin 2:1</string>
     <string name="skill_log">Log</string>
     <string name="cockpit_timer_reset">Reset timer</string>
-    <string name="cockpit_save_snapshot">Save Measurement Snapshot</string>
+    <string name="cockpit_save_snapshot">Save Snapshot</string>
+    <string name="cockpit_view_history">History (%1$d)</string>
 </resources>

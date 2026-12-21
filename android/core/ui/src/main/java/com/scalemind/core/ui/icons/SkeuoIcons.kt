@@ -284,6 +284,14 @@ object SkeuoIcons {
         }
     }
 
+    val Volume: ImageVector by lazy {
+        strokeIcon("Volume") {
+            strokePath("M11 5 L6 9 H2 V15 H6 L11 19 Z")
+            strokePath("M15.5 8.5 C16.8 9.8 16.8 14.2 15.5 15.5")
+            strokePath("M18.8 5.2 C21.8 8.2 21.8 15.8 18.8 18.8")
+        }
+    }
+
     private fun strokePathIcon(name: String, d: String): ImageVector =
         strokeIcon(name) { strokePath(d) }
 }

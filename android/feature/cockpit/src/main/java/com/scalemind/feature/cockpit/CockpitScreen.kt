@@ -55,6 +55,10 @@ fun CockpitScreen(
     timerRunning: Boolean,
     activeContainerLabel: String? = null,
     onClearActiveContainer: () -> Unit = {},
+    snapshotCount: Int = 0,
+    snapshotFeedback: String? = null,
+    snapshotFeedbackIsError: Boolean = false,
+    onOpenHistorySheet: () -> Unit = {},
     recentLogs: List<MeasurementLogEntity> = emptyList(), // kept for API compatibility
     onTare: () -> Unit,
     onToggleHold: () -> Unit,
@@ -147,15 +151,40 @@ fun CockpitScreen(
                         modifier = Modifier.weight(1f),
                     )
                 }
-                SkeuoTactileButton(
-                    label = stringResource(R.string.cockpit_save_snapshot),
-                    icon = SkeuoIcons.Save,
-                    onClick = { onSaveLog("GENERAL") },
-                    enabled = isConnected,
-                    accentColor = colors.ledEmeraldActive,
-                    height = 46.dp,
+                if (snapshotFeedback != null) {
+                    Text(
+                        text = snapshotFeedback,
+                        style = SkeuoTypography.chipLabel.copy(fontWeight = FontWeight.SemiBold),
+                        color = if (snapshotFeedbackIsError) colors.crimsonText else colors.emeraldText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Row(
                     modifier = Modifier.fillMaxWidth(),
-                )
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    SkeuoTactileButton(
+                        label = stringResource(R.string.cockpit_save_snapshot),
+                        icon = SkeuoIcons.Save,
+                        onClick = { onSaveLog("GENERAL") },
+                        selected = isConnected,
+                        enabled = isConnected,
+                        accentColor = colors.ledEmeraldActive,
+                        height = 46.dp,
+                        horizontalPadding = 8.dp,
+                        modifier = Modifier.weight(1.35f),
+                    )
+                    SkeuoTactileButton(
+                        label = stringResource(R.string.cockpit_view_history, snapshotCount),
+                        icon = SkeuoIcons.History,
+                        onClick = onOpenHistorySheet,
+                        accentColor = colors.accentCyan,
+                        height = 46.dp,
+                        horizontalPadding = 8.dp,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
             }
         }
         val telemetryPane: @Composable () -> Unit = {

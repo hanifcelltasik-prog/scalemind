@@ -146,6 +146,7 @@ fun SettingsOverlayScreen(
     onReconnectAgent: () -> Unit,
     onSendScaleCommand: (ScaleCommand) -> Unit,
     onLanguageChanged: () -> Unit,
+    onTestBeep: () -> Unit = {},
     onClearChat: () -> Unit,
     onClose: () -> Unit,
 ) {
@@ -250,6 +251,37 @@ fun SettingsOverlayScreen(
                         ToggleRow(stringResource(R.string.settings_overlay), settings.aiOverlayEnabled) { settingsStore.setAiOverlayEnabled(it) }
                         ToggleRow(stringResource(R.string.settings_keep_on), settings.keepScreenOn) { settingsStore.setKeepScreenOn(it) }
                         ToggleRow(stringResource(R.string.settings_led_sync), settings.ledPulseSyncEnabled) { settingsStore.setLedPulseSyncEnabled(it) }
+                    }
+
+                    SkeuoSectionCard {
+                        Text(stringResource(R.string.settings_beep_section), style = SkeuoTypography.microLabel, color = colors.cyanText)
+                        Spacer(Modifier.height(4.dp))
+                        ToggleRow(stringResource(R.string.settings_beep_enabled), settings.beepEnabled) {
+                            settingsStore.setBeepEnabled(it)
+                        }
+                        if (settings.beepEnabled) {
+                            ToggleRow(stringResource(R.string.settings_beep_stable), settings.beepOnStable) {
+                                settingsStore.setBeepOnStable(it)
+                            }
+                            ToggleRow(stringResource(R.string.settings_beep_change), settings.beepOnWeightChange) {
+                                settingsStore.setBeepOnWeightChange(it)
+                            }
+                        }
+                        Text(
+                            text = stringResource(R.string.settings_beep_note),
+                            style = SkeuoTypography.microLabel,
+                            color = colors.labelEngraved,
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        SkeuoTactileButton(
+                            label = stringResource(R.string.settings_beep_test),
+                            icon = SkeuoIcons.Volume,
+                            enabled = settings.beepEnabled,
+                            accentColor = colors.accentCyan,
+                            height = 38.dp,
+                            onClick = onTestBeep,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
                     }
                 }
 

@@ -1,5 +1,7 @@
 package com.scalemind.ai.ui.commerce
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -13,7 +15,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
+import com.scalemind.ai.ui.components.HistoryFormatters
+import com.scalemind.core.data.entity.MeasurementLogEntity
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -23,14 +28,17 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -50,6 +58,7 @@ import com.scalemind.core.ui.components.SkeuoTactileButton
 import com.scalemind.core.ui.icons.SkeuoIcons
 import com.scalemind.core.ui.theme.LocalSkeuoColors
 import com.scalemind.core.ui.theme.SkeuoTypography
+import kotlinx.coroutines.delay
 import java.util.Locale
 
 data class CommerceCartItem(
@@ -65,18 +74,27 @@ data class CommerceCartItem(
 fun CommerceScreen(
     isScaleConnected: Boolean,
     liveNetWeightGrams: Float,
+    liveRawWeightGrams: Float = liveNetWeightGrams,
     unitSymbol: String,
     activeContainer: ContainerProfileInfo?,
+    unlockedContainerHint: ContainerProfileInfo? = null,
     itemPrices: List<ItemPriceInfo>,
     containers: List<ContainerProfileInfo>,
     cartItems: List<CommerceCartItem>,
+    priceLogs: List<MeasurementLogEntity> = emptyList(),
+    priceLogTotalCount: Int = priceLogs.size,
+    onSelectItemHint: (ItemPriceInfo) -> Unit = {},
     onAddCartItem: (itemName: String, weightGrams: Float, totalAmount: Long, currency: String) -> Unit,
     onRemoveCartItem: (Long) -> Unit,
     onClearCart: () -> Unit,
+    onCopyCartReceipt: () -> Unit = {},
     onCommitCartToLog: () -> Unit,
-    onSaveItemPrice: (displayName: String, price: Long, baseUnitLabel: String) -> Unit,
+    onCopyPriceHistory: () -> Unit = {},
+    onDeletePriceLog: (Long) -> Unit = {},
+    onSaveItemPrice: (editId: Long?, displayName: String, price: Long, baseUnitLabel: String) -> Unit,
     onDeleteItemPrice: (Long) -> Unit,
-    onSaveContainer: (name: String) -> Unit,
+    onSaveContainer: (editId: Long?, name: String, tareGrams: Float?, autoTareEnabled: Boolean?) -> Unit,
+    onManualTare: () -> Unit = {},
     onTareWithContainer: (ContainerProfileInfo) -> Unit,
     onClearActiveContainer: () -> Unit,
     onToggleContainerAutoTare: (Long, Boolean) -> Unit,
@@ -85,8 +103,10 @@ fun CommerceScreen(
 ) {
     val colors = LocalSkeuoColors.current
     var subTab by rememberSaveable { mutableIntStateOf(0) }
-    var showAddPriceSheet by rememberSaveable { mutableStateOf(false) }
-    var showAddVesselSheet by rememberSaveable { mutableStateOf(false) }
+    var editingPrice by remember { mutableStateOf<ItemPriceInfo?>(null) }
+    var showPriceSheet by rememberSaveable { mutableStateOf(false) }
+    var editingVessel by remember { mutableStateOf<ContainerProfileInfo?>(null) }
+    var showVesselSheet by rememberSaveable { mutableStateOf(false) }
 
     Column(
         modifier = modifier
@@ -99,6 +119,7 @@ fun CommerceScreen(
                 stringResource(R.string.com_tab_pos),
                 stringResource(R.string.com_tab_prices),
                 stringResource(R.string.com_tab_vessels),
+                stringResource(R.string.com_tab_history),
             ),
             selectedIndex = subTab,
             onSelect = { subTab = it },
@@ -110,42 +131,72 @@ fun CommerceScreen(
                 liveNetWeightGrams = liveNetWeightGrams,
                 unitSymbol = unitSymbol,
                 activeContainer = activeContainer,
+                unlockedContainerHint = unlockedContainerHint,
                 itemPrices = itemPrices,
                 cartItems = cartItems,
+                onSelectItemHint = onSelectItemHint,
+                onManualTare = onManualTare,
+                onTareWithContainer = onTareWithContainer,
                 onAddCartItem = onAddCartItem,
                 onRemoveCartItem = onRemoveCartItem,
                 onClearCart = onClearCart,
+                onCopyCartReceipt = onCopyCartReceipt,
                 onCommitCartToLog = onCommitCartToLog,
                 onClearActiveContainer = onClearActiveContainer,
-                onQuickAddPrice = { showAddPriceSheet = true },
+                onQuickAddPrice = {
+                    editingPrice = null
+                    showPriceSheet = true
+                },
                 modifier = Modifier.weight(1f),
             )
             1 -> PricesListView(
                 itemPrices = itemPrices,
-                onOpenAdd = { showAddPriceSheet = true },
+                onOpenAdd = {
+                    editingPrice = null
+                    showPriceSheet = true
+                },
+                onEdit = {
+                    editingPrice = it
+                    showPriceSheet = true
+                },
                 onDelete = onDeleteItemPrice,
                 modifier = Modifier.weight(1f),
             )
             2 -> VesselsListView(
                 isScaleConnected = isScaleConnected,
-                liveWeightGrams = liveNetWeightGrams,
+                liveWeightGrams = liveRawWeightGrams,
                 containers = containers,
-                onOpenAdd = { showAddVesselSheet = true },
+                onOpenAdd = {
+                    editingVessel = null
+                    showVesselSheet = true
+                },
+                onEdit = {
+                    editingVessel = it
+                    showVesselSheet = true
+                },
                 onTareNow = onTareWithContainer,
                 onToggleAutoTare = onToggleContainerAutoTare,
                 onDelete = onDeleteContainer,
                 modifier = Modifier.weight(1f),
             )
+            3 -> CommerceHistoryView(
+                logs = priceLogs,
+                totalCount = priceLogTotalCount,
+                onCopySummary = onCopyPriceHistory,
+                onDeleteLog = onDeletePriceLog,
+                modifier = Modifier.weight(1f),
+            )
         }
     }
 
-    if (showAddPriceSheet) {
-        var name by rememberSaveable { mutableStateOf("") }
-        var amount by rememberSaveable { mutableStateOf("") }
-        var unit by rememberSaveable { mutableStateOf("kg") }
+    if (showPriceSheet) {
+        val initial = editingPrice
+        var name by rememberSaveable(initial?.id) { mutableStateOf(initial?.displayName.orEmpty()) }
+        var amount by rememberSaveable(initial?.id) { mutableStateOf(initial?.pricePerBaseUnit?.toString().orEmpty()) }
+        var unit by rememberSaveable(initial?.id) { mutableStateOf(initial?.baseUnitLabel ?: "kg") }
 
         ModalBottomSheet(
-            onDismissRequest = { showAddPriceSheet = false },
+            onDismissRequest = { showPriceSheet = false },
             containerColor = colors.chassisBackground,
         ) {
             Column(
@@ -154,7 +205,11 @@ fun CommerceScreen(
                     .padding(horizontal = 16.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Text(stringResource(R.string.com_add_price), style = SkeuoTypography.cardTitle, color = colors.lcdDigitPrimary)
+                Text(
+                    text = if (initial == null) stringResource(R.string.com_add_price) else stringResource(R.string.com_edit_price),
+                    style = SkeuoTypography.cardTitle,
+                    color = colors.lcdDigitPrimary,
+                )
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
@@ -172,7 +227,7 @@ fun CommerceScreen(
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth(),
                 )
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf("kg", "ons", "100g", "g").forEach { u ->
                         SkeuoChip(
                             label = if (u == "ons") "/ons (100g)" else "/$u",
@@ -186,12 +241,13 @@ fun CommerceScreen(
                     label = stringResource(com.scalemind.feature.assistant.R.string.price_btn_save),
                     icon = SkeuoIcons.Check,
                     selected = true,
+                    enabled = name.isNotBlank() && (amount.toLongOrNull() ?: 0L) > 0L,
                     accentColor = colors.ledEmeraldActive,
                     onClick = {
                         val amt = amount.toLongOrNull() ?: 0L
                         if (name.isNotBlank() && amt > 0L) {
-                            onSaveItemPrice(name.trim(), amt, unit)
-                            showAddPriceSheet = false
+                            onSaveItemPrice(initial?.id, name.trim(), amt, unit)
+                            showPriceSheet = false
                         }
                     },
                     modifier = Modifier.fillMaxWidth(),
@@ -201,10 +257,19 @@ fun CommerceScreen(
         }
     }
 
-    if (showAddVesselSheet) {
-        var vesselName by rememberSaveable { mutableStateOf("") }
+    if (showVesselSheet) {
+        val initial = editingVessel
+        var vesselName by rememberSaveable(initial?.id) { mutableStateOf(initial?.name.orEmpty()) }
+        var tareText by rememberSaveable(initial?.id) {
+            mutableStateOf(
+                initial?.tareWeightGrams?.let { String.format(Locale.US, "%.1f", it) }
+                    ?: String.format(Locale.US, "%.1f", liveRawWeightGrams.coerceAtLeast(0f)),
+            )
+        }
+        var autoTare by rememberSaveable(initial?.id) { mutableStateOf(initial?.autoTareEnabled ?: false) }
+
         ModalBottomSheet(
-            onDismissRequest = { showAddVesselSheet = false },
+            onDismissRequest = { showVesselSheet = false },
             containerColor = colors.chassisBackground,
         ) {
             Column(
@@ -214,7 +279,11 @@ fun CommerceScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text(
-                    text = "${stringResource(R.string.com_save_vessel)} (${String.format(Locale.US, "%.1f g", liveNetWeightGrams)})",
+                    text = if (initial == null) {
+                        "${stringResource(R.string.com_save_vessel)} (${String.format(Locale.US, "%.1f g", liveRawWeightGrams)})"
+                    } else {
+                        stringResource(R.string.com_edit_vessel)
+                    },
                     style = SkeuoTypography.cardTitle,
                     color = colors.lcdDigitPrimary,
                 )
@@ -226,16 +295,39 @@ fun CommerceScreen(
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth(),
                 )
+                if (initial != null) {
+                    OutlinedTextField(
+                        value = tareText,
+                        onValueChange = { tareText = it },
+                        label = { Text("Tare (g)") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = stringResource(com.scalemind.feature.assistant.R.string.container_auto_tare),
+                        style = SkeuoTypography.body,
+                        color = colors.lcdDigitPrimary,
+                    )
+                    Switch(checked = autoTare, onCheckedChange = { autoTare = it })
+                }
                 SkeuoTactileButton(
                     label = stringResource(com.scalemind.feature.assistant.R.string.container_btn_save),
                     icon = SkeuoIcons.Vessel,
                     selected = true,
-                    enabled = isScaleConnected && liveNetWeightGrams >= 5.0f,
                     accentColor = colors.accentCyan,
                     onClick = {
                         if (vesselName.isNotBlank()) {
-                            onSaveContainer(vesselName.trim())
-                            showAddVesselSheet = false
+                            val manualTare = if (initial != null) tareText.replace(',', '.').toFloatOrNull() else null
+                            onSaveContainer(initial?.id, vesselName.trim(), manualTare, autoTare)
+                            showVesselSheet = false
                         }
                     },
                     modifier = Modifier.fillMaxWidth(),
@@ -253,11 +345,16 @@ private fun LivePosView(
     liveNetWeightGrams: Float,
     unitSymbol: String,
     activeContainer: ContainerProfileInfo?,
+    unlockedContainerHint: ContainerProfileInfo?,
     itemPrices: List<ItemPriceInfo>,
     cartItems: List<CommerceCartItem>,
+    onSelectItemHint: (ItemPriceInfo) -> Unit,
+    onManualTare: () -> Unit,
+    onTareWithContainer: (ContainerProfileInfo) -> Unit,
     onAddCartItem: (String, Float, Long, String) -> Unit,
     onRemoveCartItem: (Long) -> Unit,
     onClearCart: () -> Unit,
+    onCopyCartReceipt: () -> Unit,
     onCommitCartToLog: () -> Unit,
     onClearActiveContainer: () -> Unit,
     onQuickAddPrice: () -> Unit,
@@ -265,7 +362,22 @@ private fun LivePosView(
 ) {
     val colors = LocalSkeuoColors.current
     var search by rememberSaveable { mutableStateOf("") }
-    var selectedItemId by rememberSaveable { mutableStateOf(0L) }
+    var selectedItemId by rememberSaveable { mutableLongStateOf(0L) }
+    var armedCartDeleteId by remember { mutableLongStateOf(-1L) }
+
+    LaunchedEffect(armedCartDeleteId) {
+        if (armedCartDeleteId > 0L) {
+            delay(3_000L)
+            armedCartDeleteId = -1L
+        }
+    }
+
+    // Keep selectedItemId valid when items are deleted
+    LaunchedEffect(itemPrices) {
+        if (selectedItemId != 0L && itemPrices.none { it.id == selectedItemId }) {
+            selectedItemId = itemPrices.firstOrNull()?.id ?: 0L
+        }
+    }
 
     val selectedItem = remember(itemPrices, selectedItemId) {
         itemPrices.firstOrNull { it.id == selectedItemId } ?: itemPrices.firstOrNull()
@@ -283,6 +395,40 @@ private fun LivePosView(
         modifier = modifier.fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
+        // Inline smart warning if a saved vessel is sitting UN-TARED on the scale!
+        if (isScaleConnected && activeContainer == null && unlockedContainerHint != null) {
+            item {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(colors.ledAmberThermal.copy(alpha = if (colors.isDark) 0.14f else 0.12f))
+                        .border(1.dp, colors.ledAmberThermal.copy(alpha = 0.7f), RoundedCornerShape(12.dp))
+                        .padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Icon(SkeuoIcons.Vessel, contentDescription = null, tint = colors.amberText, modifier = Modifier.size(16.dp))
+                        Text(
+                            text = stringResource(R.string.com_vessel_warning, unlockedContainerHint.name, unlockedContainerHint.tareWeightGrams),
+                            style = SkeuoTypography.chipLabel.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.amberText,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    SkeuoTactileButton(
+                        label = "${stringResource(R.string.com_tare_now)} ${unlockedContainerHint.name}",
+                        icon = SkeuoIcons.Tare,
+                        selected = true,
+                        accentColor = colors.ledAmberThermal,
+                        height = 36.dp,
+                        onClick = { onTareWithContainer(unlockedContainerHint) },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+        }
+
         // Live Total Calculator Card
         item {
             SkeuoSectionCard {
@@ -291,24 +437,43 @@ private fun LivePosView(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Column {
-                        Text(
-                            text = if (isScaleConnected) String.format(Locale.US, "%.1f g", liveNetWeightGrams) else "--.- g",
-                            style = SkeuoTypography.readoutSecondary,
-                            color = colors.lcdDigitPrimary,
-                        )
-                        if (activeContainer != null) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Column {
                             Text(
-                                text = activeContainer.name,
-                                style = SkeuoTypography.microLabel,
-                                color = colors.cyanText,
+                                text = if (isScaleConnected) String.format(Locale.US, "%.1f g (%s)", liveNetWeightGrams, unitSymbol) else "--.- g",
+                                style = SkeuoTypography.readoutSecondary.copy(fontSize = 19.sp),
+                                color = colors.lcdDigitPrimary,
+                                maxLines = 1,
+                            )
+                            if (activeContainer != null) {
+                                Text(
+                                    text = "${activeContainer.name} (net)",
+                                    style = SkeuoTypography.microLabel,
+                                    color = colors.cyanText,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                        if (isScaleConnected) {
+                            SkeuoIconButton(
+                                icon = SkeuoIcons.Tare,
+                                contentDescription = stringResource(R.string.com_tare_now),
+                                onClick = onManualTare,
+                                accentColor = colors.ledEmeraldActive,
+                                size = 34.dp,
                             )
                         }
                     }
                     Text(
                         text = estimate?.let { ContainerAndPriceMatcher.formatCurrency(it.estimatedTotal, it.item.currency) } ?: "Rp 0",
-                        style = SkeuoTypography.readoutSecondary.copy(fontSize = 26.sp, fontWeight = FontWeight.Bold),
+                        style = SkeuoTypography.readoutSecondary.copy(fontSize = 24.sp, fontWeight = FontWeight.Bold),
                         color = colors.emeraldText,
+                        maxLines = 1,
                     )
                 }
                 Spacer(Modifier.height(6.dp))
@@ -335,7 +500,7 @@ private fun LivePosView(
                         label = stringResource(R.string.com_add_to_cart),
                         icon = SkeuoIcons.Plus,
                         selected = true,
-                        enabled = selectedItem != null && liveNetWeightGrams > 0.5f && estimate != null,
+                        enabled = isScaleConnected && selectedItem != null && liveNetWeightGrams > 0.5f && estimate != null,
                         accentColor = colors.ledEmeraldActive,
                         onClick = {
                             if (selectedItem != null && estimate != null) {
@@ -387,7 +552,10 @@ private fun LivePosView(
                             icon = SkeuoIcons.Tag,
                             selected = selectedItem?.id == item.id,
                             accentColor = colors.ledEmeraldActive,
-                            onClick = { selectedItemId = item.id },
+                            onClick = {
+                                selectedItemId = item.id
+                                onSelectItemHint(item)
+                            },
                         )
                     }
                 }
@@ -409,6 +577,7 @@ private fun LivePosView(
                 )
             }
             items(cartItems, key = { it.id }) { row ->
+                val armed = armedCartDeleteId == row.id
                 SkeuoSectionCard {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -428,18 +597,37 @@ private fun LivePosView(
                             style = SkeuoTypography.tactileLabel,
                             color = colors.emeraldText,
                         )
-                        SkeuoIconButton(
-                            icon = SkeuoIcons.Trash,
-                            contentDescription = stringResource(com.scalemind.feature.assistant.R.string.common_delete),
-                            onClick = { onRemoveCartItem(row.id) },
-                            isDestructive = true,
-                            size = 36.dp,
-                        )
+                        if (armed) {
+                            SkeuoChip(
+                                label = stringResource(R.string.confirm_tap_delete),
+                                selected = true,
+                                accentColor = colors.ledCrimsonAlert,
+                                onClick = {
+                                    armedCartDeleteId = -1L
+                                    onRemoveCartItem(row.id)
+                                },
+                            )
+                        } else {
+                            SkeuoIconButton(
+                                icon = SkeuoIcons.Trash,
+                                contentDescription = stringResource(com.scalemind.feature.assistant.R.string.common_delete),
+                                onClick = { armedCartDeleteId = row.id },
+                                isDestructive = true,
+                                size = 36.dp,
+                            )
+                        }
                     }
                 }
             }
             item {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                    SkeuoIconButton(
+                        icon = SkeuoIcons.Copy,
+                        contentDescription = stringResource(R.string.com_copy_receipt),
+                        onClick = onCopyCartReceipt,
+                        accentColor = colors.accentCyan,
+                        size = 42.dp,
+                    )
                     SkeuoTactileButton(
                         label = stringResource(R.string.com_cart_clear),
                         icon = SkeuoIcons.Reset,
@@ -455,7 +643,7 @@ private fun LivePosView(
                         accentColor = colors.ledEmeraldActive,
                         onClick = onCommitCartToLog,
                         height = 42.dp,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.weight(1.2f),
                     )
                 }
             }
@@ -467,11 +655,21 @@ private fun LivePosView(
 private fun PricesListView(
     itemPrices: List<ItemPriceInfo>,
     onOpenAdd: () -> Unit,
+    onEdit: (ItemPriceInfo) -> Unit,
     onDelete: (Long) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalSkeuoColors.current
     val now = System.currentTimeMillis()
+    var armedDeleteId by remember { mutableLongStateOf(-1L) }
+
+    LaunchedEffect(armedDeleteId) {
+        if (armedDeleteId > 0L) {
+            delay(3_000L)
+            armedDeleteId = -1L
+        }
+    }
+
     LazyColumn(modifier = modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item {
             SkeuoTactileButton(
@@ -497,11 +695,12 @@ private fun PricesListView(
             items(itemPrices, key = { it.id }) { p ->
                 val ageDays = if (p.updatedAtMs > 0L && now > p.updatedAtMs) ((now - p.updatedAtMs) / ContainerAndPriceMatcher.MILLIS_PER_DAY).toInt() else 0
                 val isStale = ageDays > ContainerAndPriceMatcher.STALE_PRICE_DAYS
+                val armed = armedDeleteId == p.id
                 SkeuoSectionCard {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(p.displayName, style = SkeuoTypography.cardTitle, color = colors.lcdDigitPrimary)
@@ -515,12 +714,31 @@ private fun PricesListView(
                             )
                         }
                         SkeuoIconButton(
-                            icon = SkeuoIcons.Trash,
-                            contentDescription = stringResource(com.scalemind.feature.assistant.R.string.common_delete),
-                            onClick = { onDelete(p.id) },
-                            isDestructive = true,
-                            size = 40.dp,
+                            icon = SkeuoIcons.Edit,
+                            contentDescription = stringResource(R.string.com_edit_price),
+                            onClick = { onEdit(p) },
+                            accentColor = colors.accentCyan,
+                            size = 38.dp,
                         )
+                        if (armed) {
+                            SkeuoChip(
+                                label = stringResource(R.string.confirm_tap_delete),
+                                selected = true,
+                                accentColor = colors.ledCrimsonAlert,
+                                onClick = {
+                                    armedDeleteId = -1L
+                                    onDelete(p.id)
+                                },
+                            )
+                        } else {
+                            SkeuoIconButton(
+                                icon = SkeuoIcons.Trash,
+                                contentDescription = stringResource(com.scalemind.feature.assistant.R.string.common_delete),
+                                onClick = { armedDeleteId = p.id },
+                                isDestructive = true,
+                                size = 38.dp,
+                            )
+                        }
                     }
                 }
             }
@@ -534,12 +752,22 @@ private fun VesselsListView(
     liveWeightGrams: Float,
     containers: List<ContainerProfileInfo>,
     onOpenAdd: () -> Unit,
+    onEdit: (ContainerProfileInfo) -> Unit,
     onTareNow: (ContainerProfileInfo) -> Unit,
     onToggleAutoTare: (Long, Boolean) -> Unit,
     onDelete: (Long) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalSkeuoColors.current
+    var armedDeleteId by remember { mutableLongStateOf(-1L) }
+
+    LaunchedEffect(armedDeleteId) {
+        if (armedDeleteId > 0L) {
+            delay(3_000L)
+            armedDeleteId = -1L
+        }
+    }
+
     LazyColumn(modifier = modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item {
             SkeuoTactileButton(
@@ -567,12 +795,13 @@ private fun VesselsListView(
             }
         } else {
             items(containers, key = { it.id }) { c ->
+                val armed = armedDeleteId == c.id
                 SkeuoSectionCard {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(c.name, style = SkeuoTypography.cardTitle, color = colors.lcdDigitPrimary)
@@ -587,16 +816,34 @@ private fun VesselsListView(
                                 icon = SkeuoIcons.Tare,
                                 accentColor = colors.accentCyan,
                                 height = 36.dp,
-                                horizontalPadding = 10.dp,
+                                horizontalPadding = 8.dp,
                                 onClick = { onTareNow(c) },
                             )
                             SkeuoIconButton(
-                                icon = SkeuoIcons.Trash,
-                                contentDescription = stringResource(com.scalemind.feature.assistant.R.string.common_delete),
-                                onClick = { onDelete(c.id) },
-                                isDestructive = true,
+                                icon = SkeuoIcons.Edit,
+                                contentDescription = stringResource(R.string.com_edit_vessel),
+                                onClick = { onEdit(c) },
                                 size = 36.dp,
                             )
+                            if (armed) {
+                                SkeuoChip(
+                                    label = stringResource(R.string.confirm_tap_delete),
+                                    selected = true,
+                                    accentColor = colors.ledCrimsonAlert,
+                                    onClick = {
+                                        armedDeleteId = -1L
+                                        onDelete(c.id)
+                                    },
+                                )
+                            } else {
+                                SkeuoIconButton(
+                                    icon = SkeuoIcons.Trash,
+                                    contentDescription = stringResource(com.scalemind.feature.assistant.R.string.common_delete),
+                                    onClick = { armedDeleteId = c.id },
+                                    isDestructive = true,
+                                    size = 36.dp,
+                                )
+                            }
                         }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -611,6 +858,121 @@ private fun VesselsListView(
                             Switch(
                                 checked = c.autoTareEnabled,
                                 onCheckedChange = { onToggleAutoTare(c.id, it) },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CommerceHistoryView(
+    logs: List<MeasurementLogEntity>,
+    totalCount: Int,
+    onCopySummary: () -> Unit,
+    onDeleteLog: (Long) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalSkeuoColors.current
+    var armedDeleteId by remember { mutableLongStateOf(-1L) }
+
+    LaunchedEffect(armedDeleteId) {
+        if (armedDeleteId > 0L) {
+            delay(3_000L)
+            armedDeleteId = -1L
+        }
+    }
+
+    val effectiveTotal = maxOf(totalCount, logs.size)
+
+    LazyColumn(
+        modifier = modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        item {
+            SkeuoSectionHeader(
+                title = stringResource(R.string.com_history_count, effectiveTotal),
+                trailing = {
+                    if (logs.isNotEmpty()) {
+                        SkeuoIconButton(
+                            icon = SkeuoIcons.Copy,
+                            contentDescription = stringResource(R.string.com_copy_history),
+                            onClick = onCopySummary,
+                            accentColor = colors.accentCyan,
+                            size = 34.dp,
+                        )
+                    }
+                },
+            )
+        }
+        if (logs.isEmpty()) {
+            item {
+                SkeuoSectionCard {
+                    Text(
+                        text = stringResource(R.string.com_no_history),
+                        style = SkeuoTypography.body,
+                        color = colors.labelEngraved,
+                    )
+                }
+            }
+        } else {
+            itemsIndexed(logs, key = { _, it -> it.id }) { idx, log ->
+                val seqNum = (effectiveTotal - idx).coerceAtLeast(1)
+                val armed = armedDeleteId == log.id
+                SkeuoSectionCard {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = HistoryFormatters.formatShortNumber(seqNum),
+                            style = SkeuoTypography.tactileLabel.copy(fontWeight = FontWeight.Bold),
+                            color = colors.amberText,
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = log.label,
+                                style = SkeuoTypography.cardTitle.copy(fontSize = 14.sp),
+                                color = colors.lcdDigitPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = buildString {
+                                    append(HistoryFormatters.formatTimestamp(log.loggedAtMs))
+                                    if (log.note.isNotBlank()) append(" · ${log.note.take(36)}")
+                                },
+                                style = SkeuoTypography.microLabel,
+                                color = colors.labelEngraved,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Text(
+                            text = String.format(Locale.US, "%.1f g", log.weightGrams),
+                            style = SkeuoTypography.tactileLabel.copy(fontWeight = FontWeight.Bold),
+                            color = colors.emeraldText,
+                        )
+                        if (armed) {
+                            SkeuoChip(
+                                label = stringResource(R.string.confirm_tap_delete),
+                                selected = true,
+                                accentColor = colors.ledCrimsonAlert,
+                                onClick = {
+                                    armedDeleteId = -1L
+                                    onDeleteLog(log.id)
+                                },
+                            )
+                        } else {
+                            SkeuoIconButton(
+                                icon = SkeuoIcons.Trash,
+                                contentDescription = stringResource(com.scalemind.feature.assistant.R.string.common_delete),
+                                onClick = { armedDeleteId = log.id },
+                                isDestructive = true,
+                                size = 34.dp,
                             )
                         }
                     }

@@ -59,6 +59,15 @@ class RecipeRunnerEngine : ActiveRecipeHook {
     private var lastAutoAdvanceMs: Long = 0L
     private var isIndonesian: Boolean = true
 
+    fun setLanguage(isId: Boolean) {
+        isIndonesian = isId
+        val cur = _state.value
+        val step = cur.activeStep
+        if (cur.isActive && step != null) {
+            _state.value = cur.copy(feedbackText = buildStepPrompt(step, isId))
+        }
+    }
+
     fun start(
         title: String,
         steps: List<RecipeStep>,

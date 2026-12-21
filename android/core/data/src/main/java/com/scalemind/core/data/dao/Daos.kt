@@ -39,6 +39,27 @@ interface MeasurementLogDao {
     @Query("SELECT * FROM measurement_logs ORDER BY loggedAtMs DESC LIMIT :limit")
     fun observeRecent(limit: Int = 50): Flow<List<MeasurementLogEntity>>
 
+    @Query("SELECT COUNT(*) FROM measurement_logs")
+    fun observeCount(): Flow<Int>
+
+    @Query("SELECT COUNT(*) FROM measurement_logs")
+    suspend fun getCount(): Int
+
+    @Query("SELECT * FROM measurement_logs WHERE category = :category ORDER BY loggedAtMs DESC LIMIT :limit")
+    fun observeByCategory(category: String, limit: Int = 150): Flow<List<MeasurementLogEntity>>
+
+    @Query("SELECT COUNT(*) FROM measurement_logs WHERE category = :category")
+    fun observeCountByCategory(category: String): Flow<Int>
+
+    @Query("SELECT COUNT(*) FROM measurement_logs WHERE category = :category")
+    suspend fun getCountByCategory(category: String): Int
+
+    @Query("SELECT * FROM measurement_logs WHERE category NOT IN ('PRICE', 'GENERAL') ORDER BY loggedAtMs DESC LIMIT :limit")
+    fun observeOthers(limit: Int = 150): Flow<List<MeasurementLogEntity>>
+
+    @Query("SELECT COUNT(*) FROM measurement_logs WHERE category NOT IN ('PRICE', 'GENERAL')")
+    fun observeOthersCount(): Flow<Int>
+
     @Query("SELECT * FROM measurement_logs ORDER BY loggedAtMs DESC LIMIT :limit")
     suspend fun getRecent(limit: Int = 10): List<MeasurementLogEntity>
 
@@ -172,6 +193,21 @@ interface ItemPriceDao {
     @Query("UPDATE item_prices SET useCount = useCount + 1, updatedAtMs = :updatedAtMs WHERE id = :id")
     suspend fun incrementUse(id: Long, updatedAtMs: Long)
 
+    @Query(
+        "UPDATE item_prices SET itemKey = :itemKey, displayName = :displayName, " +
+            "pricePerBaseUnit = :pricePerBaseUnit, baseUnitGrams = :baseUnitGrams, " +
+            "baseUnitLabel = :baseUnitLabel, updatedAtMs = :updatedAtMs WHERE id = :id",
+    )
+    suspend fun updatePrice(
+        id: Long,
+        itemKey: String,
+        displayName: String,
+        pricePerBaseUnit: Long,
+        baseUnitGrams: Float,
+        baseUnitLabel: String,
+        updatedAtMs: Long,
+    )
+
     @Query("DELETE FROM item_prices WHERE id = :id")
     suspend fun deleteById(id: Long)
 
@@ -195,6 +231,21 @@ interface ContainerProfileDao {
 
     @Query("UPDATE container_profiles SET autoTareEnabled = :enabled WHERE id = :id")
     suspend fun updateAutoTare(id: Long, enabled: Boolean)
+
+    @Query(
+        "UPDATE container_profiles SET containerKey = :containerKey, name = :name, " +
+            "tareWeightGrams = :tareWeightGrams, toleranceGrams = :toleranceGrams, " +
+            "autoTareEnabled = :autoTareEnabled, lastUsedMs = :lastUsedMs WHERE id = :id",
+    )
+    suspend fun updateProfile(
+        id: Long,
+        containerKey: String,
+        name: String,
+        tareWeightGrams: Float,
+        toleranceGrams: Float,
+        autoTareEnabled: Boolean,
+        lastUsedMs: Long,
+    )
 
     @Query("UPDATE container_profiles SET useCount = useCount + 1, lastUsedMs = :lastUsedMs WHERE id = :id")
     suspend fun incrementUse(id: Long, lastUsedMs: Long)

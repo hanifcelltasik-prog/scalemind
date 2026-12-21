@@ -9,5 +9,6 @@
     <string name="skill_resin">Resin 2:1</string>
     <string name="skill_log">Catat</string>
     <string name="cockpit_timer_reset">Ulang timer</string>
-    <string name="cockpit_save_snapshot">Simpan Snapshot Pengukuran</string>
+    <string name="cockpit_save_snapshot">Simpan Snapshot</string>
+    <string name="cockpit_view_history">Riwayat (%1$d)</string>
 </resources>

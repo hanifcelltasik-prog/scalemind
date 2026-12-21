@@ -158,4 +158,27 @@
     <string name="lib_new_memory">Tambah Memori</string>
     <string name="lib_no_history">Belum ada riwayat pengukuran tersimpan.</string>
     <string name="lib_run_recipe">Jalankan</string>
+    <string name="snap_sheet_title">Riwayat Snapshot</string>
+    <string name="snap_copy_all">Salin Ringkasan</string>
+    <string name="snap_open_library">Lihat Semua di Pustaka</string>
+    <string name="confirm_tap_delete">Yakin?</string>
+    <string name="com_edit_price">Edit Harga</string>
+    <string name="com_edit_vessel">Edit Wadah</string>
+    <string name="com_vessel_warning">Wadah "%1$s" (~%2$.1f g) terdeteksi. Tare dulu agar berat wadah tidak ikut terhitung.</string>
+    <string name="com_copy_receipt">Salin Struk</string>
+    <string name="com_tab_history">Riwayat</string>
+    <string name="com_no_history">Belum ada transaksi niaga tersimpan.</string>
+    <string name="com_copy_history">Salin Rekap</string>
+    <string name="com_history_count">Transaksi (%1$d)</string>
+    <string name="lib_hist_snapshot">Snapshot</string>
+    <string name="lib_hist_commerce">Niaga</string>
+    <string name="lib_hist_other">Lainnya</string>
+    <string name="lib_no_snapshot">Belum ada snapshot kokpit tersimpan.</string>
+    <string name="lib_no_other_history">Belum ada log pengukuran lain.</string>
+    <string name="settings_beep_section">Notifikasi Suara (Beep Cerdas)</string>
+    <string name="settings_beep_enabled">Aktifkan Beep Timbangan</string>
+    <string name="settings_beep_stable">Beep saat Berat Stabil</string>
+    <string name="settings_beep_change">Beep saat Perubahan Berat (≥5 g)</string>
+    <string name="settings_beep_note">Alert urgent (suhu kritis, Tare gagal, koneksi putus) tetap berbunyi di Mode Senyap selama saklar utama aktif.</string>
+    <string name="settings_beep_test">Tes Beep</string>
 </resources>

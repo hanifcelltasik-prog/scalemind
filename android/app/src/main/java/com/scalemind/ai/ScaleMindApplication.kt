@@ -29,6 +29,9 @@ import com.scalemind.core.data.entity.OfflineTrainingExampleEntity
 import com.scalemind.core.data.entity.RecipeSessionStateEntity
 import com.scalemind.core.data.entity.ScalePatternEntity
 import com.scalemind.core.scalelink.transport.ScaleTransportManager
+import com.scalemind.core.ui.audio.ScaleAudioBeepPlayer
+import com.scalemind.core.ui.audio.ScaleBeepEngine
+import com.scalemind.core.ui.audio.ScaleBeepEvent
 import com.scalemind.core.ui.i18n.DynamicLocaleManager
 import com.scalemind.core.ui.settings.ScaleSettingsStore
 import kotlinx.coroutines.CoroutineScope
@@ -47,6 +50,8 @@ class ScaleMindApplication : Application() {
     val database: ScaleMindDatabase by lazy { ScaleMindDatabase.getInstance(applicationContext) }
     val transport: ScaleTransportManager by lazy { ScaleTransportManager(applicationContext) }
     val settingsStore: ScaleSettingsStore by lazy { ScaleSettingsStore(applicationContext) }
+    val beepEngine: ScaleBeepEngine by lazy { ScaleBeepEngine() }
+    val beepPlayer: ScaleAudioBeepPlayer by lazy { ScaleAudioBeepPlayer(applicationContext) }
     val credentialStore: AgentCredentialStore by lazy { AgentCredentialStore(applicationContext) }
     val proactiveEngine: ScaleProactiveEngine by lazy { ScaleProactiveEngine() }
     val recipeRunner: RecipeRunnerEngine by lazy { RecipeRunnerEngine() }

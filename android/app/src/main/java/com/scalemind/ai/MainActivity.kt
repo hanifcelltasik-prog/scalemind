@@ -30,7 +30,18 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import com.scalemind.ai.ui.commerce.CommerceCartItem
 import com.scalemind.ai.ui.commerce.CommerceScreen
+import com.scalemind.ai.ui.components.GlobalProactiveBanner
+import com.scalemind.ai.ui.components.HistoryFormatters
+import com.scalemind.ai.ui.components.SnapshotHistorySheet
 import com.scalemind.ai.ui.library.LibraryScreen
+import com.scalemind.core.ai.proactive.ContainerProfileInfo
+import com.scalemind.core.scalelink.protocol.AckFrame
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import com.scalemind.core.ui.components.BottomNavItem
 import com.scalemind.core.ui.components.SkeuoBottomNavBar
 import com.scalemind.core.ui.components.SkeuoIconButton
@@ -40,6 +51,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -68,6 +80,8 @@ import com.scalemind.core.ai.proactive.ProactiveCard
 import com.scalemind.core.ai.proactive.ProactiveEvent
 import com.scalemind.core.ai.proactive.ProactiveTtsMode
 import com.scalemind.core.ai.proactive.QuickActionChip
+import com.scalemind.core.ai.proactive.ThermalLevel
+import com.scalemind.core.ui.audio.ScaleBeepEvent
 import com.scalemind.core.ai.recipe.NoteRecipeParser
 import com.scalemind.core.ai.recipe.RecipeSessionStatus
 import android.content.ClipData
@@ -147,8 +161,22 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
     val agentError by app.agentController.lastError.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
     val inputLevel by app.agentController.audioPipeline.inputLevel.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
     val outputLevel by app.agentController.audioPipeline.outputLevel.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
-    val recentLogs by app.database.measurementLogDao().observeRecent(30)
+    val recentLogs by app.database.measurementLogDao().observeRecent(150)
         .collectAsStateWithLifecycle(initialValue = emptyList(), context = Dispatchers.Main.immediate)
+    val totalLogCount by app.database.measurementLogDao().observeCount()
+        .collectAsStateWithLifecycle(initialValue = 0, context = Dispatchers.Main.immediate)
+    val snapshotLogs by app.database.measurementLogDao().observeByCategory("GENERAL", 150)
+        .collectAsStateWithLifecycle(initialValue = emptyList(), context = Dispatchers.Main.immediate)
+    val snapshotTotalCount by app.database.measurementLogDao().observeCountByCategory("GENERAL")
+        .collectAsStateWithLifecycle(initialValue = 0, context = Dispatchers.Main.immediate)
+    val priceLogs by app.database.measurementLogDao().observeByCategory("PRICE", 150)
+        .collectAsStateWithLifecycle(initialValue = emptyList(), context = Dispatchers.Main.immediate)
+    val priceTotalCount by app.database.measurementLogDao().observeCountByCategory("PRICE")
+        .collectAsStateWithLifecycle(initialValue = 0, context = Dispatchers.Main.immediate)
+    val otherLogs by app.database.measurementLogDao().observeOthers(150)
+        .collectAsStateWithLifecycle(initialValue = emptyList(), context = Dispatchers.Main.immediate)
+    val otherTotalCount by app.database.measurementLogDao().observeOthersCount()
+        .collectAsStateWithLifecycle(initialValue = 0, context = Dispatchers.Main.immediate)
     val rawMemories by app.database.agentMemoryDao().observeAll()
         .collectAsStateWithLifecycle(initialValue = emptyList(), context = Dispatchers.Main.immediate)
     val rawNotes by app.database.agentNoteDao().observeAll()
@@ -172,18 +200,35 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
     val itemPrices = remember(rawItemPrices) { rawItemPrices.map { it.toDomain() } }
     val containers = remember(rawContainers) { rawContainers.map { it.toDomain() } }
 
-    LaunchedEffect(itemPrices, containers, settings.autoTareMode, settings.proactiveTtsMode, settings.quietModeEnabled) {
+    LaunchedEffect(
+        itemPrices,
+        containers,
+        settings.autoTareMode,
+        settings.proactiveTtsMode,
+        settings.quietModeEnabled,
+        settings.beepEnabled,
+        settings.beepOnStable,
+        settings.beepOnWeightChange,
+    ) {
         app.proactiveEngine.itemPrices = itemPrices
         app.proactiveEngine.containers = containers
         app.proactiveEngine.autoTareMode = AutoTareMode.fromName(settings.autoTareMode)
         app.agentController.proactiveTtsMode = ProactiveTtsMode.fromName(settings.proactiveTtsMode)
         app.agentController.quietModeEnabled = settings.quietModeEnabled
+        app.beepEngine.masterEnabled = settings.beepEnabled
+        app.beepEngine.beepOnStable = settings.beepOnStable
+        app.beepEngine.beepOnWeightChange = settings.beepOnWeightChange
+        app.beepEngine.quietModeEnabled = settings.quietModeEnabled
     }
 
     var activeTab by rememberSaveable { mutableStateOf(MainTab.ASSISTANT) }
     var showBt by rememberSaveable { mutableStateOf(false) }
     var showCal by rememberSaveable { mutableStateOf(false) }
     var showSettings by rememberSaveable { mutableStateOf(false) }
+    var showSnapshotSheet by rememberSaveable { mutableStateOf(false) }
+    var libraryInitialSubTab by rememberSaveable { mutableIntStateOf(0) }
+    var snapshotFeedback by remember { mutableStateOf<String?>(null) }
+    var snapshotFeedbackIsError by remember { mutableStateOf(false) }
     var unit by rememberSaveable(settings.defaultUnit) { mutableStateOf(settings.defaultUnit) }
     var isHeld by rememberSaveable { mutableStateOf(false) }
     var heldWeight by rememberSaveable { mutableFloatStateOf(0f) }
@@ -195,12 +240,39 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
     var cartIdGen by rememberSaveable { mutableLongStateOf(1L) }
     val flowEstimator = remember { FlowRateEstimator(0.05f) }
 
+    LaunchedEffect(snapshotFeedback) {
+        if (snapshotFeedback != null) {
+            delay(3_500L)
+            snapshotFeedback = null
+        }
+    }
+
     val isConnected = connState is ScaleConnectionState.Connected
     val liveWeight = if (isConnected) (latestFrame?.weightGrams ?: 0f) else 0f
     val liveTemp = if (isConnected) latestFrame?.temperatureCelsius else null
     val isStable = isConnected && latestFrame?.isStable == true
     val displayWeight = if (isHeld) heldWeight else liveWeight
     val isThermalAlert = liveTemp != null && liveTemp >= settings.thermalAlertThresholdC
+
+    // Detect if a saved vessel is sitting UN-TARED on the scale (real-time live weight!)
+    val unlockedContainerHint = remember(isConnected, liveWeight, activeContainer, containers) {
+        if (isConnected && activeContainer == null) {
+            app.proactiveEngine.detectUnLockedContainerHint(liveWeight)
+        } else {
+            null
+        }
+    }
+
+    // Re-check container/item detection immediately when switching into Niaga with a settled load
+    LaunchedEffect(activeTab, isConnected) {
+        if (activeTab == MainTab.COMMERCE && isConnected && isStable && activeContainer == null) {
+            app.proactiveEngine.forceEvaluateCurrent(liveWeight, liveTemp, isStable = true, flowRateGs = flowRateGs)?.let { ev ->
+                ProactiveCardBuilder.build(ev, DynamicLocaleManager.isIndonesian())?.let { card ->
+                    app.agentController.presentProactiveCard(card)
+                }
+            }
+        }
+    }
 
     // Always-fresh thread-safe snapshot for AI/MCP tools (avoids stale closures inside LaunchedEffect).
     val liveSnapshotRef = remember {
@@ -225,6 +297,21 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
     val currentTimerRunning by rememberUpdatedState(timerRunning)
     val currentThermalThreshold by rememberUpdatedState(settings.thermalAlertThresholdC)
     val currentProactiveEnabled by rememberUpdatedState(settings.proactiveAutoRespondEnabled)
+    val currentAgentSpeaking by rememberUpdatedState(agentState == AgentState.SPEAKING)
+    var wasScaleConnected by remember { mutableStateOf(false) }
+
+    val emitBeep: (ScaleBeepEvent) -> Unit = { event ->
+        if (app.beepEngine.shouldPlay(event, agentSpeaking = currentAgentSpeaking)) {
+            app.beepPlayer.play(event)
+        }
+    }
+
+    LaunchedEffect(isConnected) {
+        if (wasScaleConnected && !isConnected) {
+            emitBeep(ScaleBeepEvent.LINK_LOST)
+        }
+        wasScaleConnected = isConnected
+    }
 
     LaunchedEffect(isConnected, displayWeight, liveTemp, isStable, flowRateGs, unit, isHeld, timerRunning, settings.thermalAlertThresholdC) {
         liveSnapshotRef.set(
@@ -256,6 +343,7 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
         app.agentController.ttsReadoutEnabled = settings.aiTtsReadoutEnabled
         app.agentController.bargeInEnabled = settings.aiBargeInEnabled
         app.agentController.syncLanguage()
+        app.recipeRunner.setLanguage(DynamicLocaleManager.isIndonesian())
         app.agentController.connect(
             AgentConfig(
                 backendType = type,
@@ -267,6 +355,230 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
                 geminiVoiceName = settings.geminiVoiceName,
             ),
         )
+    }
+
+    // ACK-safe Tare helper: only locks activeContainer after TARE command actually succeeds!
+    val performTareVerified: (ContainerProfileInfo?, Float) -> Unit = { container, grossG ->
+        val isId = DynamicLocaleManager.isIndonesian()
+        scope.launch {
+            val ok = sendTareAndAwaitOk(app.transport)
+            if (ok) {
+                flowEstimator.reset()
+                flowRateGs = 0f
+                app.beepEngine.reset()
+                emitBeep(ScaleBeepEvent.TARE_OK)
+                if (container != null) {
+                    app.proactiveEngine.onContainerApplied(container, grossG)
+                    app.agentController.setActiveContainer(container)
+                    withContext(Dispatchers.IO) {
+                        app.database.containerProfileDao().incrementUse(container.id, System.currentTimeMillis())
+                    }
+                    val msg = if (isId) "Wadah '${container.name}' di-tare (neto 0.00 g)." else "Vessel '${container.name}' tared (net 0.00 g)."
+                    app.agentController.recordSystemEvent(msg)
+                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                } else {
+                    app.agentController.setActiveContainer(null)
+                    app.proactiveEngine.onManualTare(grossG)?.let { suggestion ->
+                        ProactiveCardBuilder.build(suggestion, isId)?.let { card ->
+                            app.agentController.presentProactiveCard(card)
+                        }
+                    }
+                }
+            } else {
+                emitBeep(ScaleBeepEvent.TARE_ERROR)
+                val errMsg = if (isId) "Gagal mengirim perintah Tare. Periksa koneksi Bluetooth." else "Failed to send Tare command. Check Bluetooth link."
+                Toast.makeText(context, errMsg, Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    // Single source of truth for proactive action chips (used in BOTH AssistantScreen & GlobalProactiveBanner!)
+    val handleProactiveChip: (QuickActionChip) -> Unit = { chip ->
+        val isId = DynamicLocaleManager.isIndonesian()
+        val payload = runCatching { JSONObject(chip.payloadJson) }.getOrDefault(JSONObject())
+        when (chip.actionType) {
+            "DISMISS" -> app.agentController.dismissProactiveCard()
+            "TARE_ZERO" -> {
+                app.agentController.dismissProactiveCard()
+                performTareVerified(null, 0f)
+            }
+            "UNDO_TARE" -> {
+                app.proactiveEngine.clearActiveContainer()
+                app.agentController.setActiveContainer(null)
+                app.agentController.dismissProactiveCard()
+                app.agentController.recordSystemEvent(
+                    if (isId) "Kunci wadah dilepas. Tekan Tare bila perlu." else "Vessel lock cleared. Press Tare if needed.",
+                )
+            }
+            "TARE_CONTAINER" -> {
+                val cId = payload.optLong("id", -1L)
+                val grossG = payload.optDouble("gross_g", liveWeight.toDouble()).toFloat()
+                val matched = containers.firstOrNull { it.id == cId }
+                app.agentController.dismissProactiveCard()
+                performTareVerified(matched, grossG)
+            }
+            "CONFIRM_PRICE" -> {
+                val itemId = payload.optLong("item_id", -1L)
+                val name = payload.optString("display_name", "Item")
+                val total = payload.optLong("total", 0L)
+                val currency = payload.optString("currency", "IDR")
+                val weightG = payload.optDouble("weight_g", displayWeight.toDouble()).toFloat()
+                val tempC = if (payload.has("temp_c") && !payload.isNull("temp_c")) payload.optDouble("temp_c").toFloat() else null
+                val fmt = ContainerAndPriceMatcher.formatCurrency(total, currency)
+                app.proactiveEngine.activeItemHint = name
+                if (activeTab == MainTab.COMMERCE) {
+                    cartItems = cartItems + CommerceCartItem(cartIdGen++, name, weightG, total, currency)
+                }
+                scope.launch(Dispatchers.IO) {
+                    val now = System.currentTimeMillis()
+                    if (itemId > 0L) app.database.itemPriceDao().incrementUse(itemId, now)
+                    app.database.measurementLogDao().insert(
+                        MeasurementLogEntity(
+                            category = "PRICE",
+                            label = "$name ($fmt)",
+                            weightGrams = weightG,
+                            tempCelsius = tempC,
+                            note = "Verified total: $fmt",
+                            loggedAtMs = now,
+                        ),
+                    )
+                    app.recordPatternObservation("PRICE", name, weightG, tempC, currentUnit.symbol)
+                }
+                val msg = if (isId) "Tercatat: $name · %.1f g · $fmt".format(Locale.US, weightG) else "Logged: $name · %.1f g · $fmt".format(Locale.US, weightG)
+                app.agentController.recordSystemEvent(msg)
+                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                app.agentController.dismissProactiveCard()
+            }
+            "SAVE_CONTAINER" -> {
+                val w = payload.optDouble("weight_g", liveWeight.toDouble()).toFloat()
+                val name = payload.optString(
+                    "name",
+                    if (isId) "Wadah %.0fg".format(Locale.US, w) else "Vessel %.0fg".format(Locale.US, w),
+                )
+                app.agentController.dismissProactiveCard()
+                if (w >= 5.0f) {
+                    val key = PatternLearnerEngine.normalizeKey(name)
+                    val tol = ContainerAndPriceMatcher.computeToleranceGrams(w)
+                    val now = System.currentTimeMillis()
+                    scope.launch(Dispatchers.IO) {
+                        val existing = app.database.containerProfileDao().getByKey(key)
+                        val entity = ContainerProfileEntity(
+                            id = existing?.id ?: 0,
+                            containerKey = key,
+                            name = name,
+                            tareWeightGrams = w,
+                            toleranceGrams = tol,
+                            autoTareEnabled = existing?.autoTareEnabled ?: false,
+                            useCount = (existing?.useCount ?: 0) + 1,
+                            lastUsedMs = now,
+                            source = "USER",
+                        )
+                        val newId = app.database.containerProfileDao().upsert(entity)
+                        val info = entity.copy(id = newId).toDomain()
+                        app.proactiveEngine.onContainerApplied(info, w)
+                        app.agentController.setActiveContainer(info)
+                    }
+                    val msg = if (isId) "Wadah '$name' disimpan (%.1f g).".format(Locale.US, w) else "Vessel '$name' saved (%.1f g).".format(Locale.US, w)
+                    app.agentController.recordSystemEvent(msg)
+                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                }
+            }
+            "SAVE_NOTE" -> {
+                val w = payload.optDouble("weight_g", displayWeight.toDouble()).toFloat()
+                val tempC = if (payload.has("temp_c") && !payload.isNull("temp_c")) payload.optDouble("temp_c").toFloat() else null
+                val now = System.currentTimeMillis()
+                scope.launch(Dispatchers.IO) {
+                    app.database.agentNoteDao().insert(
+                        AgentNoteEntity(
+                            title = if (isId) "Timbang %.1f g".format(Locale.US, w) else "Weighed %.1f g".format(Locale.US, w),
+                            body = if (isId) "Dicatat dari respons proaktif timbangan." else "Saved from proactive scale prompt.",
+                            category = "GENERAL",
+                            weightGrams = w,
+                            tempCelsius = tempC,
+                            pinned = false,
+                            createdAtMs = now,
+                            updatedAtMs = now,
+                        ),
+                    )
+                }
+                val msg = if (isId) "Catatan tersimpan (%.1f g).".format(Locale.US, w) else "Note saved (%.1f g).".format(Locale.US, w)
+                app.agentController.recordSystemEvent(msg)
+                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                app.agentController.dismissProactiveCard()
+            }
+            "RECIPE_NEXT" -> {
+                app.recipeRunner.nextStep()
+                scope.launch(Dispatchers.IO) { app.persistActiveRecipeSession() }
+                app.agentController.dismissProactiveCard()
+            }
+            "RECIPE_PAUSE" -> {
+                app.recipeRunner.pauseOrResume()
+                scope.launch(Dispatchers.IO) { app.persistActiveRecipeSession() }
+                app.agentController.dismissProactiveCard()
+            }
+            "TEACH_INTENT" -> {
+                val phrase = payload.optString("text", "")
+                val intentName = payload.optString("intent", "")
+                app.agentController.dismissProactiveCard()
+                if (phrase.isNotBlank() && intentName.isNotBlank()) {
+                    scope.launch {
+                        app.teachOfflineIntent(phrase, intentName)
+                        app.agentController.recordSystemEvent(
+                            if (isId) "AI offline belajar: '$phrase' -> ${OfflineIntentTrainer.friendlyIntentLabel(intentName, true)}"
+                            else "Offline AI learned: '$phrase' -> ${OfflineIntentTrainer.friendlyIntentLabel(intentName, false)}",
+                        )
+                        app.agentController.sendText(phrase)
+                    }
+                }
+            }
+        }
+    }
+
+    val saveSnapshotWithFeedback: (String) -> Unit = { cat ->
+        val isId = DynamicLocaleManager.isIndonesian()
+        val snap = liveSnapshotRef.get()
+        if (!snap.connected) {
+            val err = if (isId) "Gagal: timbangan belum terhubung." else "Failed: scale is disconnected."
+            snapshotFeedback = err
+            snapshotFeedbackIsError = true
+            Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
+        } else {
+            scope.launch {
+                val result = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val label = if (isId) "Snapshot Kokpit" else "Cockpit Snapshot"
+                        val id = app.database.measurementLogDao().insert(
+                            MeasurementLogEntity(
+                                category = cat,
+                                label = label,
+                                weightGrams = snap.weightGrams,
+                                tempCelsius = snap.tempCelsius,
+                                loggedAtMs = System.currentTimeMillis(),
+                            ),
+                        )
+                        val seq = app.database.measurementLogDao().getCountByCategory(cat)
+                        app.recordPatternObservation(cat, label, snap.weightGrams, snap.tempCelsius, snap.unit.symbol)
+                        id to seq
+                    }
+                }
+                result.onSuccess { (_, seq) ->
+                    emitBeep(ScaleBeepEvent.SNAPSHOT_SAVED)
+                    val okMsg = if (isId) {
+                        "Snapshot #$seq tersimpan (%.2f g)".format(Locale.US, snap.weightGrams)
+                    } else {
+                        "Snapshot #$seq saved (%.2f g)".format(Locale.US, snap.weightGrams)
+                    }
+                    snapshotFeedback = okMsg
+                    snapshotFeedbackIsError = false
+                    Toast.makeText(context, okMsg, Toast.LENGTH_SHORT).show()
+                }.onFailure { err ->
+                    val failMsg = if (isId) "Gagal menyimpan snapshot: ${err.message}" else "Failed to save snapshot: ${err.message}"
+                    snapshotFeedback = failMsg
+                    snapshotFeedbackIsError = true
+                    Toast.makeText(context, failMsg, Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
     }
 
     // Bind MCP / AI tools to ALWAYS-FRESH state on every Activity launch (prevents stale closures
@@ -401,12 +713,20 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
                     ),
                 )
                 val now = System.currentTimeMillis()
+                // Smart laboratory audio beep state machine (runs on RAW live weight, skips when TTS speaking)
+                app.beepEngine.onFrame(
+                    weightGrams = frame.weightGrams,
+                    isStable = frame.isStable,
+                    agentSpeaking = currentAgentSpeaking,
+                    nowMs = now,
+                )?.let { beepEv -> app.beepPlayer.play(beepEv) }
+                // Feed RAW live sensor weight (never frozen HOLD weight!) so vessel/object detection stays accurate!
                 if (app.recipeRunner.isRecipeActive()) {
-                    app.recipeRunner.evaluateLive(effectiveWeight, frame.temperatureCelsius, computedFlow, now)
+                    app.recipeRunner.evaluateLive(frame.weightGrams, frame.temperatureCelsius, computedFlow, now)
                 }
                 if (currentProactiveEnabled) {
                     val events = app.proactiveEngine.onFrame(
-                        weightGrams = effectiveWeight,
+                        weightGrams = frame.weightGrams,
                         tempCelsius = frame.temperatureCelsius,
                         isStable = frame.isStable,
                         flowRateGs = computedFlow,
@@ -414,15 +734,17 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
                         nowMs = now,
                     )
                     events.forEach { ev ->
+                        when (ev) {
+                            is ProactiveEvent.ContainerDetected -> emitBeep(ScaleBeepEvent.CONTAINER_DETECTED)
+                            is ProactiveEvent.ZeroDriftWarning -> emitBeep(ScaleBeepEvent.ZERO_DRIFT)
+                            is ProactiveEvent.ThermalChange -> if (ev.level == ThermalLevel.CRITICAL) emitBeep(ScaleBeepEvent.THERMAL_CRITICAL)
+                            is ProactiveEvent.RecipeHint -> emitBeep(ScaleBeepEvent.RECIPE_STEP_DONE)
+                            else -> Unit
+                        }
                         if (ev is ProactiveEvent.ContainerDetected && ev.shouldAutoTare) {
                             val matchedContainer = ev.matched
                             if (matchedContainer != null) {
-                                scope.launch { app.transport.sendCommand(ScaleCommand.Tare) }
-                                app.proactiveEngine.onContainerApplied(matchedContainer, ev.grossGrams)
-                                app.agentController.setActiveContainer(matchedContainer)
-                                scope.launch(Dispatchers.IO) {
-                                    app.database.containerProfileDao().incrementUse(matchedContainer.id, now)
-                                }
+                                performTareVerified(matchedContainer, ev.grossGrams)
                             }
                         } else if (ev is ProactiveEvent.ObjectRemoved && ev.containerRemoved) {
                             app.agentController.setActiveContainer(null)
@@ -455,6 +777,7 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
         } else {
             flowEstimator.reset()
             app.proactiveEngine.reset()
+            app.beepEngine.reset()
             app.agentController.setActiveContainer(null)
             flowRateGs = 0f
             flowSamples = emptyList()
@@ -635,155 +958,7 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
                             app.proactiveEngine.clearActiveContainer()
                             app.agentController.setActiveContainer(null)
                         },
-                        onProactiveAction = { chip ->
-                            val isId = DynamicLocaleManager.isIndonesian()
-                            val payload = runCatching { JSONObject(chip.payloadJson) }.getOrDefault(JSONObject())
-                            when (chip.actionType) {
-                                "DISMISS" -> app.agentController.dismissProactiveCard()
-                                "TARE_ZERO" -> {
-                                    scope.launch { app.transport.sendCommand(ScaleCommand.Tare) }
-                                    app.proactiveEngine.clearActiveContainer()
-                                    app.agentController.setActiveContainer(null)
-                                    app.agentController.dismissProactiveCard()
-                                }
-                                "UNDO_TARE" -> {
-                                    app.proactiveEngine.clearActiveContainer()
-                                    app.agentController.setActiveContainer(null)
-                                    app.agentController.dismissProactiveCard()
-                                    app.agentController.recordSystemEvent(
-                                        if (isId) "Kunci wadah dilepas. Tekan Tare bila perlu." else "Vessel lock cleared. Press Tare if needed.",
-                                    )
-                                }
-                                "TARE_CONTAINER" -> {
-                                    val cId = payload.optLong("id", -1L)
-                                    val grossG = payload.optDouble("gross_g", liveSnapshotRef.get().weightGrams.toDouble()).toFloat()
-                                    val matched = containers.firstOrNull { it.id == cId }
-                                    scope.launch { app.transport.sendCommand(ScaleCommand.Tare) }
-                                    if (matched != null) {
-                                        app.proactiveEngine.onContainerApplied(matched, grossG)
-                                        app.agentController.setActiveContainer(matched)
-                                        scope.launch(Dispatchers.IO) {
-                                            app.database.containerProfileDao().incrementUse(matched.id, System.currentTimeMillis())
-                                        }
-                                        app.agentController.recordSystemEvent(
-                                            if (isId) "Wadah '${matched.name}' di-tare (neto 0.00 g)." else "Container '${matched.name}' tared (net 0.00 g).",
-                                        )
-                                    }
-                                    app.agentController.dismissProactiveCard()
-                                }
-                                "CONFIRM_PRICE" -> {
-                                    val itemId = payload.optLong("item_id", -1L)
-                                    val name = payload.optString("display_name", "Item")
-                                    val total = payload.optLong("total", 0L)
-                                    val currency = payload.optString("currency", "IDR")
-                                    val weightG = payload.optDouble("weight_g", liveSnapshotRef.get().weightGrams.toDouble()).toFloat()
-                                    val tempC = if (payload.has("temp_c") && !payload.isNull("temp_c")) payload.optDouble("temp_c").toFloat() else null
-                                    val fmt = ContainerAndPriceMatcher.formatCurrency(total, currency)
-                                    app.proactiveEngine.activeItemHint = name
-                                    scope.launch(Dispatchers.IO) {
-                                        val now = System.currentTimeMillis()
-                                        if (itemId > 0L) app.database.itemPriceDao().incrementUse(itemId, now)
-                                        app.database.measurementLogDao().insert(
-                                            MeasurementLogEntity(
-                                                category = "PRICE",
-                                                label = "$name ($fmt)",
-                                                weightGrams = weightG,
-                                                tempCelsius = tempC,
-                                                note = "Verified total: $fmt",
-                                                loggedAtMs = now,
-                                            ),
-                                        )
-                                        app.recordPatternObservation("PRICE", name, weightG, tempC, currentUnit.symbol)
-                                    }
-                                    app.agentController.recordSystemEvent(
-                                        if (isId) "Tercatat: $name · %.1f g · $fmt".format(Locale.US, weightG) else "Logged: $name · %.1f g · $fmt".format(Locale.US, weightG),
-                                    )
-                                    app.agentController.dismissProactiveCard()
-                                }
-                                "SAVE_CONTAINER" -> {
-                                    val w = payload.optDouble("weight_g", liveSnapshotRef.get().weightGrams.toDouble()).toFloat()
-                                    val name = payload.optString(
-                                        "name",
-                                        if (isId) "Wadah %.0fg".format(Locale.US, w) else "Vessel %.0fg".format(Locale.US, w),
-                                    )
-                                    if (w >= 5.0f) {
-                                        val key = PatternLearnerEngine.normalizeKey(name)
-                                        val tol = ContainerAndPriceMatcher.computeToleranceGrams(w)
-                                        val now = System.currentTimeMillis()
-                                        scope.launch(Dispatchers.IO) {
-                                            val existing = app.database.containerProfileDao().getByKey(key)
-                                            val entity = ContainerProfileEntity(
-                                                id = existing?.id ?: 0,
-                                                containerKey = key,
-                                                name = name,
-                                                tareWeightGrams = w,
-                                                toleranceGrams = tol,
-                                                autoTareEnabled = existing?.autoTareEnabled ?: false,
-                                                useCount = (existing?.useCount ?: 0) + 1,
-                                                lastUsedMs = now,
-                                                source = "USER",
-                                            )
-                                            val newId = app.database.containerProfileDao().upsert(entity)
-                                            val info = entity.copy(id = newId).toDomain()
-                                            app.proactiveEngine.onContainerApplied(info, w)
-                                            app.agentController.setActiveContainer(info)
-                                        }
-                                        app.agentController.recordSystemEvent(
-                                            if (isId) "Wadah '$name' disimpan (%.1f g).".format(Locale.US, w) else "Container '$name' saved (%.1f g).".format(Locale.US, w),
-                                        )
-                                    }
-                                    app.agentController.dismissProactiveCard()
-                                }
-                                "SAVE_NOTE" -> {
-                                    val w = payload.optDouble("weight_g", liveSnapshotRef.get().weightGrams.toDouble()).toFloat()
-                                    val tempC = if (payload.has("temp_c") && !payload.isNull("temp_c")) payload.optDouble("temp_c").toFloat() else null
-                                    val now = System.currentTimeMillis()
-                                    scope.launch(Dispatchers.IO) {
-                                        app.database.agentNoteDao().insert(
-                                            AgentNoteEntity(
-                                                title = if (isId) "Timbang %.1f g".format(Locale.US, w) else "Weighed %.1f g".format(Locale.US, w),
-                                                body = if (isId) "Dicatat dari respons proaktif timbangan." else "Saved from proactive scale prompt.",
-                                                category = "GENERAL",
-                                                weightGrams = w,
-                                                tempCelsius = tempC,
-                                                pinned = false,
-                                                createdAtMs = now,
-                                                updatedAtMs = now,
-                                            ),
-                                        )
-                                    }
-                                    app.agentController.recordSystemEvent(
-                                        if (isId) "Catatan tersimpan (%.1f g).".format(Locale.US, w) else "Note saved (%.1f g).".format(Locale.US, w),
-                                    )
-                                    app.agentController.dismissProactiveCard()
-                                }
-                                "RECIPE_NEXT" -> {
-                                    app.recipeRunner.nextStep()
-                                    scope.launch(Dispatchers.IO) { app.persistActiveRecipeSession() }
-                                    app.agentController.dismissProactiveCard()
-                                }
-                                "RECIPE_PAUSE" -> {
-                                    app.recipeRunner.pauseOrResume()
-                                    scope.launch(Dispatchers.IO) { app.persistActiveRecipeSession() }
-                                    app.agentController.dismissProactiveCard()
-                                }
-                                "TEACH_INTENT" -> {
-                                    val phrase = payload.optString("text", "")
-                                    val intentName = payload.optString("intent", "")
-                                    app.agentController.dismissProactiveCard()
-                                    if (phrase.isNotBlank() && intentName.isNotBlank()) {
-                                        scope.launch {
-                                            app.teachOfflineIntent(phrase, intentName)
-                                            app.agentController.recordSystemEvent(
-                                                if (isId) "AI offline belajar: '$phrase' → ${OfflineIntentTrainer.friendlyIntentLabel(intentName, true)}"
-                                                else "Offline AI learned: '$phrase' → ${OfflineIntentTrainer.friendlyIntentLabel(intentName, false)}",
-                                            )
-                                            app.agentController.sendText(phrase)
-                                        }
-                                    }
-                                }
-                            }
-                        },
+                        onProactiveAction = handleProactiveChip,
                         onSaveItemPrice = { name, amount, baseLabel ->
                             val baseG = when (baseLabel) {
                                 "ons", "100g" -> ContainerAndPriceMatcher.GRAMS_PER_ONS_ID
@@ -864,12 +1039,14 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
                             scope.launch(Dispatchers.IO) { app.persistActiveRecipeSession() }
                         },
                         onRecipeControl = { action, sf ->
+                            var shouldPersist = true
                             when (action) {
                                 "prev" -> app.recipeRunner.previousStep()
                                 "toggle" -> app.recipeRunner.pauseOrResume()
                                 "next" -> app.recipeRunner.nextStep()
                                 "scale" -> if (sf != null) app.recipeRunner.setScaleFactor(sf)
                                 "complete" -> {
+                                    shouldPersist = false
                                     val cur = app.recipeRunner.state.value
                                     val noteId = cur.noteId
                                     val sid = cur.sessionId
@@ -901,6 +1078,7 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
                                     }
                                 }
                                 "cancel" -> {
+                                    shouldPersist = false
                                     val sid = app.recipeRunner.state.value.sessionId
                                     app.recipeRunner.stop()
                                     if (sid > 0L) {
@@ -908,7 +1086,9 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
                                     }
                                 }
                             }
-                            scope.launch(Dispatchers.IO) { app.persistActiveRecipeSession() }
+                            if (shouldPersist) {
+                                scope.launch(Dispatchers.IO) { app.persistActiveRecipeSession() }
+                            }
                         },
                         trainerStats = trainerStats,
                         availableIntents = availableIntents,
@@ -934,15 +1114,26 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
                             ).show()
                         },
                         onImportOfflineAi = {
+                            val isId = DynamicLocaleManager.isIndonesian()
                             val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                            val json = cm.primaryClip?.getItemAt(0)?.text?.toString().orEmpty()
-                            scope.launch {
-                                val count = app.importOfflineTrainingJson(json)
+                            val json = cm.primaryClip?.getItemAt(0)?.text?.toString().orEmpty().trim()
+                            if (json.isBlank()) {
                                 Toast.makeText(
                                     context,
-                                    if (DynamicLocaleManager.isIndonesian()) "$count sampel diimpor & dilatih." else "$count examples imported & trained.",
+                                    if (isId) "Clipboard kosong. Salin JSON dataset dulu." else "Clipboard is empty. Copy a JSON dataset first.",
                                     Toast.LENGTH_SHORT,
                                 ).show()
+                            } else {
+                                scope.launch {
+                                    val count = app.importOfflineTrainingJson(json)
+                                    val msg = when {
+                                        count > 0 && isId -> "$count sampel diimpor & dilatih."
+                                        count > 0 -> "$count examples imported & trained."
+                                        isId -> "Gagal impor: format JSON tidak valid atau ditolak kebijakan keamanan."
+                                        else -> "Import failed: invalid JSON format or blocked by safety policy."
+                                    }
+                                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                }
                             }
                         },
                         onResetOfflineAi = {
@@ -1055,19 +1246,12 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
                                 app.proactiveEngine.clearActiveContainer()
                                 app.agentController.setActiveContainer(null)
                             },
-                            recentLogs = recentLogs,
-                            onTare = {
-                                val prevW = liveSnapshotRef.get().weightGrams
-                                scope.launch { app.transport.sendCommand(ScaleCommand.Tare) }
-                                app.agentController.setActiveContainer(null)
-                                app.proactiveEngine.onManualTare(prevW)?.let { suggestion ->
-                                    ProactiveCardBuilder.build(suggestion, DynamicLocaleManager.isIndonesian())?.let { card ->
-                                        app.agentController.presentProactiveCard(card)
-                                    }
-                                }
-                                flowEstimator.reset()
-                                flowRateGs = 0f
-                            },
+                            snapshotCount = maxOf(snapshotTotalCount, snapshotLogs.size),
+                            snapshotFeedback = snapshotFeedback,
+                            snapshotFeedbackIsError = snapshotFeedbackIsError,
+                            onOpenHistorySheet = { showSnapshotSheet = true },
+                            recentLogs = snapshotLogs,
+                            onTare = { performTareVerified(null, liveWeight) },
                             onToggleHold = {
                                 if (!isHeld) heldWeight = liveWeight
                                 isHeld = !isHeld
@@ -1078,21 +1262,7 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
                                 timerRunning = false
                                 timerElapsedMs = 0L
                             },
-                            onSaveLog = { cat ->
-                                scope.launch(Dispatchers.IO) {
-                                    val snap = liveSnapshotRef.get()
-                                    app.database.measurementLogDao().insert(
-                                        MeasurementLogEntity(
-                                            category = cat,
-                                            label = "Scale Log",
-                                            weightGrams = snap.weightGrams,
-                                            tempCelsius = snap.tempCelsius,
-                                            loggedAtMs = System.currentTimeMillis(),
-                                        ),
-                                    )
-                                    app.recordPatternObservation(cat, "Scale Log", snap.weightGrams, snap.tempCelsius, snap.unit.symbol)
-                                }
-                            },
+                            onSaveLog = saveSnapshotWithFeedback,
                             onAskAiSkill = { cmd ->
                                 scope.launch(Dispatchers.IO) {
                                     val snap = liveSnapshotRef.get()
@@ -1118,44 +1288,115 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
                     MainTab.COMMERCE -> CommerceScreen(
                         isScaleConnected = isConnected,
                         liveNetWeightGrams = displayWeight,
+                        liveRawWeightGrams = liveWeight,
                         unitSymbol = unit.symbol,
                         activeContainer = activeContainer,
+                        unlockedContainerHint = unlockedContainerHint,
                         itemPrices = itemPrices,
                         containers = containers,
                         cartItems = cartItems,
+                        priceLogs = priceLogs,
+                        priceLogTotalCount = priceTotalCount,
+                        onSelectItemHint = { item ->
+                            app.proactiveEngine.activeItemHint = item.displayName
+                        },
+                        onCopyPriceHistory = {
+                            val isId = DynamicLocaleManager.isIndonesian()
+                            val effTotal = maxOf(priceTotalCount, priceLogs.size)
+                            val summary = buildString {
+                                appendLine(if (isId) "Rekap Riwayat Niaga ScaleMind AI" else "ScaleMind AI Commerce Recap")
+                                priceLogs.take(50).forEachIndexed { idx, row ->
+                                    val seq = (effTotal - idx).coerceAtLeast(1)
+                                    val ts = HistoryFormatters.formatTimestamp(row.loggedAtMs)
+                                    appendLine("#$seq [$ts] ${row.label} (%.1f g)".format(Locale.US, row.weightGrams))
+                                }
+                            }
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            cm.setPrimaryClip(ClipData.newPlainText("scalemind_niaga_history.txt", summary))
+                            Toast.makeText(
+                                context,
+                                if (isId) "Rekap niaga disalin." else "Commerce recap copied.",
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        },
+                        onDeletePriceLog = { id ->
+                            scope.launch(Dispatchers.IO) { app.database.measurementLogDao().deleteById(id) }
+                        },
+                        onManualTare = {
+                            performTareVerified(null, liveWeight)
+                        },
                         onAddCartItem = { name, w, total, curr ->
                             cartItems = cartItems + CommerceCartItem(cartIdGen++, name, w, total, curr)
+                            app.proactiveEngine.activeItemHint = name
                         },
                         onRemoveCartItem = { id ->
                             cartItems = cartItems.filterNot { it.id == id }
                         },
                         onClearCart = { cartItems = emptyList() },
-                        onCommitCartToLog = {
-                            val itemsToSave = cartItems
-                            cartItems = emptyList()
-                            scope.launch(Dispatchers.IO) {
-                                val now = System.currentTimeMillis()
-                                itemsToSave.forEach { row ->
-                                    val fmt = ContainerAndPriceMatcher.formatCurrency(row.totalAmount, row.currency)
-                                    app.database.measurementLogDao().insert(
-                                        MeasurementLogEntity(
-                                            category = "PRICE",
-                                            label = "${row.itemName} ($fmt)",
-                                            weightGrams = row.weightGrams,
-                                            tempCelsius = liveSnapshotRef.get().tempCelsius,
-                                            note = "Niaga session: $fmt",
-                                            loggedAtMs = now,
+                        onCopyCartReceipt = {
+                            val isId = DynamicLocaleManager.isIndonesian()
+                            val subtotal = cartItems.sumOf { it.totalAmount }
+                            val text = buildString {
+                                appendLine(if (isId) "Struk Niaga ScaleMind AI" else "ScaleMind AI Receipt")
+                                cartItems.forEachIndexed { idx, row ->
+                                    appendLine(
+                                        "${idx + 1}. ${row.itemName} (%.1fg) = %s".format(
+                                            Locale.US,
+                                            row.weightGrams,
+                                            ContainerAndPriceMatcher.formatCurrency(row.totalAmount, row.currency),
                                         ),
                                     )
                                 }
+                                append("TOTAL = ${ContainerAndPriceMatcher.formatCurrency(subtotal, "IDR")}")
                             }
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            cm.setPrimaryClip(ClipData.newPlainText("scalemind_receipt.txt", text))
                             Toast.makeText(
                                 context,
-                                if (DynamicLocaleManager.isIndonesian()) "${itemsToSave.size} item disimpan ke Riwayat." else "${itemsToSave.size} items saved to History.",
+                                if (isId) "Struk disalin ke clipboard." else "Receipt copied to clipboard.",
                                 Toast.LENGTH_SHORT,
                             ).show()
                         },
-                        onSaveItemPrice = { name, amount, baseLabel ->
+                        onCommitCartToLog = {
+                            val itemsToSave = cartItems
+                            val isId = DynamicLocaleManager.isIndonesian()
+                            scope.launch {
+                                val res = withContext(Dispatchers.IO) {
+                                    runCatching {
+                                        val now = System.currentTimeMillis()
+                                        itemsToSave.forEach { row ->
+                                            val fmt = ContainerAndPriceMatcher.formatCurrency(row.totalAmount, row.currency)
+                                            app.database.measurementLogDao().insert(
+                                                MeasurementLogEntity(
+                                                    category = "PRICE",
+                                                    label = "${row.itemName} ($fmt)",
+                                                    weightGrams = row.weightGrams,
+                                                    tempCelsius = liveSnapshotRef.get().tempCelsius,
+                                                    note = "Niaga session: $fmt",
+                                                    loggedAtMs = now,
+                                                ),
+                                            )
+                                        }
+                                    }
+                                }
+                                res.onSuccess {
+                                    cartItems = emptyList()
+                                    Toast.makeText(
+                                        context,
+                                        if (isId) "${itemsToSave.size} item disimpan ke Riwayat." else "${itemsToSave.size} items saved to History.",
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                }.onFailure { err ->
+                                    Toast.makeText(
+                                        context,
+                                        if (isId) "Gagal menyimpan sesi: ${err.message}" else "Failed to save session: ${err.message}",
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                }
+                            }
+                        },
+                        onSaveItemPrice = { editId, name, amount, baseLabel ->
+                            val isId = DynamicLocaleManager.isIndonesian()
                             val baseG = when (baseLabel) {
                                 "ons", "100g" -> ContainerAndPriceMatcher.GRAMS_PER_ONS_ID
                                 "g" -> 1f
@@ -1163,59 +1404,98 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
                             }
                             val key = PatternLearnerEngine.normalizeKey(name)
                             val now = System.currentTimeMillis()
-                            scope.launch(Dispatchers.IO) {
-                                val existing = app.database.itemPriceDao().getByKey(key)
-                                app.database.itemPriceDao().upsert(
-                                    ItemPriceEntity(
-                                        id = existing?.id ?: 0,
-                                        itemKey = key,
-                                        displayName = name,
-                                        aliasesCsv = existing?.aliasesCsv.orEmpty(),
-                                        pricePerBaseUnit = amount,
-                                        baseUnitGrams = baseG,
-                                        baseUnitLabel = baseLabel,
-                                        currency = "IDR",
-                                        typicalUnitWeightG = existing?.typicalUnitWeightG,
-                                        useCount = (existing?.useCount ?: 0) + 1,
-                                        updatedAtMs = now,
-                                    ),
-                                )
+                            scope.launch {
+                                withContext(Dispatchers.IO) {
+                                    if (editId != null && editId > 0L) {
+                                        app.database.itemPriceDao().updatePrice(editId, key, name, amount, baseG, baseLabel, now)
+                                    } else {
+                                        val existing = app.database.itemPriceDao().getByKey(key)
+                                        app.database.itemPriceDao().upsert(
+                                            ItemPriceEntity(
+                                                id = existing?.id ?: 0,
+                                                itemKey = key,
+                                                displayName = name,
+                                                aliasesCsv = existing?.aliasesCsv.orEmpty(),
+                                                pricePerBaseUnit = amount,
+                                                baseUnitGrams = baseG,
+                                                baseUnitLabel = baseLabel,
+                                                currency = "IDR",
+                                                typicalUnitWeightG = existing?.typicalUnitWeightG,
+                                                useCount = (existing?.useCount ?: 0) + 1,
+                                                updatedAtMs = now,
+                                            ),
+                                        )
+                                    }
+                                }
+                                Toast.makeText(
+                                    context,
+                                    if (isId) "Harga '$name' tersimpan." else "Price '$name' saved.",
+                                    Toast.LENGTH_SHORT,
+                                ).show()
                             }
                         },
                         onDeleteItemPrice = { id ->
                             scope.launch(Dispatchers.IO) { app.database.itemPriceDao().deleteById(id) }
                         },
-                        onSaveContainer = { name ->
+                        onSaveContainer = { editId, name, manualTareG, autoTareOpt ->
+                            val isId = DynamicLocaleManager.isIndonesian()
                             val snap = liveSnapshotRef.get()
-                            if (snap.connected && snap.weightGrams >= 5.0f) {
+                            val tareToSave = manualTareG ?: liveWeight
+                            if (editId == null && (!snap.connected || tareToSave < 5.0f)) {
+                                Toast.makeText(
+                                    context,
+                                    if (isId) "Gagal: hubungkan timbangan & taruh wadah (>= 5g)." else "Failed: connect scale & place vessel (>= 5g).",
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                            } else if (tareToSave < 5.0f) {
+                                Toast.makeText(
+                                    context,
+                                    if (isId) "Berat wadah minimal 5 g." else "Vessel weight must be at least 5 g.",
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                            } else {
                                 val key = PatternLearnerEngine.normalizeKey(name)
-                                val tol = ContainerAndPriceMatcher.computeToleranceGrams(snap.weightGrams)
+                                val tol = ContainerAndPriceMatcher.computeToleranceGrams(tareToSave)
                                 val now = System.currentTimeMillis()
-                                scope.launch(Dispatchers.IO) {
-                                    val existing = app.database.containerProfileDao().getByKey(key)
-                                    app.database.containerProfileDao().upsert(
-                                        ContainerProfileEntity(
-                                            id = existing?.id ?: 0,
-                                            containerKey = key,
-                                            name = name,
-                                            tareWeightGrams = snap.weightGrams,
-                                            toleranceGrams = tol,
-                                            autoTareEnabled = existing?.autoTareEnabled ?: false,
-                                            useCount = (existing?.useCount ?: 0) + 1,
-                                            lastUsedMs = now,
-                                            source = "USER",
-                                        ),
-                                    )
+                                scope.launch {
+                                    withContext(Dispatchers.IO) {
+                                        if (editId != null && editId > 0L) {
+                                            app.database.containerProfileDao().updateProfile(
+                                                id = editId,
+                                                containerKey = key,
+                                                name = name,
+                                                tareWeightGrams = tareToSave,
+                                                toleranceGrams = tol,
+                                                autoTareEnabled = autoTareOpt ?: false,
+                                                lastUsedMs = now,
+                                            )
+                                        } else {
+                                            val existing = app.database.containerProfileDao().getByKey(key)
+                                            app.database.containerProfileDao().upsert(
+                                                ContainerProfileEntity(
+                                                    id = existing?.id ?: 0,
+                                                    containerKey = key,
+                                                    name = name,
+                                                    tareWeightGrams = tareToSave,
+                                                    toleranceGrams = tol,
+                                                    autoTareEnabled = autoTareOpt ?: existing?.autoTareEnabled ?: false,
+                                                    useCount = (existing?.useCount ?: 0) + 1,
+                                                    lastUsedMs = now,
+                                                    source = "USER",
+                                                ),
+                                            )
+                                        }
+                                    }
+                                    Toast.makeText(
+                                        context,
+                                        if (isId) "Wadah '$name' tersimpan (%.1f g).".format(Locale.US, tareToSave) else "Vessel '$name' saved (%.1f g).".format(Locale.US, tareToSave),
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
                                 }
                             }
                         },
                         onTareWithContainer = { vessel ->
-                            scope.launch { app.transport.sendCommand(ScaleCommand.Tare) }
-                            app.proactiveEngine.onContainerApplied(vessel, liveSnapshotRef.get().weightGrams)
-                            app.agentController.setActiveContainer(vessel)
-                            scope.launch(Dispatchers.IO) {
-                                app.database.containerProfileDao().incrementUse(vessel.id, System.currentTimeMillis())
-                            }
+                            performTareVerified(vessel, liveWeight)
                         },
                         onClearActiveContainer = {
                             app.proactiveEngine.clearActiveContainer()
@@ -1234,6 +1514,14 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
                         memories = memories,
                         patterns = patterns,
                         logs = recentLogs,
+                        totalLogCount = totalLogCount,
+                        snapshotLogs = snapshotLogs,
+                        snapshotTotalCount = snapshotTotalCount,
+                        priceLogs = priceLogs,
+                        priceTotalCount = priceTotalCount,
+                        otherLogs = otherLogs,
+                        otherTotalCount = otherTotalCount,
+                        initialSubTab = libraryInitialSubTab,
                         isScaleConnected = isConnected,
                         liveWeightLabel = "$formattedWeight ${unit.symbol}",
                         liveTempLabel = formattedTemp,
@@ -1284,7 +1572,12 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
                         },
                         onAskAiAboutNote = { note ->
                             activeTab = MainTab.ASSISTANT
-                            app.agentController.sendText("Berdasarkan catatan '${note.title}': ${note.body}")
+                            val prompt = if (DynamicLocaleManager.isIndonesian()) {
+                                "Berdasarkan catatan '${note.title}': ${note.body}"
+                            } else {
+                                "Based on note '${note.title}': ${note.body}"
+                            }
+                            app.agentController.sendText(prompt)
                         },
                         onAddMemory = { rawKey, content, category ->
                             scope.launch(Dispatchers.IO) {
@@ -1340,15 +1633,26 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
                             ).show()
                         },
                         onImportOfflineAi = {
+                            val isId = DynamicLocaleManager.isIndonesian()
                             val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                            val json = cm.primaryClip?.getItemAt(0)?.text?.toString().orEmpty()
-                            scope.launch {
-                                val count = app.importOfflineTrainingJson(json)
+                            val json = cm.primaryClip?.getItemAt(0)?.text?.toString().orEmpty().trim()
+                            if (json.isBlank()) {
                                 Toast.makeText(
                                     context,
-                                    if (DynamicLocaleManager.isIndonesian()) "$count sampel diimpor." else "$count examples imported.",
+                                    if (isId) "Clipboard kosong. Salin JSON dataset dulu." else "Clipboard is empty. Copy a JSON dataset first.",
                                     Toast.LENGTH_SHORT,
                                 ).show()
+                            } else {
+                                scope.launch {
+                                    val count = app.importOfflineTrainingJson(json)
+                                    val msg = when {
+                                        count > 0 && isId -> "$count sampel diimpor & dilatih."
+                                        count > 0 -> "$count examples imported & trained."
+                                        isId -> "Gagal impor: format JSON tidak valid atau ditolak kebijakan keamanan."
+                                        else -> "Import failed: invalid JSON format or blocked by safety policy."
+                                    }
+                                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                }
                             }
                         },
                         onResetOfflineAi = {
@@ -1363,6 +1667,15 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
                         },
                     )
                 }
+            }
+
+            // Global Cross-Cluster Proactive Banner (shown on Kokpit, Niaga, and Pustaka!)
+            val activeCard = proactiveCard
+            if (activeTab != MainTab.ASSISTANT && activeCard != null) {
+                GlobalProactiveBanner(
+                    card = activeCard,
+                    onAction = handleProactiveChip,
+                )
             }
 
             // 4-Cluster Bottom Navigation Bar
@@ -1413,6 +1726,40 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
             )
         }
 
+        if (showSnapshotSheet) {
+            SnapshotHistorySheet(
+                logs = snapshotLogs,
+                totalCount = snapshotTotalCount,
+                onCopySummary = {
+                    val isId = DynamicLocaleManager.isIndonesian()
+                    val effTotal = maxOf(snapshotTotalCount, snapshotLogs.size)
+                    val summary = buildString {
+                        appendLine(if (isId) "Riwayat Snapshot ScaleMind AI" else "ScaleMind AI Snapshot History")
+                        snapshotLogs.take(30).forEachIndexed { idx, row ->
+                            val seq = (effTotal - idx).coerceAtLeast(1)
+                            val ts = HistoryFormatters.formatTimestamp(row.loggedAtMs)
+                            appendLine("#$seq [$ts] ${row.label} = %.2f g".format(Locale.US, row.weightGrams))
+                        }
+                    }
+                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    cm.setPrimaryClip(ClipData.newPlainText("scalemind_snapshots.txt", summary))
+                    Toast.makeText(
+                        context,
+                        if (isId) "Ringkasan disalin." else "Summary copied.",
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                },
+                onDeleteLog = { id ->
+                    scope.launch(Dispatchers.IO) { app.database.measurementLogDao().deleteById(id) }
+                },
+                onOpenFullLibrary = {
+                    libraryInitialSubTab = 2
+                    activeTab = MainTab.LIBRARY
+                },
+                onDismiss = { showSnapshotSheet = false },
+            )
+        }
+
         if (showSettings) {
             SettingsOverlayScreen(
                 settings = settings,
@@ -1420,7 +1767,13 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
                 credentialStore = app.credentialStore,
                 onReconnectAgent = connectConfiguredAgent,
                 onSendScaleCommand = { cmd -> scope.launch { app.transport.sendCommand(cmd) } },
-                onLanguageChanged = { app.agentController.syncLanguage() },
+                onLanguageChanged = {
+                    app.agentController.syncLanguage()
+                    app.recipeRunner.setLanguage(DynamicLocaleManager.isIndonesian())
+                },
+                onTestBeep = {
+                    app.beepPlayer.play(ScaleBeepEvent.STABLE_LOCK)
+                },
                 onClearChat = {
                     app.agentController.clearTranscript()
                     scope.launch(Dispatchers.IO) { app.database.agentMessageDao().clearAll() }
@@ -1430,3 +1783,22 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
         }
     }
 }
+
+/**
+ * Sends TARE and awaits ACK (up to 900 ms) so activeContainer is never falsely locked if link drops.
+ */
+private suspend fun sendTareAndAwaitOk(transport: com.scalemind.core.scalelink.transport.ScaleTransportManager): Boolean =
+    coroutineScope {
+        val waiter = async(start = CoroutineStart.UNDISPATCHED) {
+            withTimeoutOrNull(900L) {
+                transport.acks.first { it.command == "TARE" }
+            }
+        }
+        val sent = transport.sendCommand(ScaleCommand.Tare)
+        if (!sent) {
+            waiter.cancel()
+            return@coroutineScope false
+        }
+        val ack: AckFrame? = waiter.await()
+        ack?.ok ?: true // Simulator / legacy streams without ACK frame still succeed when sendCommand returned true.
+    }

@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -24,8 +25,10 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -40,6 +43,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.scalemind.ai.R
+import com.scalemind.ai.ui.components.HistoryFormatters
+import kotlinx.coroutines.delay
 import com.scalemind.core.ai.memory.MemoryItem
 import com.scalemind.core.ai.memory.NoteItem
 import com.scalemind.core.ai.memory.PatternItem
@@ -64,6 +69,15 @@ fun LibraryScreen(
     memories: List<MemoryItem>,
     patterns: List<PatternItem>,
     logs: List<MeasurementLogEntity>,
+    totalLogCount: Int = logs.size,
+    snapshotLogs: List<MeasurementLogEntity> = logs.filter { it.category.equals("GENERAL", ignoreCase = true) },
+    snapshotTotalCount: Int = snapshotLogs.size,
+    priceLogs: List<MeasurementLogEntity> = logs.filter { it.category.equals("PRICE", ignoreCase = true) },
+    priceTotalCount: Int = priceLogs.size,
+    otherLogs: List<MeasurementLogEntity> = logs.filter { !it.category.equals("PRICE", ignoreCase = true) && !it.category.equals("GENERAL", ignoreCase = true) },
+    otherTotalCount: Int = otherLogs.size,
+    initialSubTab: Int = 0,
+    initialHistoryFilter: Int = 0,
     isScaleConnected: Boolean,
     liveWeightLabel: String,
     liveTempLabel: String?,
@@ -85,7 +99,10 @@ fun LibraryScreen(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalSkeuoColors.current
-    var subTab by rememberSaveable { mutableIntStateOf(0) }
+    var subTab by rememberSaveable { mutableIntStateOf(initialSubTab) }
+    LaunchedEffect(initialSubTab) {
+        if (initialSubTab in 0..3) subTab = initialSubTab
+    }
     var editingNote by remember { mutableStateOf<NoteItem?>(null) }
     var showNoteSheet by rememberSaveable { mutableStateOf(false) }
     var showMemorySheet by rememberSaveable { mutableStateOf(false) }
@@ -133,7 +150,13 @@ fun LibraryScreen(
                 modifier = Modifier.weight(1f),
             )
             2 -> HistoryClusterView(
-                logs = logs,
+                snapshotLogs = snapshotLogs,
+                snapshotTotalCount = snapshotTotalCount,
+                priceLogs = priceLogs,
+                priceTotalCount = priceTotalCount,
+                otherLogs = otherLogs,
+                otherTotalCount = otherTotalCount,
+                initialFilter = initialHistoryFilter,
                 onDelete = onDeleteLog,
                 modifier = Modifier.weight(1f),
             )
@@ -306,6 +329,14 @@ private fun NotesClusterView(
     val colors = LocalSkeuoColors.current
     var search by rememberSaveable { mutableStateOf("") }
     var filterCat by rememberSaveable { mutableStateOf("ALL") }
+    var armedDeleteNoteId by remember { mutableLongStateOf(-1L) }
+
+    LaunchedEffect(armedDeleteNoteId) {
+        if (armedDeleteNoteId > 0L) {
+            delay(3_000L)
+            armedDeleteNoteId = -1L
+        }
+    }
 
     val filtered = remember(notes, search, filterCat) {
         val q = search.trim().lowercase(Locale.US)
@@ -421,13 +452,25 @@ private fun NotesClusterView(
                             accentColor = colors.ledAmberThermal,
                             size = 36.dp,
                         )
-                        SkeuoIconButton(
-                            SkeuoIcons.Trash,
-                            stringResource(com.scalemind.feature.assistant.R.string.common_delete),
-                            { onDelete(n.id) },
-                            isDestructive = true,
-                            size = 36.dp,
-                        )
+                        if (armedDeleteNoteId == n.id) {
+                            SkeuoChip(
+                                label = stringResource(R.string.confirm_tap_delete),
+                                selected = true,
+                                accentColor = colors.ledCrimsonAlert,
+                                onClick = {
+                                    armedDeleteNoteId = -1L
+                                    onDelete(n.id)
+                                },
+                            )
+                        } else {
+                            SkeuoIconButton(
+                                SkeuoIcons.Trash,
+                                stringResource(com.scalemind.feature.assistant.R.string.common_delete),
+                                { armedDeleteNoteId = n.id },
+                                isDestructive = true,
+                                size = 36.dp,
+                            )
+                        }
                     }
                 }
             }
@@ -445,6 +488,14 @@ private fun MemoryClusterView(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalSkeuoColors.current
+    var armedDeleteMemoryId by remember { mutableLongStateOf(-1L) }
+
+    LaunchedEffect(armedDeleteMemoryId) {
+        if (armedDeleteMemoryId > 0L) {
+            delay(3_000L)
+            armedDeleteMemoryId = -1L
+        }
+    }
     LazyColumn(modifier = modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item {
             SkeuoTactileButton(
@@ -493,13 +544,25 @@ private fun MemoryClusterView(
                             accentColor = colors.ledAmberThermal,
                             size = 36.dp,
                         )
-                        SkeuoIconButton(
-                            SkeuoIcons.Trash,
-                            stringResource(com.scalemind.feature.assistant.R.string.common_delete),
-                            { onDelete(m.id) },
-                            isDestructive = true,
-                            size = 36.dp,
-                        )
+                        if (armedDeleteMemoryId == m.id) {
+                            SkeuoChip(
+                                label = stringResource(R.string.confirm_tap_delete),
+                                selected = true,
+                                accentColor = colors.ledCrimsonAlert,
+                                onClick = {
+                                    armedDeleteMemoryId = -1L
+                                    onDelete(m.id)
+                                },
+                            )
+                        } else {
+                            SkeuoIconButton(
+                                SkeuoIcons.Trash,
+                                stringResource(com.scalemind.feature.assistant.R.string.common_delete),
+                                { armedDeleteMemoryId = m.id },
+                                isDestructive = true,
+                                size = 36.dp,
+                            )
+                        }
                     }
                 }
             }
@@ -535,52 +598,133 @@ private fun MemoryClusterView(
 
 @Composable
 private fun HistoryClusterView(
-    logs: List<MeasurementLogEntity>,
+    snapshotLogs: List<MeasurementLogEntity>,
+    snapshotTotalCount: Int,
+    priceLogs: List<MeasurementLogEntity>,
+    priceTotalCount: Int,
+    otherLogs: List<MeasurementLogEntity>,
+    otherTotalCount: Int,
+    initialFilter: Int = 0,
     onDelete: (Long) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalSkeuoColors.current
-    LazyColumn(modifier = modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (logs.isEmpty()) {
+    var filterIdx by rememberSaveable { mutableIntStateOf(initialFilter.coerceIn(0, 2)) }
+    LaunchedEffect(initialFilter) {
+        if (initialFilter in 0..2) filterIdx = initialFilter
+    }
+    var armedDeleteId by remember { mutableLongStateOf(-1L) }
+
+    LaunchedEffect(armedDeleteId) {
+        if (armedDeleteId > 0L) {
+            delay(3_000L)
+            armedDeleteId = -1L
+        }
+    }
+
+    val effSnapTotal = maxOf(snapshotTotalCount, snapshotLogs.size)
+    val effPriceTotal = maxOf(priceTotalCount, priceLogs.size)
+    val effOtherTotal = maxOf(otherTotalCount, otherLogs.size)
+
+    val (activeLogs, effectiveTotal, emptyRes) = when (filterIdx) {
+        1 -> Triple(priceLogs, effPriceTotal, R.string.com_no_history)
+        2 -> Triple(otherLogs, effOtherTotal, R.string.lib_no_other_history)
+        else -> Triple(snapshotLogs, effSnapTotal, R.string.lib_no_snapshot)
+    }
+
+    Column(modifier = modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             item {
-                SkeuoSectionCard {
-                    Text(stringResource(R.string.lib_no_history), style = SkeuoTypography.body, color = colors.labelEngraved)
-                }
+                SkeuoChip(
+                    label = "${stringResource(R.string.lib_hist_snapshot)} ($effSnapTotal)",
+                    selected = filterIdx == 0,
+                    accentColor = colors.accentCyan,
+                    onClick = { filterIdx = 0 },
+                )
             }
-        } else {
-            items(logs, key = { it.id }) { log ->
-                SkeuoSectionCard {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(log.label, style = SkeuoTypography.cardTitle.copy(fontSize = 14.sp), color = colors.lcdDigitPrimary)
+            item {
+                SkeuoChip(
+                    label = "${stringResource(R.string.lib_hist_commerce)} ($effPriceTotal)",
+                    selected = filterIdx == 1,
+                    accentColor = colors.ledAmberThermal,
+                    onClick = { filterIdx = 1 },
+                )
+            }
+            item {
+                SkeuoChip(
+                    label = "${stringResource(R.string.lib_hist_other)} ($effOtherTotal)",
+                    selected = filterIdx == 2,
+                    accentColor = colors.ledEmeraldActive,
+                    onClick = { filterIdx = 2 },
+                )
+            }
+        }
+        LazyColumn(modifier = Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (activeLogs.isEmpty()) {
+                item {
+                    SkeuoSectionCard {
+                        Text(stringResource(emptyRes), style = SkeuoTypography.body, color = colors.labelEngraved)
+                    }
+                }
+            } else {
+                itemsIndexed(activeLogs, key = { _, it -> it.id }) { idx, log ->
+                    val seqNum = (effectiveTotal - idx).coerceAtLeast(1)
+                    val armed = armedDeleteId == log.id
+                    SkeuoSectionCard {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
                             Text(
-                                text = buildString {
-                                    append(log.category)
-                                    log.tempCelsius?.let { append(String.format(Locale.US, " · %.1f°C", it)) }
-                                    if (log.note.isNotBlank()) append(" · ${log.note.take(40)}")
+                                text = HistoryFormatters.formatShortNumber(seqNum),
+                                style = SkeuoTypography.tactileLabel.copy(fontWeight = FontWeight.Bold),
+                                color = when (filterIdx) {
+                                    1 -> colors.amberText
+                                    2 -> colors.emeraldText
+                                    else -> colors.cyanText
                                 },
-                                style = SkeuoTypography.microLabel,
-                                color = colors.labelEngraved,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
                             )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(log.label, style = SkeuoTypography.cardTitle.copy(fontSize = 14.sp), color = colors.lcdDigitPrimary)
+                                Text(
+                                    text = buildString {
+                                        append(HistoryFormatters.formatTimestamp(log.loggedAtMs))
+                                        if (filterIdx == 2) append(" · ${log.category}")
+                                        log.tempCelsius?.let { append(String.format(Locale.US, " · %.1f°C", it)) }
+                                        if (log.note.isNotBlank()) append(" · ${log.note.take(40)}")
+                                    },
+                                    style = SkeuoTypography.microLabel,
+                                    color = colors.labelEngraved,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Text(
+                                text = String.format(Locale.US, "%.2f g", log.weightGrams),
+                                style = SkeuoTypography.tactileLabel.copy(fontWeight = FontWeight.Bold),
+                                color = colors.emeraldText,
+                            )
+                            if (armed) {
+                                SkeuoChip(
+                                    label = stringResource(R.string.confirm_tap_delete),
+                                    selected = true,
+                                    accentColor = colors.ledCrimsonAlert,
+                                    onClick = {
+                                        armedDeleteId = -1L
+                                        onDelete(log.id)
+                                    },
+                                )
+                            } else {
+                                SkeuoIconButton(
+                                    icon = SkeuoIcons.Trash,
+                                    contentDescription = stringResource(com.scalemind.feature.assistant.R.string.common_delete),
+                                    onClick = { armedDeleteId = log.id },
+                                    isDestructive = true,
+                                    size = 36.dp,
+                                )
+                            }
                         }
-                        Text(
-                            text = String.format(Locale.US, "%.2f g", log.weightGrams),
-                            style = SkeuoTypography.tactileLabel,
-                            color = colors.cyanText,
-                        )
-                        SkeuoIconButton(
-                            icon = SkeuoIcons.Trash,
-                            contentDescription = stringResource(com.scalemind.feature.assistant.R.string.common_delete),
-                            onClick = { onDelete(log.id) },
-                            isDestructive = true,
-                            size = 36.dp,
-                        )
                     }
                 }
             }

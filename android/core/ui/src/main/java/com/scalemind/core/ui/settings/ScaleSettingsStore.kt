@@ -15,6 +15,9 @@ data class ScaleMindSettings(
     val defaultUnit: MassUnit = MassUnit.GRAMS,
     val hapticEnabled: Boolean = true,
     val keepScreenOn: Boolean = true,
+    val beepEnabled: Boolean = true,
+    val beepOnStable: Boolean = true,
+    val beepOnWeightChange: Boolean = true,
     val aiBackendName: String = "OFFLINE_LOCAL",
     val xiaozhiServerUrl: String = "",
     val geminiModel: String = "gemini-4-live",
@@ -64,6 +67,18 @@ class ScaleSettingsStore(context: Context) {
 
     fun setKeepScreenOn(enabled: Boolean) = update({ it.copy(keepScreenOn = enabled) }) {
         putBoolean(KEY_KEEP_SCREEN_ON, enabled)
+    }
+
+    fun setBeepEnabled(enabled: Boolean) = update({ it.copy(beepEnabled = enabled) }) {
+        putBoolean(KEY_BEEP_ENABLED, enabled)
+    }
+
+    fun setBeepOnStable(enabled: Boolean) = update({ it.copy(beepOnStable = enabled) }) {
+        putBoolean(KEY_BEEP_STABLE, enabled)
+    }
+
+    fun setBeepOnWeightChange(enabled: Boolean) = update({ it.copy(beepOnWeightChange = enabled) }) {
+        putBoolean(KEY_BEEP_WEIGHT_CHANGE, enabled)
     }
 
     fun setAiBackendName(name: String) = update({ it.copy(aiBackendName = name) }) {
@@ -178,6 +193,9 @@ class ScaleSettingsStore(context: Context) {
             defaultUnit = MassUnit.entries.firstOrNull { it.name == unitRaw } ?: MassUnit.GRAMS,
             hapticEnabled = prefs.getBoolean(KEY_HAPTIC, true),
             keepScreenOn = prefs.getBoolean(KEY_KEEP_SCREEN_ON, true),
+            beepEnabled = prefs.getBoolean(KEY_BEEP_ENABLED, true),
+            beepOnStable = prefs.getBoolean(KEY_BEEP_STABLE, true),
+            beepOnWeightChange = prefs.getBoolean(KEY_BEEP_WEIGHT_CHANGE, true),
             aiBackendName = prefs.getString(KEY_AI_BACKEND, "OFFLINE_LOCAL") ?: "OFFLINE_LOCAL",
             xiaozhiServerUrl = prefs.getString(KEY_XZ_URL, "") ?: "",
             geminiModel = prefs.getString(KEY_GEMINI_MODEL, "gemini-4-live") ?: "gemini-4-live",
@@ -208,6 +226,9 @@ class ScaleSettingsStore(context: Context) {
         private const val KEY_UNIT = "unit"
         private const val KEY_HAPTIC = "haptic"
         private const val KEY_KEEP_SCREEN_ON = "keep_screen_on"
+        private const val KEY_BEEP_ENABLED = "beep_enabled"
+        private const val KEY_BEEP_STABLE = "beep_stable"
+        private const val KEY_BEEP_WEIGHT_CHANGE = "beep_weight_change"
         private const val KEY_AI_BACKEND = "ai_backend"
         private const val KEY_XZ_URL = "xz_url"
         private const val KEY_GEMINI_MODEL = "gemini_model"

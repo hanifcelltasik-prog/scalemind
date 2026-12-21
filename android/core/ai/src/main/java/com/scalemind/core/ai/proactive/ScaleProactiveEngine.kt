@@ -75,6 +75,35 @@ class ScaleProactiveEngine(
     }
 
     /**
+     * Checks if [weightGrams] matches a saved container while no container is actively locked.
+     * Used by Niaga (Live POS) to warn the cashier before pricing a gross weight that includes a bowl.
+     */
+    fun detectUnLockedContainerHint(weightGrams: Float): ContainerProfileInfo? {
+        if (activeContainer != null || weightGrams < placedThresholdG) return null
+        val matches = ContainerAndPriceMatcher.matchContainers(weightGrams, containers)
+        return matches.firstOrNull()
+    }
+
+    /**
+     * Forces a fresh container/object evaluation (e.g., when switching into Niaga or releasing HOLD
+     * while an object is already resting stably on the scale).
+     */
+    fun forceEvaluateCurrent(
+        weightGrams: Float,
+        tempCelsius: Float?,
+        isStable: Boolean,
+        flowRateGs: Float,
+        nowMs: Long = System.currentTimeMillis(),
+    ): ProactiveEvent? {
+        if (!isStable || weightGrams < placedThresholdG) return null
+        lastPlacedEventMs = 0L
+        lastAnnouncedWeightG = Float.NaN
+        loadState = LoadState.OCCUPIED
+        lastOccupiedWeightG = weightGrams
+        return evaluateSettledObject(weightGrams, tempCelsius, flowRateGs, nowMs)
+    }
+
+    /**
      * Records a manual TARE press so repeated tares of an unrecognized vessel weight
      * trigger a smart suggestion to save it as a container profile at count >= 3.
      */
