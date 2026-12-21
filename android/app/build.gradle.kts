@@ -1,20 +1,55 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
 }
 
+val versionProps = Properties().apply {
+    val file = rootProject.file("../version.properties")
+    if (file.exists()) {
+        file.inputStream().use(::load)
+    }
+}
+
+val vMajor = versionProps.getProperty("VERSION_MAJOR", "1").toInt()
+val vMinor = versionProps.getProperty("VERSION_MINOR", "0").toInt()
+val vPatch = versionProps.getProperty("VERSION_PATCH", "0").toInt()
+val vCode = versionProps.getProperty("VERSION_CODE", "1").toInt()
+val vName = "$vMajor.$vMinor.$vPatch"
+val appBrandName = versionProps.getProperty("APP_NAME", "ScaleMind")
+val appId = versionProps.getProperty("APPLICATION_ID", "com.samsarahomelab.scalemind")
+val developerName = versionProps.getProperty("DEVELOPER_NAME", "Samsara HomeLab")
+
+fun readGitShortHash(): String = try {
+    val proc = ProcessBuilder("git", "rev-parse", "--short", "HEAD")
+        .directory(rootProject.file(".."))
+        .redirectErrorStream(true)
+        .start()
+    val out = proc.inputStream.bufferedReader().readText().trim()
+    if (proc.waitFor() == 0 && out.matches(Regex("[0-9a-fA-F]{7,12}"))) out else "dev"
+} catch (_: Exception) {
+    "dev"
+}
+
+val gitCommit = readGitShortHash()
+
 android {
     namespace = "com.scalemind.ai"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.scalemind.ai"
+        applicationId = appId
         minSdk = 23
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = vCode
+        versionName = vName
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+        buildConfigField("String", "APP_BRAND_NAME", "\"$appBrandName\"")
+        buildConfigField("String", "DEVELOPER_NAME", "\"$developerName\"")
+        buildConfigField("String", "GIT_COMMIT", "\"$gitCommit\"")
     }
 
     buildTypes {
@@ -25,6 +60,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     compileOptions {

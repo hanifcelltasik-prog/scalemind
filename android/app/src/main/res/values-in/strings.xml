@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">ScaleMind AI</string>
+    <string name="app_name">ScaleMind</string>
     <string name="tab_assistant">Asisten</string>
     <string name="tab_cockpit">Kokpit</string>
     <string name="bt_label">BT</string>
@@ -129,7 +129,7 @@
     <string name="settings_tare_auto">Auto</string>
     <string name="settings_quiet_mode">Mode Senyap (Kritis Saja)</string>
     <string name="settings_close">Tutup</string>
-    <string name="mic_perm_denied">Izin mikrofon ditolak. Anda tetap bisa mengontrol ScaleMind AI lewat teks.</string>
+    <string name="mic_perm_denied">Izin mikrofon ditolak. Anda tetap bisa mengontrol ScaleMind lewat teks.</string>
     <string name="nav_assistant">Asisten</string>
     <string name="nav_cockpit">Kokpit</string>
     <string name="nav_commerce">Niaga</string>
@@ -207,4 +207,9 @@
     <string name="com_btn_vessel">Wadah</string>
     <string name="com_btn_it_is_item">Ini Barang</string>
     <string name="com_unselected_prompt">Sedang menimbang apa? Pilih barang di bawah.</string>
+    <string name="about_section_title">Tentang</string>
+    <string name="about_developer_label">Pengembang</string>
+    <string name="about_version_label">Versi</string>
+    <string name="about_build_label">Commit Build</string>
+    <string name="about_package_label">ID Aplikasi</string>
 </resources>

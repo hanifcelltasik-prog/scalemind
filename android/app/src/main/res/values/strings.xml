@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">ScaleMind AI</string>
+    <string name="app_name">ScaleMind</string>
     <string name="tab_assistant">Assistant</string>
     <string name="tab_cockpit">Cockpit</string>
     <string name="bt_label">BT</string>
@@ -129,7 +129,7 @@
     <string name="settings_tare_auto">Auto</string>
     <string name="settings_quiet_mode">Quiet Mode (Critical Only)</string>
     <string name="settings_close">Close</string>
-    <string name="mic_perm_denied">Microphone permission denied. You can still command ScaleMind AI via text.</string>
+    <string name="mic_perm_denied">Microphone permission denied. You can still command ScaleMind via text.</string>
     <string name="nav_assistant">Assistant</string>
     <string name="nav_cockpit">Cockpit</string>
     <string name="nav_commerce">Commerce</string>
@@ -207,4 +207,9 @@
     <string name="com_btn_vessel">Vessel</string>
     <string name="com_btn_it_is_item">It\'s an Item</string>
     <string name="com_unselected_prompt">What are you weighing? Pick an item below.</string>
+    <string name="about_section_title">About</string>
+    <string name="about_developer_label">Developer</string>
+    <string name="about_version_label">Version</string>
+    <string name="about_build_label">Build Commit</string>
+    <string name="about_package_label">Application ID</string>
 </resources>

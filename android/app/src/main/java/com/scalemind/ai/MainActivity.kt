@@ -1038,7 +1038,7 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
                         text = if (activeTab != MainTab.COCKPIT && isConnected) {
                             "$formattedWeight ${unit.symbol}"
                         } else {
-                            "ScaleMind AI"
+                            stringResource(R.string.app_name)
                         },
                         style = SkeuoTypography.cardTitle.copy(fontWeight = FontWeight.Bold),
                         color = colors.lcdDigitPrimary,
@@ -1481,7 +1481,7 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
                             val isId = DynamicLocaleManager.isIndonesian()
                             val effTotal = maxOf(priceTotalCount, priceLogs.size)
                             val summary = buildString {
-                                appendLine(if (isId) "Rekap Riwayat Niaga ScaleMind AI" else "ScaleMind AI Commerce Recap")
+                                appendLine(if (isId) "Rekap Riwayat Niaga ScaleMind" else "ScaleMind Commerce Recap")
                                 priceLogs.take(50).forEachIndexed { idx, row ->
                                     val seq = (effTotal - idx).coerceAtLeast(1)
                                     val ts = HistoryFormatters.formatTimestamp(row.loggedAtMs)
@@ -1517,7 +1517,7 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
                             val isId = DynamicLocaleManager.isIndonesian()
                             val subtotal = cartItems.sumOf { it.totalAmount }
                             val text = buildString {
-                                appendLine(if (isId) "Struk Niaga ScaleMind AI" else "ScaleMind AI Receipt")
+                                appendLine(if (isId) "Struk Niaga ScaleMind" else "ScaleMind Receipt")
                                 cartItems.forEachIndexed { idx, row ->
                                     appendLine(
                                         "${idx + 1}. ${row.itemName} (${ScaleFormatting.formatCommerceWeight(row.weightGrams)}) = ${
@@ -1918,7 +1918,7 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
                     val isId = DynamicLocaleManager.isIndonesian()
                     val effTotal = maxOf(snapshotTotalCount, snapshotLogs.size)
                     val summary = buildString {
-                        appendLine(if (isId) "Riwayat Snapshot ScaleMind AI" else "ScaleMind AI Snapshot History")
+                        appendLine(if (isId) "Riwayat Snapshot ScaleMind" else "ScaleMind Snapshot History")
                         snapshotLogs.take(30).forEachIndexed { idx, row ->
                             val seq = (effTotal - idx).coerceAtLeast(1)
                             val ts = HistoryFormatters.formatTimestamp(row.loggedAtMs)

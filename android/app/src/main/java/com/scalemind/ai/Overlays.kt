@@ -283,6 +283,37 @@ fun SettingsOverlayScreen(
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
+
+                    SkeuoSectionCard {
+                        Text(
+                            text = stringResource(R.string.about_section_title),
+                            style = SkeuoTypography.microLabel,
+                            color = colors.cyanText,
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = BuildConfig.APP_BRAND_NAME,
+                            style = SkeuoTypography.cardTitle.copy(fontWeight = FontWeight.Bold),
+                            color = colors.lcdDigitPrimary,
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        AboutMetaRow(
+                            label = stringResource(R.string.about_developer_label),
+                            value = BuildConfig.DEVELOPER_NAME,
+                        )
+                        AboutMetaRow(
+                            label = stringResource(R.string.about_version_label),
+                            value = "v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+                        )
+                        AboutMetaRow(
+                            label = stringResource(R.string.about_build_label),
+                            value = BuildConfig.GIT_COMMIT,
+                        )
+                        AboutMetaRow(
+                            label = stringResource(R.string.about_package_label),
+                            value = BuildConfig.APPLICATION_ID,
+                        )
+                    }
                 }
 
                 1 -> {
@@ -464,5 +495,22 @@ private fun ToggleRow(label: String, checked: Boolean, onCheckedChange: (Boolean
     ) {
         Text(label, style = SkeuoTypography.body, color = colors.lcdDigitPrimary)
         Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+@Composable
+private fun AboutMetaRow(label: String, value: String) {
+    val colors = LocalSkeuoColors.current
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, style = SkeuoTypography.microLabel, color = colors.labelEngraved)
+        Text(
+            value,
+            style = SkeuoTypography.body.copy(fontWeight = FontWeight.Medium),
+            color = colors.lcdDigitPrimary,
+        )
     }
 }

@@ -356,7 +356,7 @@ fun AssistantScreen(
                                     text = entry.text,
                                     onCopy = {
                                         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                        cm.setPrimaryClip(ClipData.newPlainText("ScaleMind AI", entry.text))
+                                        cm.setPrimaryClip(ClipData.newPlainText("ScaleMind", entry.text))
                                         Toast.makeText(context, context.getString(R.string.chat_copied), Toast.LENGTH_SHORT).show()
                                     },
                                     onSaveAsNote = {
@@ -783,7 +783,7 @@ fun FloatingAgentMiniDock(
             MiniAgentFaceBadge(state = state)
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "SCALEMIND AI",
+                    text = "SCALEMIND",
                     style = SkeuoTypography.microLabel,
                     color = colors.cyanText,
                 )
