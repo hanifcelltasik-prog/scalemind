@@ -1,6 +1,9 @@
 package com.scalemind.core.ai.memory
 
 import com.scalemind.core.ai.contract.TranscriptEntry
+import com.scalemind.core.ai.proactive.ContainerAndPriceMatcher
+import com.scalemind.core.ai.proactive.ContainerProfileInfo
+import com.scalemind.core.ai.proactive.ItemPriceInfo
 import java.util.Locale
 
 data class MemoryItem(
@@ -54,9 +57,30 @@ object AgentContextBuilder {
         notes: List<NoteItem>,
         recentMessages: List<TranscriptEntry>,
         maxChars: Int = DEFAULT_MAX_CHARS,
+        activeContainer: ContainerProfileInfo? = null,
+        topPrices: List<ItemPriceInfo> = emptyList(),
+        activeRecipeSummary: String? = null,
     ): String {
         val isId = languageTag == "id" || languageTag == "in"
         val sections = mutableListOf<String>()
+
+        if (activeContainer != null) {
+            val header = if (isId) "[WADAH AKTIF]" else "[ACTIVE CONTAINER]"
+            sections.add("$header ${activeContainer.name} (${String.format(Locale.US, "%.1fg", activeContainer.tareWeightGrams)})")
+        }
+
+        if (!activeRecipeSummary.isNullOrBlank()) {
+            val header = if (isId) "[RESEP AKTIF]" else "[ACTIVE RECIPE]"
+            sections.add("$header ${activeRecipeSummary.trim().take(120)}")
+        }
+
+        if (topPrices.isNotEmpty()) {
+            val header = if (isId) "[HARGA BARANG]" else "[ITEM PRICES]"
+            val lines = topPrices.take(5).map { p ->
+                "${p.displayName}: ${ContainerAndPriceMatcher.formatCurrency(p.pricePerBaseUnit, p.currency)}/${p.baseUnitLabel}"
+            }
+            sections.add("$header ${lines.joinToString(", ")}")
+        }
 
         val sortedMemories = memories
             .sortedWith(compareByDescending<MemoryItem> { it.pinned }.thenByDescending { it.confidence }.thenByDescending { it.updatedAtMs })

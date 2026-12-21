@@ -23,6 +23,9 @@ import com.scalemind.core.ai.contract.PendingToolConfirmation
 import com.scalemind.core.ai.contract.TranscriptEntry
 import com.scalemind.core.ai.mcp.ScaleToolRegistry
 import com.scalemind.core.ai.mcp.ToolExecutionOutcome
+import com.scalemind.core.ai.proactive.ContainerProfileInfo
+import com.scalemind.core.ai.proactive.ProactiveCard
+import com.scalemind.core.ai.proactive.ProactiveTtsMode
 import com.scalemind.core.ui.i18n.DynamicLocaleManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -79,8 +82,18 @@ class AgentSessionController(
     private val _lastError = MutableStateFlow<String?>(null)
     val lastError: StateFlow<String?> = _lastError.asStateFlow()
 
+    private val _proactiveCard = MutableStateFlow<ProactiveCard?>(null)
+    val proactiveCard: StateFlow<ProactiveCard?> = _proactiveCard.asStateFlow()
+
+    private val _activeContainer = MutableStateFlow<ContainerProfileInfo?>(null)
+    val activeContainer: StateFlow<ContainerProfileInfo?> = _activeContainer.asStateFlow()
+
     var ttsReadoutEnabled: Boolean = true
     var bargeInEnabled: Boolean = true
+    var proactiveTtsMode: ProactiveTtsMode = ProactiveTtsMode.MANUAL
+    var quietModeEnabled: Boolean = false
+    var offlineFallbackMatcher: ((input: String, lang: String) -> OfflineCommandBackend.ParsedIntent?)? = null
+    var offlineDisambiguateHandler: ((input: String, lang: String) -> Boolean)? = null
 
     init {
         runCatching {
@@ -126,7 +139,10 @@ class AgentSessionController(
             _lastError.value = null
             _backendType.value = config.backendType
             val backend: AgentBackend = when (config.backendType) {
-                AgentBackendType.OFFLINE_LOCAL -> OfflineCommandBackend()
+                AgentBackendType.OFFLINE_LOCAL -> OfflineCommandBackend().apply {
+                    fallbackIntentMatcher = offlineFallbackMatcher
+                    onLowConfidenceDisambiguate = offlineDisambiguateHandler
+                }
                 AgentBackendType.XIAOZHI_WS -> XiaozhiWebSocketBackend()
                 AgentBackendType.GEMINI_LIVE -> GeminiLiveBackend()
             }
@@ -160,7 +176,10 @@ class AgentSessionController(
                 disconnect()
                 _backendType.value = cfg.backendType
                 val backend: AgentBackend = when (cfg.backendType) {
-                    AgentBackendType.OFFLINE_LOCAL -> OfflineCommandBackend()
+                    AgentBackendType.OFFLINE_LOCAL -> OfflineCommandBackend().apply {
+                        fallbackIntentMatcher = offlineFallbackMatcher
+                        onLowConfidenceDisambiguate = offlineDisambiguateHandler
+                    }
                     AgentBackendType.XIAOZHI_WS -> XiaozhiWebSocketBackend()
                     AgentBackendType.GEMINI_LIVE -> GeminiLiveBackend()
                 }
@@ -422,6 +441,44 @@ class AgentSessionController(
 
     fun clearError() {
         _lastError.value = null
+    }
+
+    fun setActiveContainer(container: ContainerProfileInfo?) {
+        _activeContainer.value = container
+    }
+
+    fun dismissProactiveCard() {
+        _proactiveCard.value = null
+    }
+
+    fun recordSystemEvent(text: String, emotion: AgentEmotion = AgentEmotion.NEUTRAL) {
+        appendEntry(TranscriptEntry.Role.SYSTEM, text, emotion)
+    }
+
+    /**
+     * Presents a proactive action card without interrupting active listening/speaking
+     * (unless the card is marked critical, such as a thermal runaway warning).
+     */
+    fun presentProactiveCard(card: ProactiveCard, logToTranscript: Boolean = false) {
+        val currentState = _state.value
+        val busy = currentState == AgentState.LISTENING || currentState == AgentState.SPEAKING
+        if (busy && !card.isCritical) return
+        if (quietModeEnabled && !card.isCritical) return
+
+        _proactiveCard.value = card
+        if (card.isCritical) {
+            _emotion.value = AgentEmotion.ALERT
+            _state.value = AgentState.ALERT
+        } else {
+            _emotion.value = AgentEmotion.SURPRISED
+        }
+        if (logToTranscript) {
+            appendEntry(TranscriptEntry.Role.ASSISTANT, "${card.title}: ${card.body}", _emotion.value)
+        }
+        val speech = card.speakText
+        if (!speech.isNullOrBlank() && (card.isCritical || proactiveTtsMode == ProactiveTtsMode.AUTO)) {
+            speakLocally(speech)
+        }
     }
 
     fun disconnect() {

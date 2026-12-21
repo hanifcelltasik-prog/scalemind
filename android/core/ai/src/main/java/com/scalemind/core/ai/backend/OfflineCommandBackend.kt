@@ -8,6 +8,7 @@ import com.scalemind.core.ai.contract.AgentEvent
 import com.scalemind.core.ai.contract.AgentState
 import com.scalemind.core.ai.contract.AgentTool
 import com.scalemind.core.ai.contract.ListenMode
+import com.scalemind.core.ai.proactive.ContainerAndPriceMatcher
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -27,6 +28,18 @@ class OfflineCommandBackend : AgentBackend {
 
     private var activeLang = "id"
     private var pendingUserIntent: ParsedIntent? = null
+
+    /**
+     * Phase 2 extension hook: on-device trained intent classifier (e.g. OfflineIntentTrainer)
+     * plugs in here without replacing deterministic rules or safety deny-list checks.
+     */
+    var fallbackIntentMatcher: ((input: String, lang: String) -> ParsedIntent?)? = null
+
+    /**
+     * Optional disambiguation hook called when the trained classifier has medium confidence
+     * (active learning: prompts user with 1-tap intent chips instead of guessing blindly).
+     */
+    var onLowConfidenceDisambiguate: ((input: String, lang: String) -> Boolean)? = null
 
     override suspend fun connect(config: AgentConfig, tools: List<AgentTool>) {
         activeLang = config.languageTag
@@ -61,8 +74,12 @@ class OfflineCommandBackend : AgentBackend {
         _events.tryEmit(AgentEvent.EmotionChanged(AgentEmotion.THINKING))
 
         val intent = parseIntent(cleaned, activeLang)
+            ?: fallbackIntentMatcher?.invoke(cleaned, activeLang)
         pendingUserIntent = intent
         if (intent == null) {
+            if (onLowConfidenceDisambiguate?.invoke(cleaned, activeLang) == true) {
+                return
+            }
             val reply = if (isId()) {
                 "Maaf, perintah offline belum dikenali. Coba: tare, berat, suhu, ganti ke oz/gram/ml, mulai timer, atau rasio resin 2:1."
             } else {
@@ -250,6 +267,90 @@ class OfflineCommandBackend : AgentBackend {
                 val title = obj.optString("title", "Catatan")
                 if (isId()) "Catatan '$title' tersimpan." else "Note '$title' saved."
             }
+            "note_update" -> {
+                val title = obj.optString("title", "Catatan")
+                if (isId()) "Catatan '$title' diperbarui." else "Note '$title' updated."
+            }
+            "price_save" -> {
+                val name = obj.optString("display_name", "")
+                val price = obj.optLong("price_per_base_unit", 0L)
+                val unit = obj.optString("base_unit_label", "kg")
+                val curr = obj.optString("currency", "IDR")
+                val fmt = ContainerAndPriceMatcher.formatCurrency(price, curr)
+                if (isId()) "Siap, harga $name disimpan: $fmt/$unit." else "Saved price for $name: $fmt/$unit."
+            }
+            "price_calculate_live" -> {
+                val name = obj.optString("display_name", "")
+                val total = obj.optLong("estimated_total", 0L)
+                val netG = obj.optDouble("net_weight_g", 0.0)
+                val curr = obj.optString("currency", "IDR")
+                val fmt = ContainerAndPriceMatcher.formatCurrency(total, curr)
+                if (isId()) {
+                    "Estimasi $name (%.1f g): %s.".format(Locale.US, netG, fmt)
+                } else {
+                    "Estimated $name (%.1f g): %s.".format(Locale.US, netG, fmt)
+                }
+            }
+            "price_lookup" -> {
+                val arr = obj.optJSONArray("prices")
+                if (arr == null || arr.length() == 0) {
+                    if (isId()) "Belum ada harga tersimpan." else "No saved item prices yet."
+                } else {
+                    val items = (0 until minOf(arr.length(), 4)).joinToString("; ") { i ->
+                        val p = arr.getJSONObject(i)
+                        val fmt = ContainerAndPriceMatcher.formatCurrency(p.optLong("price_per_base_unit", 0L), p.optString("currency", "IDR"))
+                        "${p.optString("display_name")} $fmt/${p.optString("base_unit_label", "kg")}"
+                    }
+                    if (isId()) "Harga tersimpan: $items" else "Saved prices: $items"
+                }
+            }
+            "price_delete" -> if (isId()) "Harga barang sudah dihapus." else "Item price deleted."
+            "container_save_current" -> {
+                val name = obj.optString("name", "")
+                val tareG = obj.optDouble("tare_g", 0.0)
+                if (isId()) {
+                    "Wadah '$name' disimpan (%.1f g).".format(Locale.US, tareG)
+                } else {
+                    "Container '$name' saved (%.1f g).".format(Locale.US, tareG)
+                }
+            }
+            "container_list" -> {
+                val arr = obj.optJSONArray("containers")
+                if (arr == null || arr.length() == 0) {
+                    if (isId()) "Belum ada profil wadah tersimpan." else "No container profiles saved yet."
+                } else {
+                    val items = (0 until minOf(arr.length(), 4)).joinToString("; ") { i ->
+                        val c = arr.getJSONObject(i)
+                        "%s (%.1fg)".format(Locale.US, c.optString("name"), c.optDouble("tare_g", 0.0))
+                    }
+                    if (isId()) "Profil wadah: $items" else "Saved containers: $items"
+                }
+            }
+            "container_delete" -> if (isId()) "Profil wadah sudah dihapus." else "Container profile deleted."
+            "recipe_start_from_note" -> {
+                val title = obj.optString("title", "Resep")
+                val steps = obj.optInt("step_count", 0)
+                if (isId()) "Resep '$title' dimulai ($steps langkah)." else "Recipe '$title' started ($steps steps)."
+            }
+            "recipe_control" -> {
+                val fb = obj.optString("feedback", "")
+                val status = obj.optString("status", "")
+                if (fb.isNotBlank()) fb else if (isId()) "Status resep: $status." else "Recipe status: $status."
+            }
+            "recipe_get_progress" -> {
+                val summary = obj.optString("summary", "")
+                val fb = obj.optString("feedback", "")
+                if (summary.isBlank()) {
+                    if (isId()) "Tidak ada resep yang sedang berjalan." else "No recipe is currently running."
+                } else {
+                    "$summary. $fb".trim()
+                }
+            }
+            "offline_ai_feedback" -> if (isId()) {
+                "Terima kasih! AI offline sudah belajar dari koreksi kamu."
+            } else {
+                "Thanks! Offline AI learned from your correction."
+            }
             "note_list", "note_search" -> {
                 val arr = obj.optJSONArray("notes")
                 if (arr == null || arr.length() == 0) {
@@ -298,7 +399,8 @@ class OfflineCommandBackend : AgentBackend {
 
             // Safety policy: explain refusal immediately for calibration / factory reset / OTA
             if (q.contains("kalibrasi") || q.contains("calibrate") ||
-                q.contains("factory reset") || q.contains("reset pabrik") || q.contains("ota")
+                q.contains("factory reset") || q.contains("reset pabrik") ||
+                Regex("\\bota(?:_begin|_confirm)?\\b").containsMatchIn(q)
             ) {
                 return ParsedIntent(
                     toolName = "blocked",
@@ -308,6 +410,99 @@ class OfflineCommandBackend : AgentBackend {
                         "For safety, calibration, factory reset, and OTA cannot run by voice. Use the manual Calibration Wizard."
                     },
                 )
+            }
+
+            // Smart container & item price commands (checked BEFORE generic note/log rules)
+            ContainerAndPriceMatcher.parsePriceCommand(input)?.let { parsed ->
+                return ParsedIntent(
+                    toolName = "price_save",
+                    argsJson = JSONObject()
+                        .put("display_name", parsed.displayName)
+                        .put("item_key", parsed.itemKey)
+                        .put("price_per_base_unit", parsed.pricePerBaseUnit)
+                        .put("base_unit_grams", parsed.baseUnitGrams.toDouble())
+                        .put("base_unit_label", parsed.baseUnitLabel)
+                        .put("currency", parsed.currency)
+                        .toString(),
+                )
+            }
+
+            if (q.contains("daftar harga") || q.contains("lihat harga") || q.contains("list price") || q.contains("show price")) {
+                return ParsedIntent("price_lookup")
+            }
+
+            if (q.contains("berapa harga") || q.contains("hitung harga") || q.contains("total harga") ||
+                q.contains("how much") || q.contains("price of")
+            ) {
+                val cleanedItem = q
+                    .replace(Regex("^(berapa\\s+harga|hitung\\s+harga|total\\s+harga|how\\s+much\\s+(?:is|for)|price\\s+of)\\s*"), "")
+                    .replace(Regex("\\s*(ini|sekarang|now|this|\\?)$"), "")
+                    .trim()
+                return ParsedIntent(
+                    "price_calculate_live",
+                    JSONObject().put("query", cleanedItem).toString(),
+                )
+            }
+
+            if (q.startsWith("hapus harga ") || q.startsWith("delete price ")) {
+                val target = input.trim()
+                    .replaceFirst(Regex("^(hapus\\s+harga|delete\\s+price)\\s+", RegexOption.IGNORE_CASE), "")
+                    .trim()
+                if (target.isNotEmpty()) {
+                    return ParsedIntent("price_delete", JSONObject().put("query", target).toString())
+                }
+            }
+
+            ContainerAndPriceMatcher.parseContainerCommand(input)?.let { parsed ->
+                return when (parsed.action) {
+                    "LIST" -> ParsedIntent("container_list")
+                    "DELETE" -> ParsedIntent(
+                        "container_delete",
+                        JSONObject().put("container_key", parsed.containerKey).toString(),
+                    )
+                    else -> ParsedIntent(
+                        "container_save_current",
+                        JSONObject().put("name", parsed.name).put("container_key", parsed.containerKey).toString(),
+                    )
+                }
+            }
+
+            if (q.startsWith("mulai resep") || q.startsWith("jalankan resep") || q.startsWith("start recipe") || q.startsWith("run recipe")) {
+                val target = input.trim()
+                    .replaceFirst(Regex("^(?:mulai|jalankan|start|run)\\s+resep|^(?:start|run)\\s+recipe", RegexOption.IGNORE_CASE), "")
+                    .trim()
+                return ParsedIntent("recipe_start_from_note", JSONObject().put("query", target).toString())
+            }
+
+            if (q.contains("langkah berikutnya") || q.contains("step berikutnya") || q == "next step" || q == "next") {
+                return ParsedIntent("recipe_control", JSONObject().put("action", "next").toString())
+            }
+
+            if (q.contains("ulang langkah") || q.contains("kembali langkah") || q == "previous step" || q == "prev step") {
+                return ParsedIntent("recipe_control", JSONObject().put("action", "prev").toString())
+            }
+
+            if (q.contains("jeda resep") || q.contains("pause recipe")) {
+                return ParsedIntent("recipe_control", JSONObject().put("action", "pause").toString())
+            }
+
+            if (q.contains("lanjut resep") || q.contains("resume recipe")) {
+                return ParsedIntent("recipe_control", JSONObject().put("action", "resume").toString())
+            }
+
+            if (q.contains("selesai resep") || q.contains("stop resep") || q.contains("complete recipe")) {
+                return ParsedIntent("recipe_control", JSONObject().put("action", "complete").toString())
+            }
+
+            if (q.contains("skala ") && (q.contains("x") || q.contains("kali") || q.contains("porsi"))) {
+                val factor = NUMBER_REGEX.find(q)?.groupValues?.get(1)?.toDoubleOrNull()
+                if (factor != null && factor in 0.2..10.0) {
+                    return ParsedIntent("recipe_control", JSONObject().put("action", "scale").put("scale_factor", factor).toString())
+                }
+            }
+
+            if (q.contains("progres resep") || q.contains("status resep") || q.contains("recipe progress")) {
+                return ParsedIntent("recipe_get_progress")
             }
 
             if (q.contains("tare") || q.contains("nolkan") || q.contains("nol kan") || q == "zero" || q.contains("kosongkan")) {

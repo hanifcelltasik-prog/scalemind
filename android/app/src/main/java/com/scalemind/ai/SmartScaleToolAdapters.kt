@@ -3,9 +3,15 @@ package com.scalemind.ai
 import com.scalemind.core.ai.contract.AgentTool
 import com.scalemind.core.ai.contract.ToolSafetyLevel
 import com.scalemind.core.ai.memory.PatternLearnerEngine
+import com.scalemind.core.ai.proactive.ContainerAndPriceMatcher
+import com.scalemind.core.ai.proactive.ContainerProfileInfo
+import com.scalemind.core.ai.recipe.NoteRecipeParser
+import com.scalemind.core.ai.recipe.RecipeRunnerEngine
 import com.scalemind.core.data.ScaleMindDatabase
 import com.scalemind.core.data.entity.AgentMemoryEntity
 import com.scalemind.core.data.entity.AgentNoteEntity
+import com.scalemind.core.data.entity.ContainerProfileEntity
+import com.scalemind.core.data.entity.ItemPriceEntity
 import com.scalemind.core.data.entity.MeasurementLogEntity
 import com.scalemind.core.scalelink.protocol.AckFrame
 import com.scalemind.core.scalelink.protocol.ScaleCommand
@@ -48,6 +54,11 @@ object SmartScaleToolAdapters {
         onTimerAction: (String) -> Unit,
         onMemoryChanged: (String) -> Unit = {},
         onObservation: (domain: String, label: String, weightGrams: Float?, tempCelsius: Float?, unit: String?) -> Unit = { _, _, _, _, _ -> },
+        onContainerApplied: (ContainerProfileInfo, Float) -> Unit = { _, _ -> },
+        onActiveItemHint: (String?) -> Unit = {},
+        recipeRunner: RecipeRunnerEngine? = null,
+        onRecipeChanged: () -> Unit = {},
+        onTeachOfflineAi: (suspend (text: String, intentName: String) -> Boolean)? = null,
     ): List<AgentTool> = listOf(
         object : AgentTool {
             override val name = "scale_get_status"
@@ -469,6 +480,363 @@ object SmartScaleToolAdapters {
                     )
                 }
                 return JSONObject().put("ok", true).put("patterns", arr).toString()
+            }
+        },
+        object : AgentTool {
+            override val name = "note_update"
+            override val description = "Update an existing note by ID, optionally attaching live weight and temperature."
+            override val parametersJsonSchema =
+                "{\"type\":\"OBJECT\",\"properties\":{\"id\":{\"type\":\"INTEGER\"},\"title\":{\"type\":\"STRING\"},\"body\":{\"type\":\"STRING\"},\"category\":{\"type\":\"STRING\"},\"attach_live_scale\":{\"type\":\"BOOLEAN\"}},\"required\":[\"id\"]}"
+            override val safetyLevel = ToolSafetyLevel.SAFE_WRITE
+            override suspend fun execute(argsJson: String): String {
+                val args = runCatching { JSONObject(argsJson) }.getOrDefault(JSONObject())
+                val id = args.optLong("id", -1L)
+                if (id <= 0L) return JSONObject().put("ok", false).put("error", "INVALID_ID").toString()
+                val existing = database.agentNoteDao().getById(id)
+                    ?: return JSONObject().put("ok", false).put("error", "NOTE_NOT_FOUND").toString()
+                val title = args.optString("title", existing.title).ifBlank { existing.title }.take(80)
+                val body = args.optString("body", existing.body).ifBlank { existing.body }.take(1000)
+                val cat = args.optString("category", existing.category).uppercase().ifBlank { existing.category }
+                val attach = args.optBoolean("attach_live_scale", false)
+                val s = snapshotProvider()
+                val w = if (attach && s.connected) s.weightGrams else existing.weightGrams
+                val t = if (attach && s.connected) s.tempCelsius else existing.tempCelsius
+                database.agentNoteDao().updateFull(id, title, body, cat, w, t, System.currentTimeMillis())
+                return JSONObject()
+                    .put("ok", true)
+                    .put("id", id)
+                    .put("title", title)
+                    .put("weight_g", w?.let { round2(it) } ?: JSONObject.NULL)
+                    .put("temp_c", t?.let { round1(it) } ?: JSONObject.NULL)
+                    .toString()
+            }
+        },
+        object : AgentTool {
+            override val name = "price_save"
+            override val description = "Save or update an item/fruit unit price (e.g. per kg, per 100g/ons, or per g) for instant verification when weighed."
+            override val parametersJsonSchema =
+                "{\"type\":\"OBJECT\",\"properties\":{\"display_name\":{\"type\":\"STRING\"},\"item_key\":{\"type\":\"STRING\"},\"price_per_base_unit\":{\"type\":\"INTEGER\"},\"base_unit_grams\":{\"type\":\"NUMBER\"},\"base_unit_label\":{\"type\":\"STRING\"},\"currency\":{\"type\":\"STRING\"},\"typical_weight_g\":{\"type\":\"NUMBER\"}},\"required\":[\"display_name\",\"price_per_base_unit\"]}"
+            override val safetyLevel = ToolSafetyLevel.SAFE_WRITE
+            override suspend fun execute(argsJson: String): String {
+                val args = runCatching { JSONObject(argsJson) }.getOrDefault(JSONObject())
+                val displayName = args.optString("display_name", "").trim().take(40)
+                val price = args.optLong("price_per_base_unit", 0L)
+                if (displayName.isEmpty() || price <= 0L) {
+                    return JSONObject().put("ok", false).put("error", "INVALID_PRICE").toString()
+                }
+                val itemKey = PatternLearnerEngine.normalizeKey(args.optString("item_key", displayName).ifBlank { displayName })
+                val baseGrams = args.optDouble("base_unit_grams", 1000.0).toFloat().coerceAtLeast(0.01f)
+                val baseLabel = args.optString("base_unit_label", "kg").ifBlank { "kg" }
+                val currency = args.optString("currency", "IDR").uppercase().ifBlank { "IDR" }
+                val existing = database.itemPriceDao().getByKey(itemKey)
+                val typicalW = if (args.has("typical_weight_g") && !args.isNull("typical_weight_g")) {
+                    args.optDouble("typical_weight_g").toFloat()
+                } else {
+                    existing?.typicalUnitWeightG
+                }
+                val now = System.currentTimeMillis()
+                val id = database.itemPriceDao().upsert(
+                    ItemPriceEntity(
+                        id = existing?.id ?: 0,
+                        itemKey = itemKey,
+                        displayName = displayName,
+                        aliasesCsv = existing?.aliasesCsv.orEmpty(),
+                        pricePerBaseUnit = price,
+                        baseUnitGrams = baseGrams,
+                        baseUnitLabel = baseLabel,
+                        currency = currency,
+                        typicalUnitWeightG = typicalW,
+                        useCount = (existing?.useCount ?: 0) + 1,
+                        updatedAtMs = now,
+                    ),
+                )
+                onActiveItemHint(displayName)
+                onMemoryChanged("price:$itemKey=$price/$baseLabel")
+                return JSONObject()
+                    .put("ok", true)
+                    .put("id", id)
+                    .put("item_key", itemKey)
+                    .put("display_name", displayName)
+                    .put("price_per_base_unit", price)
+                    .put("base_unit_label", baseLabel)
+                    .put("currency", currency)
+                    .toString()
+            }
+        },
+        object : AgentTool {
+            override val name = "price_lookup"
+            override val description = "Search or list saved item prices from local Room database."
+            override val parametersJsonSchema =
+                "{\"type\":\"OBJECT\",\"properties\":{\"query\":{\"type\":\"STRING\"}}}"
+            override val safetyLevel = ToolSafetyLevel.READ
+            override suspend fun execute(argsJson: String): String {
+                val query = runCatching { JSONObject(argsJson).optString("query", "") }.getOrDefault("").trim()
+                val list = if (query.isEmpty()) database.itemPriceDao().getAll() else database.itemPriceDao().search(query, 10)
+                val arr = JSONArray()
+                list.forEach {
+                    arr.put(
+                        JSONObject()
+                            .put("id", it.id)
+                            .put("item_key", it.itemKey)
+                            .put("display_name", it.displayName)
+                            .put("price_per_base_unit", it.pricePerBaseUnit)
+                            .put("base_unit_grams", it.baseUnitGrams.toDouble())
+                            .put("base_unit_label", it.baseUnitLabel)
+                            .put("currency", it.currency)
+                            .put("use_count", it.useCount),
+                    )
+                }
+                return JSONObject().put("ok", true).put("prices", arr).toString()
+            }
+        },
+        object : AgentTool {
+            override val name = "price_calculate_live"
+            override val description = "Calculate total estimated price for the live net weight using saved item prices."
+            override val parametersJsonSchema =
+                "{\"type\":\"OBJECT\",\"properties\":{\"query\":{\"type\":\"STRING\"}}}"
+            override val safetyLevel = ToolSafetyLevel.READ
+            override suspend fun execute(argsJson: String): String {
+                val query = runCatching { JSONObject(argsJson).optString("query", "") }.getOrDefault("").trim()
+                val items = database.itemPriceDao().getAll().map { it.toDomain() }
+                val s = snapshotProvider()
+                val ranked = ContainerAndPriceMatcher.rankPriceCandidates(
+                    netGrams = s.weightGrams.coerceAtLeast(0f),
+                    items = items,
+                    activeItemHint = query.ifBlank { null },
+                    maxResults = 1,
+                )
+                val best = ranked.firstOrNull()
+                    ?: return JSONObject().put("ok", false).put("error", "NO_MATCHING_PRICE").toString()
+                if (query.isNotBlank()) onActiveItemHint(best.item.displayName)
+                return JSONObject()
+                    .put("ok", true)
+                    .put("item_key", best.item.itemKey)
+                    .put("display_name", best.item.displayName)
+                    .put("net_weight_g", round2(best.netWeightGrams))
+                    .put("estimated_total", best.estimatedTotal)
+                    .put("currency", best.item.currency)
+                    .put("is_stale", best.isStale)
+                    .put("age_days", best.ageDays)
+                    .toString()
+            }
+        },
+        object : AgentTool {
+            override val name = "price_delete"
+            override val description = "Delete a saved item price by key or display name."
+            override val parametersJsonSchema =
+                "{\"type\":\"OBJECT\",\"properties\":{\"query\":{\"type\":\"STRING\"}},\"required\":[\"query\"]}"
+            override val safetyLevel = ToolSafetyLevel.CONFIRM_REQUIRED
+            override suspend fun execute(argsJson: String): String {
+                val q = runCatching { JSONObject(argsJson).optString("query", "") }.getOrDefault("").trim()
+                val key = PatternLearnerEngine.normalizeKey(q)
+                val removed = database.itemPriceDao().deleteByKey(key)
+                return JSONObject().put("ok", removed > 0).put("deleted", removed).toString()
+            }
+        },
+        object : AgentTool {
+            override val name = "container_save_current"
+            override val description = "Save the current stable scale weight as a named container profile for auto-tare recognition."
+            override val parametersJsonSchema =
+                "{\"type\":\"OBJECT\",\"properties\":{\"name\":{\"type\":\"STRING\"},\"container_key\":{\"type\":\"STRING\"},\"auto_tare\":{\"type\":\"BOOLEAN\"}},\"required\":[\"name\"]}"
+            override val safetyLevel = ToolSafetyLevel.SAFE_WRITE
+            override suspend fun execute(argsJson: String): String {
+                val args = runCatching { JSONObject(argsJson) }.getOrDefault(JSONObject())
+                val name = args.optString("name", "").trim().take(40)
+                val s = snapshotProvider()
+                if (name.isEmpty() || !s.connected || s.weightGrams < 5.0f) {
+                    return JSONObject().put("ok", false).put("error", "INVALID_CONTAINER_WEIGHT").toString()
+                }
+                val key = PatternLearnerEngine.normalizeKey(args.optString("container_key", name).ifBlank { name })
+                val autoTare = args.optBoolean("auto_tare", false)
+                val existing = database.containerProfileDao().getByKey(key)
+                val tol = ContainerAndPriceMatcher.computeToleranceGrams(s.weightGrams)
+                val now = System.currentTimeMillis()
+                val entity = ContainerProfileEntity(
+                    id = existing?.id ?: 0,
+                    containerKey = key,
+                    name = name,
+                    tareWeightGrams = s.weightGrams,
+                    toleranceGrams = tol,
+                    autoTareEnabled = if (args.has("auto_tare")) autoTare else (existing?.autoTareEnabled ?: false),
+                    useCount = (existing?.useCount ?: 0) + 1,
+                    lastUsedMs = now,
+                    source = "USER",
+                )
+                val id = database.containerProfileDao().upsert(entity)
+                val savedInfo = entity.copy(id = id).toDomain()
+                onContainerApplied(savedInfo, s.weightGrams)
+                return JSONObject()
+                    .put("ok", true)
+                    .put("id", id)
+                    .put("container_key", key)
+                    .put("name", name)
+                    .put("tare_g", round2(s.weightGrams))
+                    .put("tolerance_g", round2(tol))
+                    .toString()
+            }
+        },
+        object : AgentTool {
+            override val name = "container_list"
+            override val description = "List saved container tare profiles."
+            override val parametersJsonSchema = "{\"type\":\"OBJECT\",\"properties\":{}}"
+            override val safetyLevel = ToolSafetyLevel.READ
+            override suspend fun execute(argsJson: String): String {
+                val list = database.containerProfileDao().getAll()
+                val arr = JSONArray()
+                list.forEach {
+                    arr.put(
+                        JSONObject()
+                            .put("id", it.id)
+                            .put("container_key", it.containerKey)
+                            .put("name", it.name)
+                            .put("tare_g", round2(it.tareWeightGrams))
+                            .put("auto_tare", it.autoTareEnabled)
+                            .put("use_count", it.useCount),
+                    )
+                }
+                return JSONObject().put("ok", true).put("containers", arr).toString()
+            }
+        },
+        object : AgentTool {
+            override val name = "container_match"
+            override val description = "Check if the current weight matches any saved container tare profile."
+            override val parametersJsonSchema = "{\"type\":\"OBJECT\",\"properties\":{}}"
+            override val safetyLevel = ToolSafetyLevel.READ
+            override suspend fun execute(argsJson: String): String {
+                val s = snapshotProvider()
+                val list = database.containerProfileDao().getAll().map { it.toDomain() }
+                val matches = ContainerAndPriceMatcher.matchContainers(s.weightGrams, list)
+                val arr = JSONArray()
+                matches.forEach {
+                    arr.put(JSONObject().put("container_key", it.containerKey).put("name", it.name).put("tare_g", round2(it.tareWeightGrams)))
+                }
+                return JSONObject().put("ok", true).put("weight_g", round2(s.weightGrams)).put("matches", arr).toString()
+            }
+        },
+        object : AgentTool {
+            override val name = "container_delete"
+            override val description = "Delete a saved container profile by key."
+            override val parametersJsonSchema =
+                "{\"type\":\"OBJECT\",\"properties\":{\"container_key\":{\"type\":\"STRING\"}},\"required\":[\"container_key\"]}"
+            override val safetyLevel = ToolSafetyLevel.CONFIRM_REQUIRED
+            override suspend fun execute(argsJson: String): String {
+                val rawKey = runCatching { JSONObject(argsJson).optString("container_key", "") }.getOrDefault("")
+                val key = PatternLearnerEngine.normalizeKey(rawKey)
+                val removed = database.containerProfileDao().deleteByKey(key)
+                return JSONObject().put("ok", removed > 0).put("deleted", removed).toString()
+            }
+        },
+        object : AgentTool {
+            override val name = "recipe_start_from_note"
+            override val description = "Start an interactive step-by-step recipe/procedure flow parsed from a saved note title or ID."
+            override val parametersJsonSchema =
+                "{\"type\":\"OBJECT\",\"properties\":{\"note_id\":{\"type\":\"INTEGER\"},\"query\":{\"type\":\"STRING\"},\"scale_factor\":{\"type\":\"NUMBER\"}}}"
+            override val safetyLevel = ToolSafetyLevel.SAFE_WRITE
+            override suspend fun execute(argsJson: String): String {
+                val runner = recipeRunner ?: return JSONObject().put("ok", false).put("error", "RECIPE_ENGINE_UNAVAILABLE").toString()
+                val args = runCatching { JSONObject(argsJson) }.getOrDefault(JSONObject())
+                val noteId = args.optLong("note_id", -1L)
+                val query = args.optString("query", "").trim()
+                val scale = args.optDouble("scale_factor", 1.0).toFloat()
+                val note = when {
+                    noteId > 0L -> database.agentNoteDao().getById(noteId)
+                    query.isNotEmpty() -> database.agentNoteDao().search(query, 1).firstOrNull()
+                    else -> database.agentNoteDao().getPinnedOrRecent(1).firstOrNull()
+                } ?: return JSONObject().put("ok", false).put("error", "NOTE_NOT_FOUND").toString()
+                val steps = NoteRecipeParser.parseFromNote(note.title, note.body)
+                val s = snapshotProvider()
+                runner.start(
+                    title = note.title,
+                    steps = steps,
+                    noteId = note.id,
+                    scaleFactor = scale,
+                    currentWeightG = s.weightGrams,
+                )
+                onRecipeChanged()
+                return JSONObject()
+                    .put("ok", true)
+                    .put("note_id", note.id)
+                    .put("title", note.title)
+                    .put("step_count", steps.size)
+                    .put("summary", runner.buildPromptSummary() ?: note.title)
+                    .toString()
+            }
+        },
+        object : AgentTool {
+            override val name = "recipe_control"
+            override val description = "Control the active recipe session: next, prev, pause, resume, scale, or complete."
+            override val parametersJsonSchema =
+                "{\"type\":\"OBJECT\",\"properties\":{\"action\":{\"type\":\"STRING\"},\"scale_factor\":{\"type\":\"NUMBER\"}},\"required\":[\"action\"]}"
+            override val safetyLevel = ToolSafetyLevel.SAFE_WRITE
+            override suspend fun execute(argsJson: String): String {
+                val runner = recipeRunner ?: return JSONObject().put("ok", false).put("error", "RECIPE_ENGINE_UNAVAILABLE").toString()
+                val args = runCatching { JSONObject(argsJson) }.getOrDefault(JSONObject())
+                val action = args.optString("action", "next").lowercase()
+                val updated = when (action) {
+                    "next", "skip" -> runner.nextStep()
+                    "prev", "back", "repeat" -> runner.previousStep()
+                    "pause", "resume", "toggle" -> runner.pauseOrResume()
+                    "scale" -> runner.setScaleFactor(args.optDouble("scale_factor", 1.0).toFloat())
+                    "complete", "stop" -> {
+                        val cur = runner.state.value
+                        if (cur.noteId != null && cur.actuals.isNotEmpty()) {
+                            val existing = database.agentNoteDao().getById(cur.noteId!!)
+                            if (existing != null) {
+                                database.agentNoteDao().updateFull(
+                                    id = existing.id,
+                                    title = existing.title,
+                                    body = (existing.body + runner.buildNoteUpdateAppendix()).take(1000),
+                                    category = existing.category,
+                                    weightGrams = cur.currentWeightG,
+                                    tempCelsius = cur.currentTempC,
+                                    updatedAtMs = System.currentTimeMillis(),
+                                )
+                            }
+                        }
+                        runner.stop()
+                    }
+                    else -> runner.state.value
+                }
+                onRecipeChanged()
+                return JSONObject()
+                    .put("ok", true)
+                    .put("status", updated.status.name)
+                    .put("step_index", updated.currentStepIndex + 1)
+                    .put("step_count", updated.steps.size)
+                    .put("feedback", updated.feedbackText)
+                    .toString()
+            }
+        },
+        object : AgentTool {
+            override val name = "recipe_get_progress"
+            override val description = "Read active interactive recipe step, progress, and live target feedback."
+            override val parametersJsonSchema = "{\"type\":\"OBJECT\",\"properties\":{}}"
+            override val safetyLevel = ToolSafetyLevel.READ
+            override suspend fun execute(argsJson: String): String {
+                val runner = recipeRunner ?: return JSONObject().put("ok", false).put("error", "RECIPE_ENGINE_UNAVAILABLE").toString()
+                val st = runner.state.value
+                return JSONObject()
+                    .put("ok", true)
+                    .put("status", st.status.name)
+                    .put("summary", runner.buildPromptSummary() ?: "")
+                    .put("feedback", st.feedbackText)
+                    .put("progress_pct", (st.progressRatio * 100f).roundToInt())
+                    .toString()
+            }
+        },
+        object : AgentTool {
+            override val name = "offline_ai_feedback"
+            override val description = "Teach the internal offline intent classifier with a user-corrected phrase and target tool name."
+            override val parametersJsonSchema =
+                "{\"type\":\"OBJECT\",\"properties\":{\"text\":{\"type\":\"STRING\"},\"intent\":{\"type\":\"STRING\"}},\"required\":[\"text\",\"intent\"]}"
+            override val safetyLevel = ToolSafetyLevel.SAFE_WRITE
+            override suspend fun execute(argsJson: String): String {
+                val teach = onTeachOfflineAi ?: return JSONObject().put("ok", false).put("error", "TRAINER_UNAVAILABLE").toString()
+                val args = runCatching { JSONObject(argsJson) }.getOrDefault(JSONObject())
+                val text = args.optString("text", "").trim()
+                val intent = args.optString("intent", "").trim()
+                val ok = teach(text, intent)
+                return JSONObject().put("ok", ok).put("intent", intent).toString()
             }
         },
     )

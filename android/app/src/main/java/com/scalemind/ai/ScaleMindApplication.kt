@@ -8,17 +8,36 @@ import com.scalemind.core.ai.memory.MemoryItem
 import com.scalemind.core.ai.memory.NoteItem
 import com.scalemind.core.ai.memory.PatternItem
 import com.scalemind.core.ai.memory.PatternLearnerEngine
+import com.scalemind.core.ai.offline.OfflineIntentTrainer
+import com.scalemind.core.ai.offline.TrainerStats
+import com.scalemind.core.ai.offline.TrainingExample
+import com.scalemind.core.ai.proactive.ContainerProfileInfo
+import com.scalemind.core.ai.proactive.ItemPriceInfo
+import com.scalemind.core.ai.proactive.ScaleProactiveEngine
+import com.scalemind.core.ai.recipe.NoteRecipeParser
+import com.scalemind.core.ai.recipe.RecipeRunnerEngine
+import com.scalemind.core.ai.recipe.RecipeSessionStatus
 import com.scalemind.core.ai.security.AgentCredentialStore
 import com.scalemind.core.ai.session.AgentSessionController
 import com.scalemind.core.data.ScaleMindDatabase
 import com.scalemind.core.data.entity.AgentMemoryEntity
 import com.scalemind.core.data.entity.AgentMessageEntity
 import com.scalemind.core.data.entity.AgentNoteEntity
+import com.scalemind.core.data.entity.ContainerProfileEntity
+import com.scalemind.core.data.entity.ItemPriceEntity
+import com.scalemind.core.data.entity.OfflineTrainingExampleEntity
+import com.scalemind.core.data.entity.RecipeSessionStateEntity
 import com.scalemind.core.data.entity.ScalePatternEntity
 import com.scalemind.core.scalelink.transport.ScaleTransportManager
 import com.scalemind.core.ui.i18n.DynamicLocaleManager
 import com.scalemind.core.ui.settings.ScaleSettingsStore
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.conscrypt.Conscrypt
 import java.security.Security
@@ -29,6 +48,13 @@ class ScaleMindApplication : Application() {
     val transport: ScaleTransportManager by lazy { ScaleTransportManager(applicationContext) }
     val settingsStore: ScaleSettingsStore by lazy { ScaleSettingsStore(applicationContext) }
     val credentialStore: AgentCredentialStore by lazy { AgentCredentialStore(applicationContext) }
+    val proactiveEngine: ScaleProactiveEngine by lazy { ScaleProactiveEngine() }
+    val recipeRunner: RecipeRunnerEngine by lazy { RecipeRunnerEngine() }
+    val offlineTrainer: OfflineIntentTrainer by lazy { OfflineIntentTrainer() }
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var cachedSeedExamples: List<TrainingExample> = emptyList()
+    private val _trainerStats = MutableStateFlow(offlineTrainer.getStats())
+    val trainerStats: StateFlow<TrainerStats> = _trainerStats.asStateFlow()
 
     val agentController: AgentSessionController by lazy {
         AgentSessionController(
@@ -52,6 +78,119 @@ class ScaleMindApplication : Application() {
         super.onCreate()
         // Enable TLS 1.3 via Conscrypt on Android 6.0-9 (API 23-28)
         runCatching { Security.insertProviderAt(Conscrypt.newProvider(), 1) }
+        proactiveEngine.recipeHook = recipeRunner
+        appScope.launch {
+            initializeOfflineTrainer()
+            restoreActiveRecipeSession()
+        }
+    }
+
+    suspend fun initializeOfflineTrainer() = withContext(Dispatchers.IO) {
+        val seedJson = runCatching {
+            assets.open("offline_intents_seed.json").bufferedReader().use { it.readText() }
+        }.getOrDefault("{\"examples\":[]}")
+        val seeds = OfflineIntentTrainer.parseExamplesJson(seedJson, defaultSource = "SEED")
+        cachedSeedExamples = seeds
+        val userEntities = database.offlineTrainingDao().getAll()
+        val userExamples = userEntities.map {
+            TrainingExample(
+                text = it.text,
+                intentName = it.intentName,
+                languageTag = it.languageTag,
+                source = it.source,
+            )
+        }
+        offlineTrainer.loadSeedAndUser(seeds, userExamples)
+        _trainerStats.value = offlineTrainer.getStats()
+    }
+
+    suspend fun teachOfflineIntent(
+        text: String,
+        intentName: String,
+        lang: String = DynamicLocaleManager.activeLanguageTag(),
+        source: String = "USER_CORRECTION",
+    ): Boolean = withContext(Dispatchers.IO) {
+        val ex = TrainingExample(text = text.trim(), intentName = intentName, languageTag = lang, source = source)
+        val ok = offlineTrainer.addUserExample(ex)
+        if (ok) {
+            database.offlineTrainingDao().upsert(
+                OfflineTrainingExampleEntity(
+                    text = ex.text,
+                    normalizedText = OfflineIntentTrainer.normalizeText(ex.text),
+                    intentName = ex.intentName,
+                    languageTag = ex.languageTag,
+                    source = ex.source,
+                    createdAtMs = System.currentTimeMillis(),
+                ),
+            )
+            _trainerStats.value = offlineTrainer.getStats()
+        }
+        ok
+    }
+
+    suspend fun resetOfflineTrainerToSeed() = withContext(Dispatchers.IO) {
+        database.offlineTrainingDao().clearAll()
+        offlineTrainer.loadSeedAndUser(cachedSeedExamples, emptyList())
+        _trainerStats.value = offlineTrainer.getStats()
+    }
+
+    suspend fun importOfflineTrainingJson(json: String): Int = withContext(Dispatchers.IO) {
+        val imported = offlineTrainer.importExamplesJson(json, source = "IMPORTED")
+        if (imported.isNotEmpty()) {
+            val now = System.currentTimeMillis()
+            database.offlineTrainingDao().upsertAll(
+                imported.map { ex ->
+                    OfflineTrainingExampleEntity(
+                        text = ex.text,
+                        normalizedText = OfflineIntentTrainer.normalizeText(ex.text),
+                        intentName = ex.intentName,
+                        languageTag = ex.languageTag,
+                        source = ex.source,
+                        createdAtMs = now,
+                    )
+                },
+            )
+            _trainerStats.value = offlineTrainer.getStats()
+        }
+        imported.size
+    }
+
+    suspend fun persistActiveRecipeSession() = withContext(Dispatchers.IO) {
+        val s = recipeRunner.state.value
+        if (s.steps.isEmpty()) return@withContext
+        val now = System.currentTimeMillis()
+        database.recipeSessionDao().upsert(
+            RecipeSessionStateEntity(
+                id = s.sessionId,
+                noteId = s.noteId,
+                title = s.title,
+                stepsJson = NoteRecipeParser.stepsToJson(s.steps),
+                currentStepIndex = s.currentStepIndex,
+                scaleFactor = s.scaleFactor,
+                status = s.status.name,
+                actualLogJson = recipeRunner.actualsToJson(),
+                startedAtMs = now,
+                updatedAtMs = now,
+            ),
+        )
+    }
+
+    private suspend fun restoreActiveRecipeSession() {
+        val active = runCatching { database.recipeSessionDao().getActive() }.getOrNull() ?: return
+        val steps = NoteRecipeParser.stepsFromJson(active.stepsJson)
+        if (steps.isEmpty()) return
+        recipeRunner.start(
+            title = active.title,
+            steps = steps,
+            noteId = active.noteId,
+            sessionId = active.id,
+            scaleFactor = active.scaleFactor,
+            startStepIndex = active.currentStepIndex,
+            isId = DynamicLocaleManager.isIndonesian(),
+        )
+        if (active.status == RecipeSessionStatus.PAUSED.name) {
+            recipeRunner.pauseOrResume()
+        }
     }
 
     suspend fun buildLiveAgentContext(): String = withContext(Dispatchers.IO) {
@@ -60,12 +199,16 @@ class ScaleMindApplication : Application() {
         val patterns = database.scalePatternDao().getTopPatterns(minSamples = 2, limit = 6).map { it.toDomain() }
         val notes = database.agentNoteDao().getPinnedOrRecent(4).map { it.toDomain() }
         val recentMsgs = database.agentMessageDao().getRecent(8).map { it.toTranscript() }
+        val topPrices = database.itemPriceDao().getAll().take(5).map { it.toDomain() }
         AgentContextBuilder.buildPromptBlock(
             languageTag = lang,
             memories = memories,
             patterns = patterns,
             notes = notes,
             recentMessages = recentMsgs,
+            activeContainer = proactiveEngine.activeContainer,
+            topPrices = topPrices,
+            activeRecipeSummary = recipeRunner.buildPromptSummary(lang == "id" || lang == "in"),
         )
     }
 
@@ -173,4 +316,30 @@ fun AgentMessageEntity.toTranscript(): TranscriptEntry = TranscriptEntry(
     text = text,
     emotion = AgentEmotion.fromWire(emotion),
     timestampMs = timestampMs,
+)
+
+fun ItemPriceEntity.toDomain(): ItemPriceInfo = ItemPriceInfo(
+    id = id,
+    itemKey = itemKey,
+    displayName = displayName,
+    aliases = aliasesCsv.split(',').map { it.trim() }.filter { it.isNotEmpty() },
+    pricePerBaseUnit = pricePerBaseUnit,
+    baseUnitGrams = baseUnitGrams,
+    baseUnitLabel = baseUnitLabel,
+    currency = currency,
+    typicalUnitWeightG = typicalUnitWeightG,
+    useCount = useCount,
+    updatedAtMs = updatedAtMs,
+)
+
+fun ContainerProfileEntity.toDomain(): ContainerProfileInfo = ContainerProfileInfo(
+    id = id,
+    containerKey = containerKey,
+    name = name,
+    tareWeightGrams = tareWeightGrams,
+    toleranceGrams = toleranceGrams,
+    autoTareEnabled = autoTareEnabled,
+    useCount = useCount,
+    lastUsedMs = lastUsedMs,
+    source = source,
 )

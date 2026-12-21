@@ -24,6 +24,11 @@ data class ScaleMindSettings(
     val aiTtsReadoutEnabled: Boolean = true,
     val ledPulseSyncEnabled: Boolean = true,
     val thermalAlertThresholdC: Float = 60.0f,
+    // Proactive Scale Intelligence (Phase 1)
+    val proactiveAutoRespondEnabled: Boolean = true,
+    val proactiveTtsMode: String = "MANUAL", // MANUAL | AUTO
+    val autoTareMode: String = "CONFIRM", // OFF | CONFIRM | AUTO
+    val quietModeEnabled: Boolean = false,
     // Cached local calibration snapshot (visible even before ESP32 reconnects)
     val lastCalTimestampMs: Long = 0L,
     val lastCalScaleFactor: Float = 0f,
@@ -98,6 +103,34 @@ class ScaleSettingsStore(context: Context) {
             putFloat(KEY_THERMAL_ALERT, thresholdC.coerceIn(30f, 120f))
         }
 
+    fun setProactiveAutoRespondEnabled(enabled: Boolean) =
+        update({ it.copy(proactiveAutoRespondEnabled = enabled) }) {
+            putBoolean(KEY_PROACTIVE_AUTO, enabled)
+        }
+
+    fun setProactiveTtsMode(mode: String) {
+        val norm = if (mode.equals("AUTO", ignoreCase = true)) "AUTO" else "MANUAL"
+        update({ it.copy(proactiveTtsMode = norm) }) {
+            putString(KEY_PROACTIVE_TTS_MODE, norm)
+        }
+    }
+
+    fun setAutoTareMode(mode: String) {
+        val norm = when (mode.uppercase()) {
+            "OFF" -> "OFF"
+            "AUTO" -> "AUTO"
+            else -> "CONFIRM"
+        }
+        update({ it.copy(autoTareMode = norm) }) {
+            putString(KEY_AUTO_TARE_MODE, norm)
+        }
+    }
+
+    fun setQuietModeEnabled(enabled: Boolean) =
+        update({ it.copy(quietModeEnabled = enabled) }) {
+            putBoolean(KEY_QUIET_MODE, enabled)
+        }
+
     fun saveCalibrationSnapshot(
         timestampMs: Long = System.currentTimeMillis(),
         scaleFactor: Float? = null,
@@ -154,6 +187,10 @@ class ScaleSettingsStore(context: Context) {
             aiTtsReadoutEnabled = prefs.getBoolean(KEY_TTS_READOUT, true),
             ledPulseSyncEnabled = prefs.getBoolean(KEY_LED_PULSE_SYNC, true),
             thermalAlertThresholdC = prefs.getFloat(KEY_THERMAL_ALERT, 60.0f),
+            proactiveAutoRespondEnabled = prefs.getBoolean(KEY_PROACTIVE_AUTO, true),
+            proactiveTtsMode = prefs.getString(KEY_PROACTIVE_TTS_MODE, "MANUAL") ?: "MANUAL",
+            autoTareMode = prefs.getString(KEY_AUTO_TARE_MODE, "CONFIRM") ?: "CONFIRM",
+            quietModeEnabled = prefs.getBoolean(KEY_QUIET_MODE, false),
             lastCalTimestampMs = prefs.getLong(KEY_CAL_TS, 0L),
             lastCalScaleFactor = prefs.getFloat(KEY_CAL_SCALE, 0f),
             lastCalZeroOffset = prefs.getLong(KEY_CAL_ZERO, 0L),
@@ -180,6 +217,10 @@ class ScaleSettingsStore(context: Context) {
         private const val KEY_TTS_READOUT = "tts_readout"
         private const val KEY_LED_PULSE_SYNC = "led_pulse_sync"
         private const val KEY_THERMAL_ALERT = "thermal_alert"
+        private const val KEY_PROACTIVE_AUTO = "proactive_auto_respond"
+        private const val KEY_PROACTIVE_TTS_MODE = "proactive_tts_mode"
+        private const val KEY_AUTO_TARE_MODE = "auto_tare_mode"
+        private const val KEY_QUIET_MODE = "quiet_mode"
         private const val KEY_CAL_TS = "cal_ts"
         private const val KEY_CAL_SCALE = "cal_scale"
         private const val KEY_CAL_ZERO = "cal_zero"

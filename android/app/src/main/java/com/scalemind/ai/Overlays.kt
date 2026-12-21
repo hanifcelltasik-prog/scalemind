@@ -293,6 +293,54 @@ fun SettingsOverlayScreen(
         }
 
         SkeuoSectionCard {
+            Text(stringResource(R.string.settings_proactive_section), style = SkeuoTypography.microLabel, color = colors.ledEmeraldActive)
+            Spacer(Modifier.height(4.dp))
+            ToggleRow(stringResource(R.string.settings_proactive_auto), settings.proactiveAutoRespondEnabled) {
+                settingsStore.setProactiveAutoRespondEnabled(it)
+            }
+            ToggleRow(stringResource(R.string.settings_quiet_mode), settings.quietModeEnabled) {
+                settingsStore.setQuietModeEnabled(it)
+            }
+            Spacer(Modifier.height(6.dp))
+            Text(stringResource(R.string.settings_proactive_tts), style = SkeuoTypography.microLabel, color = colors.labelEngraved)
+            Spacer(Modifier.height(4.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                listOf(
+                    "MANUAL" to stringResource(R.string.settings_tts_manual),
+                    "AUTO" to stringResource(R.string.settings_tts_auto),
+                ).forEach { (mode, lbl) ->
+                    SkeuoTactileButton(
+                        lbl,
+                        onClick = { settingsStore.setProactiveTtsMode(mode) },
+                        selected = settings.proactiveTtsMode.equals(mode, ignoreCase = true),
+                        accentColor = colors.accentCyan,
+                        modifier = Modifier.weight(1f),
+                        height = 34.dp,
+                    )
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            Text(stringResource(R.string.settings_auto_tare_mode), style = SkeuoTypography.microLabel, color = colors.labelEngraved)
+            Spacer(Modifier.height(4.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                listOf(
+                    "OFF" to stringResource(R.string.settings_tare_off),
+                    "CONFIRM" to stringResource(R.string.settings_tare_confirm),
+                    "AUTO" to stringResource(R.string.settings_tare_auto),
+                ).forEach { (mode, lbl) ->
+                    SkeuoTactileButton(
+                        lbl,
+                        onClick = { settingsStore.setAutoTareMode(mode) },
+                        selected = settings.autoTareMode.equals(mode, ignoreCase = true),
+                        accentColor = colors.ledAmberThermal,
+                        modifier = Modifier.weight(1f),
+                        height = 34.dp,
+                    )
+                }
+            }
+        }
+
+        SkeuoSectionCard {
             ToggleRow(stringResource(R.string.settings_tts), settings.aiTtsReadoutEnabled) { settingsStore.setAiTtsReadoutEnabled(it) }
             ToggleRow(stringResource(R.string.settings_barge_in), settings.aiBargeInEnabled) { settingsStore.setAiBargeInEnabled(it) }
             ToggleRow(stringResource(R.string.settings_overlay), settings.aiOverlayEnabled) { settingsStore.setAiOverlayEnabled(it) }

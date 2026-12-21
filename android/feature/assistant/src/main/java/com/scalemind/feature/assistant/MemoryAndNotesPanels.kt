@@ -30,6 +30,11 @@ import androidx.compose.ui.unit.sp
 import com.scalemind.core.ai.memory.MemoryItem
 import com.scalemind.core.ai.memory.NoteItem
 import com.scalemind.core.ai.memory.PatternItem
+import com.scalemind.core.ai.offline.OfflineIntentTrainer
+import com.scalemind.core.ai.offline.TrainerStats
+import com.scalemind.core.ai.proactive.ContainerAndPriceMatcher
+import com.scalemind.core.ai.proactive.ContainerProfileInfo
+import com.scalemind.core.ai.proactive.ItemPriceInfo
 import com.scalemind.core.ui.components.SkeuoSectionCard
 import com.scalemind.core.ui.components.SkeuoTactileButton
 import com.scalemind.core.ui.theme.LocalSkeuoColors
@@ -40,16 +45,37 @@ import java.util.Locale
 internal fun MemoryPanel(
     memories: List<MemoryItem>,
     patterns: List<PatternItem>,
+    itemPrices: List<ItemPriceInfo> = emptyList(),
+    containers: List<ContainerProfileInfo> = emptyList(),
+    isScaleConnected: Boolean = false,
+    liveWeightLabel: String = "",
     onAddMemory: (key: String, content: String, category: String) -> Unit,
     onTogglePinMemory: (Long, Boolean) -> Unit,
     onDeleteMemory: (Long) -> Unit,
     onRefreshContext: () -> Unit,
+    onSaveItemPrice: (displayName: String, price: Long, baseUnitLabel: String) -> Unit = { _, _, _ -> },
+    onDeleteItemPrice: (Long) -> Unit = {},
+    onSaveContainer: (name: String) -> Unit = {},
+    onToggleContainerAutoTare: (Long, Boolean) -> Unit = { _, _ -> },
+    onDeleteContainer: (Long) -> Unit = {},
+    trainerStats: TrainerStats = TrainerStats(0, 0, 0, 0, 0f),
+    availableIntents: List<String> = emptyList(),
+    onTeachOfflineAi: (phrase: String, intentName: String) -> Unit = { _, _ -> },
+    onExportOfflineAi: () -> Unit = {},
+    onImportOfflineAi: () -> Unit = {},
+    onResetOfflineAi: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalSkeuoColors.current
     var newKey by rememberSaveable { mutableStateOf("") }
     var newContent by rememberSaveable { mutableStateOf("") }
     var newCategory by rememberSaveable { mutableStateOf("PREFERENCE") }
+    var priceName by rememberSaveable { mutableStateOf("") }
+    var priceAmount by rememberSaveable { mutableStateOf("") }
+    var priceUnit by rememberSaveable { mutableStateOf("kg") }
+    var containerName by rememberSaveable { mutableStateOf("") }
+    var teachPhrase by rememberSaveable { mutableStateOf("") }
+    var teachIntent by rememberSaveable { mutableStateOf("scale_tare") }
 
     LazyColumn(
         modifier = modifier
@@ -122,6 +148,281 @@ internal fun MemoryPanel(
                         onClick = onRefreshContext,
                         accentColor = colors.accentCyan,
                         height = 38.dp,
+                    )
+                }
+            }
+        }
+
+        item {
+            SkeuoSectionCard {
+                Text(stringResource(R.string.price_add_title), style = SkeuoTypography.microLabel, color = colors.ledEmeraldActive)
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                    OutlinedTextField(
+                        value = priceName,
+                        onValueChange = { priceName = it },
+                        label = { Text(stringResource(R.string.price_name_hint)) },
+                        singleLine = true,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = colors.accentCyan,
+                            unfocusedBorderColor = colors.shadowBottomEdge,
+                            focusedTextColor = colors.lcdDigitPrimary,
+                            unfocusedTextColor = colors.lcdDigitPrimary,
+                        ),
+                        modifier = Modifier.weight(1.2f),
+                    )
+                    OutlinedTextField(
+                        value = priceAmount,
+                        onValueChange = { priceAmount = it.filter { ch -> ch.isDigit() } },
+                        label = { Text(stringResource(R.string.price_amount_hint)) },
+                        singleLine = true,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = colors.accentCyan,
+                            unfocusedBorderColor = colors.shadowBottomEdge,
+                            focusedTextColor = colors.lcdDigitPrimary,
+                            unfocusedTextColor = colors.lcdDigitPrimary,
+                        ),
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                    listOf("kg", "ons", "100g", "g").forEach { unit ->
+                        SkeuoTactileButton(
+                            label = "/$unit",
+                            onClick = { priceUnit = unit },
+                            selected = priceUnit == unit,
+                            accentColor = colors.ledEmeraldActive,
+                            height = 28.dp,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                SkeuoTactileButton(
+                    label = stringResource(R.string.price_btn_save),
+                    onClick = {
+                        val amt = priceAmount.toLongOrNull() ?: 0L
+                        if (priceName.isNotBlank() && amt > 0L) {
+                            onSaveItemPrice(priceName.trim(), amt, priceUnit)
+                            priceName = ""
+                            priceAmount = ""
+                        }
+                    },
+                    selected = true,
+                    accentColor = colors.ledEmeraldActive,
+                    height = 36.dp,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
+
+        item {
+            Text(
+                text = "${stringResource(R.string.price_section_title).uppercase()} (${itemPrices.size})",
+                style = SkeuoTypography.microLabel,
+                color = colors.ledEmeraldActive,
+                modifier = Modifier.padding(top = 4.dp, start = 4.dp),
+            )
+        }
+
+        if (itemPrices.isEmpty()) {
+            item {
+                SkeuoSectionCard {
+                    Text(stringResource(R.string.price_empty), style = SkeuoTypography.body, color = colors.labelEngraved)
+                }
+            }
+        } else {
+            items(itemPrices, key = { "price-${it.id}" }) { p ->
+                SkeuoSectionCard {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(p.displayName, style = SkeuoTypography.body.copy(fontWeight = FontWeight.Bold), color = colors.lcdDigitPrimary)
+                            Text(
+                                text = "${ContainerAndPriceMatcher.formatCurrency(p.pricePerBaseUnit, p.currency)}/${p.baseUnitLabel} • ${p.useCount}x",
+                                style = SkeuoTypography.microLabel,
+                                color = colors.ledEmeraldActive,
+                            )
+                        }
+                        SkeuoTactileButton(
+                            label = stringResource(R.string.common_delete),
+                            onClick = { onDeleteItemPrice(p.id) },
+                            accentColor = colors.ledCrimsonAlert,
+                            height = 30.dp,
+                        )
+                    }
+                }
+            }
+        }
+
+        item {
+            SkeuoSectionCard {
+                Text(
+                    text = if (isScaleConnected) "${stringResource(R.string.container_add_title)} ($liveWeightLabel)" else stringResource(R.string.container_add_title),
+                    style = SkeuoTypography.microLabel,
+                    color = colors.accentCyan,
+                )
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = containerName,
+                        onValueChange = { containerName = it },
+                        label = { Text(stringResource(R.string.container_name_hint)) },
+                        singleLine = true,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = colors.accentCyan,
+                            unfocusedBorderColor = colors.shadowBottomEdge,
+                            focusedTextColor = colors.lcdDigitPrimary,
+                            unfocusedTextColor = colors.lcdDigitPrimary,
+                        ),
+                        modifier = Modifier.weight(1f),
+                    )
+                    SkeuoTactileButton(
+                        label = stringResource(R.string.container_btn_save),
+                        onClick = {
+                            if (containerName.isNotBlank()) {
+                                onSaveContainer(containerName.trim())
+                                containerName = ""
+                            }
+                        },
+                        selected = true,
+                        accentColor = colors.accentCyan,
+                        height = 44.dp,
+                    )
+                }
+            }
+        }
+
+        item {
+            Text(
+                text = "${stringResource(R.string.container_section_title).uppercase()} (${containers.size})",
+                style = SkeuoTypography.microLabel,
+                color = colors.accentCyan,
+                modifier = Modifier.padding(top = 4.dp, start = 4.dp),
+            )
+        }
+
+        if (containers.isEmpty()) {
+            item {
+                SkeuoSectionCard {
+                    Text(stringResource(R.string.container_empty), style = SkeuoTypography.body, color = colors.labelEngraved)
+                }
+            }
+        } else {
+            items(containers, key = { "cnt-${it.id}" }) { c ->
+                SkeuoSectionCard {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(c.name, style = SkeuoTypography.body.copy(fontWeight = FontWeight.Bold), color = colors.lcdDigitPrimary)
+                            Text(
+                                text = String.format(Locale.US, "%.1fg ±%.1fg • %dx [%s]", c.tareWeightGrams, c.toleranceGrams, c.useCount, c.source),
+                                style = SkeuoTypography.microLabel,
+                                color = colors.labelEngraved,
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            SkeuoTactileButton(
+                                label = stringResource(R.string.container_auto_tare),
+                                onClick = { onToggleContainerAutoTare(c.id, !c.autoTareEnabled) },
+                                selected = c.autoTareEnabled,
+                                accentColor = colors.ledAmberThermal,
+                                height = 28.dp,
+                            )
+                            SkeuoTactileButton(
+                                label = stringResource(R.string.common_delete),
+                                onClick = { onDeleteContainer(c.id) },
+                                accentColor = colors.ledCrimsonAlert,
+                                height = 28.dp,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            SkeuoSectionCard {
+                Text(stringResource(R.string.brain_title), style = SkeuoTypography.microLabel, color = colors.ledAmberThermal)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = stringResource(
+                        R.string.brain_stats_fmt,
+                        trainerStats.seedCount,
+                        trainerStats.userCount,
+                        trainerStats.estimatedAccuracyPct,
+                    ),
+                    style = SkeuoTypography.microLabel,
+                    color = colors.labelEngraved,
+                )
+                Spacer(Modifier.height(6.dp))
+                OutlinedTextField(
+                    value = teachPhrase,
+                    onValueChange = { teachPhrase = it },
+                    label = { Text(stringResource(R.string.brain_phrase_hint)) },
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = colors.accentCyan,
+                        unfocusedBorderColor = colors.shadowBottomEdge,
+                        focusedTextColor = colors.lcdDigitPrimary,
+                        unfocusedTextColor = colors.lcdDigitPrimary,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(6.dp))
+                val choices = availableIntents.ifEmpty {
+                    listOf("scale_tare", "scale_get_status", "maker_get_thermal_risk", "price_calculate_live", "recipe_control")
+                }.take(4)
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
+                    choices.forEach { intent ->
+                        SkeuoTactileButton(
+                            label = OfflineIntentTrainer.friendlyIntentLabel(intent, isId = Locale.getDefault().language in listOf("id", "in")),
+                            onClick = { teachIntent = intent },
+                            selected = teachIntent == intent,
+                            accentColor = colors.ledAmberThermal,
+                            height = 28.dp,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                    SkeuoTactileButton(
+                        label = stringResource(R.string.brain_btn_teach),
+                        onClick = {
+                            if (teachPhrase.isNotBlank()) {
+                                onTeachOfflineAi(teachPhrase.trim(), teachIntent)
+                                teachPhrase = ""
+                            }
+                        },
+                        selected = true,
+                        accentColor = colors.ledEmeraldActive,
+                        height = 34.dp,
+                        modifier = Modifier.weight(1f),
+                    )
+                    SkeuoTactileButton(
+                        label = stringResource(R.string.brain_btn_export),
+                        onClick = onExportOfflineAi,
+                        accentColor = colors.accentCyan,
+                        height = 34.dp,
+                    )
+                    SkeuoTactileButton(
+                        label = stringResource(R.string.brain_btn_import),
+                        onClick = onImportOfflineAi,
+                        height = 34.dp,
+                    )
+                    SkeuoTactileButton(
+                        label = stringResource(R.string.brain_btn_reset),
+                        onClick = onResetOfflineAi,
+                        accentColor = colors.ledCrimsonAlert,
+                        height = 34.dp,
                     )
                 }
             }
@@ -250,6 +551,7 @@ internal fun NotesPanel(
     onSaveNote: (editId: Long?, title: String, body: String, category: String, attachLive: Boolean) -> Unit,
     onTogglePinNote: (Long, Boolean) -> Unit,
     onDeleteNote: (Long) -> Unit,
+    onStartRecipe: (NoteItem) -> Unit = {},
     onAskAiAboutNote: (NoteItem) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -434,6 +736,13 @@ internal fun NotesPanel(
                     Text(n.body, style = SkeuoTypography.body, color = colors.lcdDigitPrimary)
                     Spacer(Modifier.height(6.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        SkeuoTactileButton(
+                            label = stringResource(R.string.recipe_run_btn),
+                            onClick = { onStartRecipe(n) },
+                            selected = true,
+                            accentColor = colors.ledEmeraldActive,
+                            height = 30.dp,
+                        )
                         SkeuoTactileButton(
                             label = stringResource(R.string.note_btn_ask_ai),
                             onClick = { onAskAiAboutNote(n) },

@@ -118,6 +118,16 @@
     <string name="settings_led_sync">ESP32 LED Sync (GPIO 2/15)</string>
     <string name="settings_stream_rate">Telemetry Stream Rate (v1.1)</string>
     <string name="settings_keep_on">Keep Screen On</string>
+    <string name="settings_proactive_section">Proactive Scale Intelligence</string>
+    <string name="settings_proactive_auto">Auto-Respond on Weight &amp; Temp</string>
+    <string name="settings_proactive_tts">Proactive Voice (TTS) Mode</string>
+    <string name="settings_tts_manual">Manual</string>
+    <string name="settings_tts_auto">Auto</string>
+    <string name="settings_auto_tare_mode">Container Auto-Tare Mode</string>
+    <string name="settings_tare_off">Off</string>
+    <string name="settings_tare_confirm">1-Tap</string>
+    <string name="settings_tare_auto">Auto</string>
+    <string name="settings_quiet_mode">Quiet Mode (Critical Only)</string>
     <string name="settings_close">Close</string>
     <string name="mic_perm_denied">Microphone permission denied. You can still command ScaleMind AI via text.</string>
 </resources>

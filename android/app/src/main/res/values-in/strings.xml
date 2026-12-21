@@ -118,6 +118,16 @@
     <string name="settings_led_sync">Sinkronisasi LED ESP32 (GPIO 2/15)</string>
     <string name="settings_stream_rate">Frekuensi Stream Telemetri (v1.1)</string>
     <string name="settings_keep_on">Layar Tetap Menyala</string>
+    <string name="settings_proactive_section">Respons Proaktif Timbangan</string>
+    <string name="settings_proactive_auto">Auto-Respon Berat &amp; Suhu</string>
+    <string name="settings_proactive_tts">Mode Suara Proaktif (TTS)</string>
+    <string name="settings_tts_manual">Manual</string>
+    <string name="settings_tts_auto">Auto</string>
+    <string name="settings_auto_tare_mode">Mode Auto-Tare Wadah</string>
+    <string name="settings_tare_off">Mati</string>
+    <string name="settings_tare_confirm">1-Ketuk</string>
+    <string name="settings_tare_auto">Auto</string>
+    <string name="settings_quiet_mode">Mode Senyap (Kritis Saja)</string>
     <string name="settings_close">Tutup</string>
     <string name="mic_perm_denied">Izin mikrofon ditolak. Anda tetap bisa mengontrol ScaleMind AI lewat teks.</string>
 </resources>
