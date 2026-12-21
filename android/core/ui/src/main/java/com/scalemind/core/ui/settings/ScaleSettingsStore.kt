@@ -9,6 +9,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import java.net.URLDecoder
+import java.net.URLEncoder
+import java.util.Locale
 
 data class ScaleMindSettings(
     val themeMode: InstrumentThemeMode = InstrumentThemeMode.DARKROOM_CARBON,
@@ -22,6 +25,8 @@ data class ScaleMindSettings(
     val openAiPresetId: String = "GROQ",
     val openAiBaseUrl: String = "",
     val openAiModel: String = "",
+    val openAiPresetUrls: Map<String, String> = emptyMap(),
+    val openAiPresetModels: Map<String, String> = emptyMap(),
     val geminiModel: String = "gemini-4-live",
     val geminiVoiceName: String = "Aoede",
     val lowTokenMode: Boolean = true,
@@ -29,6 +34,10 @@ data class ScaleMindSettings(
     val hybridOfflineFirst: Boolean = true,
     val autoFallbackOffline: Boolean = true,
     val groqWhisperSttEnabled: Boolean = false,
+    val sseStreamingEnabled: Boolean = true,
+    val ttsEngineMode: String = "AUTO_NEURAL", // AUTO_NEURAL | GEMINI_NEURAL | LOCAL_ANDROID
+    val geminiTtsModel: String = "gemini-3.8-flash-lite-tts",
+    val conversationStyle: String = "NATURAL", // NATURAL | CONCISE
     val vendorManifestUrl: String = "",
     val aiBargeInEnabled: Boolean = true,
     val aiOverlayEnabled: Boolean = true,
@@ -54,7 +63,27 @@ data class ScaleMindSettings(
     val lastBtName: String = "",
     val lastBtMode: String = "",
     val autoConnectLastScale: Boolean = false,
-)
+) {
+    fun presetBaseUrl(presetId: String, defaultBaseUrl: String = ""): String {
+        val norm = presetId.trim().uppercase(Locale.US)
+        val mapped = openAiPresetUrls[norm]?.trim().orEmpty()
+        if (mapped.isNotEmpty()) return mapped
+        if (openAiPresetId.equals(norm, ignoreCase = true) && openAiBaseUrl.isNotBlank()) {
+            return openAiBaseUrl.trim()
+        }
+        return defaultBaseUrl.trim()
+    }
+
+    fun presetModel(presetId: String, defaultModel: String = ""): String {
+        val norm = presetId.trim().uppercase(Locale.US)
+        val mapped = openAiPresetModels[norm]?.trim().orEmpty()
+        if (mapped.isNotEmpty()) return mapped
+        if (openAiPresetId.equals(norm, ignoreCase = true) && openAiModel.isNotBlank()) {
+            return openAiModel.trim()
+        }
+        return defaultModel.trim()
+    }
+}
 
 class ScaleSettingsStore(context: Context) {
     private val prefs: SharedPreferences =
@@ -98,16 +127,83 @@ class ScaleSettingsStore(context: Context) {
         putString(KEY_AI_BACKEND, name)
     }
 
-    fun setOpenAiPresetId(presetId: String) = update({ it.copy(openAiPresetId = presetId.trim().uppercase()) }) {
-        putString(KEY_OAI_PRESET, presetId.trim().uppercase())
+    fun setOpenAiPresetId(presetId: String) {
+        val norm = presetId.trim().uppercase(Locale.US)
+        update({ cur ->
+            val resolvedUrl = cur.presetBaseUrl(norm, "")
+            val resolvedModel = cur.presetModel(norm, "")
+            cur.copy(
+                openAiPresetId = norm,
+                openAiBaseUrl = resolvedUrl,
+                openAiModel = resolvedModel,
+            )
+        }) {
+            val cur = _settings.value
+            putString(KEY_OAI_PRESET, norm)
+            putString(KEY_OAI_BASE_URL, cur.openAiBaseUrl)
+            putString(KEY_OAI_MODEL, cur.openAiModel)
+        }
     }
 
-    fun setOpenAiBaseUrl(url: String) = update({ it.copy(openAiBaseUrl = url.trim()) }) {
-        putString(KEY_OAI_BASE_URL, url.trim())
+    fun setOpenAiBaseUrl(url: String) {
+        val clean = url.trim()
+        update({ cur ->
+            val norm = cur.openAiPresetId.trim().uppercase(Locale.US)
+            val nextUrls = cur.openAiPresetUrls.toMutableMap().apply {
+                if (clean.isEmpty()) remove(norm) else put(norm, clean)
+            }
+            cur.copy(openAiBaseUrl = clean, openAiPresetUrls = nextUrls)
+        }) {
+            putString(KEY_OAI_BASE_URL, clean)
+            putString(KEY_OAI_PRESET_URLS, PresetOverrideCodec.encode(_settings.value.openAiPresetUrls))
+        }
     }
 
-    fun setOpenAiModel(model: String) = update({ it.copy(openAiModel = model.trim()) }) {
-        putString(KEY_OAI_MODEL, model.trim())
+    fun setOpenAiModel(model: String) {
+        val clean = model.trim()
+        update({ cur ->
+            val norm = cur.openAiPresetId.trim().uppercase(Locale.US)
+            val nextModels = cur.openAiPresetModels.toMutableMap().apply {
+                if (clean.isEmpty()) remove(norm) else put(norm, clean)
+            }
+            cur.copy(openAiModel = clean, openAiPresetModels = nextModels)
+        }) {
+            putString(KEY_OAI_MODEL, clean)
+            putString(KEY_OAI_PRESET_MODELS, PresetOverrideCodec.encode(_settings.value.openAiPresetModels))
+        }
+    }
+
+    fun saveOpenAiPresetOverride(presetId: String, baseUrl: String?, model: String?, makeActive: Boolean = false) {
+        val norm = presetId.trim().uppercase(Locale.US)
+        val cleanUrl = baseUrl?.trim()
+        val cleanModel = model?.trim()
+        update({ cur ->
+            val nextUrls = cur.openAiPresetUrls.toMutableMap()
+            if (cleanUrl != null) {
+                if (cleanUrl.isEmpty()) nextUrls.remove(norm) else nextUrls[norm] = cleanUrl
+            }
+            val nextModels = cur.openAiPresetModels.toMutableMap()
+            if (cleanModel != null) {
+                if (cleanModel.isEmpty()) nextModels.remove(norm) else nextModels[norm] = cleanModel
+            }
+            val activePreset = if (makeActive) norm else cur.openAiPresetId
+            val updated = cur.copy(
+                openAiPresetId = activePreset,
+                openAiPresetUrls = nextUrls,
+                openAiPresetModels = nextModels,
+            )
+            updated.copy(
+                openAiBaseUrl = updated.presetBaseUrl(activePreset, ""),
+                openAiModel = updated.presetModel(activePreset, ""),
+            )
+        }) {
+            val cur = _settings.value
+            putString(KEY_OAI_PRESET, cur.openAiPresetId)
+            putString(KEY_OAI_BASE_URL, cur.openAiBaseUrl)
+            putString(KEY_OAI_MODEL, cur.openAiModel)
+            putString(KEY_OAI_PRESET_URLS, PresetOverrideCodec.encode(cur.openAiPresetUrls))
+            putString(KEY_OAI_PRESET_MODELS, PresetOverrideCodec.encode(cur.openAiPresetModels))
+        }
     }
 
     fun setLowTokenMode(enabled: Boolean) = update({ it.copy(lowTokenMode = enabled) }) {
@@ -135,6 +231,35 @@ class ScaleSettingsStore(context: Context) {
 
     fun setGroqWhisperSttEnabled(enabled: Boolean) = update({ it.copy(groqWhisperSttEnabled = enabled) }) {
         putBoolean(KEY_AI_GROQ_WHISPER, enabled)
+    }
+
+    fun setSseStreamingEnabled(enabled: Boolean) = update({ it.copy(sseStreamingEnabled = enabled) }) {
+        putBoolean(KEY_AI_SSE_STREAM, enabled)
+    }
+
+    fun setTtsEngineMode(mode: String) {
+        val norm = when (mode.uppercase()) {
+            "GEMINI_NEURAL" -> "GEMINI_NEURAL"
+            "LOCAL_ANDROID" -> "LOCAL_ANDROID"
+            else -> "AUTO_NEURAL"
+        }
+        update({ it.copy(ttsEngineMode = norm) }) {
+            putString(KEY_AI_TTS_ENGINE, norm)
+        }
+    }
+
+    fun setGeminiTtsModel(model: String) {
+        val norm = model.trim().ifEmpty { "gemini-3.8-flash-lite-tts" }
+        update({ it.copy(geminiTtsModel = norm) }) {
+            putString(KEY_AI_GEMINI_TTS_MODEL, norm)
+        }
+    }
+
+    fun setConversationStyle(style: String) {
+        val norm = if (style.equals("CONCISE", ignoreCase = true)) "CONCISE" else "NATURAL"
+        update({ it.copy(conversationStyle = norm) }) {
+            putString(KEY_AI_CONV_STYLE, norm)
+        }
     }
 
     fun setVendorManifestUrl(url: String) = update({ it.copy(vendorManifestUrl = url.trim()) }) {
@@ -285,6 +410,15 @@ class ScaleSettingsStore(context: Context) {
         } else {
             rawModel
         }
+        val legacyBaseUrl = prefs.getString(KEY_OAI_BASE_URL, "") ?: ""
+        val decodedUrls = PresetOverrideCodec.decode(prefs.getString(KEY_OAI_PRESET_URLS, "").orEmpty()).toMutableMap()
+        if (legacyBaseUrl.isNotBlank() && !decodedUrls.containsKey(savedPreset.uppercase(Locale.US))) {
+            decodedUrls[savedPreset.uppercase(Locale.US)] = legacyBaseUrl.trim()
+        }
+        val decodedModels = PresetOverrideCodec.decode(prefs.getString(KEY_OAI_PRESET_MODELS, "").orEmpty()).toMutableMap()
+        if (migratedModel.isNotBlank() && !decodedModels.containsKey(savedPreset.uppercase(Locale.US))) {
+            decodedModels[savedPreset.uppercase(Locale.US)] = migratedModel.trim()
+        }
         return ScaleMindSettings(
             themeMode = InstrumentThemeMode.entries.firstOrNull { it.name == themeRaw } ?: InstrumentThemeMode.DARKROOM_CARBON,
             defaultUnit = MassUnit.entries.firstOrNull { it.name == unitRaw } ?: MassUnit.GRAMS,
@@ -295,8 +429,10 @@ class ScaleSettingsStore(context: Context) {
             beepOnWeightChange = prefs.getBoolean(KEY_BEEP_WEIGHT_CHANGE, true),
             aiBackendName = migratedBackend,
             openAiPresetId = savedPreset,
-            openAiBaseUrl = prefs.getString(KEY_OAI_BASE_URL, "") ?: "",
-            openAiModel = migratedModel,
+            openAiBaseUrl = decodedUrls[savedPreset.uppercase(Locale.US)] ?: legacyBaseUrl,
+            openAiModel = decodedModels[savedPreset.uppercase(Locale.US)] ?: migratedModel,
+            openAiPresetUrls = decodedUrls,
+            openAiPresetModels = decodedModels,
             geminiModel = prefs.getString(KEY_GEMINI_MODEL, "gemini-4-live") ?: "gemini-4-live",
             geminiVoiceName = prefs.getString(KEY_GEMINI_VOICE, "Aoede") ?: "Aoede",
             lowTokenMode = prefs.getBoolean(KEY_AI_LOW_TOKEN, true),
@@ -304,6 +440,10 @@ class ScaleSettingsStore(context: Context) {
             hybridOfflineFirst = prefs.getBoolean(KEY_AI_HYBRID_OFFLINE, true),
             autoFallbackOffline = prefs.getBoolean(KEY_AI_AUTO_FALLBACK, true),
             groqWhisperSttEnabled = prefs.getBoolean(KEY_AI_GROQ_WHISPER, false),
+            sseStreamingEnabled = prefs.getBoolean(KEY_AI_SSE_STREAM, true),
+            ttsEngineMode = prefs.getString(KEY_AI_TTS_ENGINE, "AUTO_NEURAL") ?: "AUTO_NEURAL",
+            geminiTtsModel = prefs.getString(KEY_AI_GEMINI_TTS_MODEL, "gemini-3.8-flash-lite-tts") ?: "gemini-3.8-flash-lite-tts",
+            conversationStyle = prefs.getString(KEY_AI_CONV_STYLE, "NATURAL") ?: "NATURAL",
             vendorManifestUrl = prefs.getString(KEY_VENDOR_MANIFEST_URL, "") ?: "",
             aiBargeInEnabled = prefs.getBoolean(KEY_BARGE_IN, true),
             aiOverlayEnabled = prefs.getBoolean(KEY_OVERLAY, true),
@@ -343,11 +483,17 @@ class ScaleSettingsStore(context: Context) {
         private const val KEY_OAI_PRESET = "oai_preset"
         private const val KEY_OAI_BASE_URL = "oai_base_url"
         private const val KEY_OAI_MODEL = "oai_model"
+        private const val KEY_OAI_PRESET_URLS = "oai_preset_urls"
+        private const val KEY_OAI_PRESET_MODELS = "oai_preset_models"
         private const val KEY_AI_LOW_TOKEN = "ai_low_token"
         private const val KEY_AI_TOOL_SCOPE = "ai_tool_scope"
         private const val KEY_AI_HYBRID_OFFLINE = "ai_hybrid_offline"
         private const val KEY_AI_AUTO_FALLBACK = "ai_auto_fallback"
         private const val KEY_AI_GROQ_WHISPER = "ai_groq_whisper"
+        private const val KEY_AI_SSE_STREAM = "ai_sse_stream"
+        private const val KEY_AI_TTS_ENGINE = "ai_tts_engine"
+        private const val KEY_AI_GEMINI_TTS_MODEL = "ai_gemini_tts_model"
+        private const val KEY_AI_CONV_STYLE = "ai_conv_style"
         private const val KEY_VENDOR_MANIFEST_URL = "vendor_manifest_url"
         private const val KEY_GEMINI_MODEL = "gemini_model"
         private const val KEY_GEMINI_VOICE = "gemini_voice"
@@ -372,5 +518,34 @@ class ScaleSettingsStore(context: Context) {
         private const val KEY_LAST_BT_NAME = "last_bt_name"
         private const val KEY_LAST_BT_MODE = "last_bt_mode"
         private const val KEY_AUTO_CONNECT_LAST = "auto_connect_last_scale"
+    }
+}
+
+object PresetOverrideCodec {
+    fun encode(entries: Map<String, String>): String {
+        if (entries.isEmpty()) return ""
+        return entries.entries
+            .filter { it.key.isNotBlank() && it.value.isNotBlank() }
+            .sortedBy { it.key }
+            .joinToString("\n") { (k, v) ->
+                val normK = URLEncoder.encode(k.trim().uppercase(Locale.US), "UTF-8")
+                val normV = URLEncoder.encode(v.trim(), "UTF-8")
+                "$normK=$normV"
+            }
+    }
+
+    fun decode(raw: String): Map<String, String> {
+        if (raw.isBlank()) return emptyMap()
+        val out = LinkedHashMap<String, String>()
+        for (line in raw.lines()) {
+            val idx = line.indexOf('=')
+            if (idx <= 0) continue
+            val k = runCatching { URLDecoder.decode(line.substring(0, idx), "UTF-8") }.getOrNull()?.trim()?.uppercase(Locale.US).orEmpty()
+            val v = runCatching { URLDecoder.decode(line.substring(idx + 1), "UTF-8") }.getOrNull()?.trim().orEmpty()
+            if (k.isNotEmpty() && v.isNotEmpty()) {
+                out[k] = v
+            }
+        }
+        return out
     }
 }

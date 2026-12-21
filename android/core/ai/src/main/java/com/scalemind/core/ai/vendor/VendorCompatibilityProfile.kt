@@ -11,7 +11,7 @@ enum class TokenLimitField {
 
 /**
  * Per-vendor compatibility rules so `OpenAiCompatBackend` adapts request payloads
- * cleanly across Groq, Cerebras, OpenRouter, Gemini REST, Meta Muse, Cloudflare, and Ollama.
+ * and SSE streaming behavior cleanly across all supported OpenAI-compatible providers.
  */
 data class VendorCompatibilityProfile(
     val tokenLimitField: TokenLimitField = TokenLimitField.MAX_TOKENS,
@@ -21,6 +21,8 @@ data class VendorCompatibilityProfile(
     val minGeminiOutputLimit: Int = 1024,
     val sendOpenRouterHeaders: Boolean = false,
     val omitTemperatureForReasoningModels: Boolean = false,
+    val supportsStreaming: Boolean = true,
+    val supportsStreamOptions: Boolean = true,
 ) {
     fun normalizeModelForRequest(rawModel: String): String {
         val clean = rawModel.trim()
@@ -35,6 +37,7 @@ data class VendorCompatibilityProfile(
         val m = model.lowercase(Locale.US)
         return m.contains("thinking") ||
             m.contains("reasoning") ||
+            m.contains("reasoner") ||
             m.startsWith("gemini-4-") ||
             m.startsWith("gemini-3.8-") ||
             m.startsWith("o1") ||
@@ -46,11 +49,13 @@ data class VendorCompatibilityProfile(
             OpenAiProviderPreset.GROQ -> VendorCompatibilityProfile(
                 tokenLimitField = TokenLimitField.MAX_TOKENS,
                 retryWithoutTokenLimitOn400 = true,
+                supportsStreamOptions = true,
             )
             OpenAiProviderPreset.CEREBRAS -> VendorCompatibilityProfile(
                 // Cerebras reserves ~16k output tokens unless max_completion_tokens is sent explicitly.
                 tokenLimitField = TokenLimitField.MAX_COMPLETION_TOKENS,
                 retryWithoutTokenLimitOn400 = false,
+                supportsStreamOptions = true,
             )
             OpenAiProviderPreset.GEMINI_REST -> VendorCompatibilityProfile(
                 tokenLimitField = TokenLimitField.OMIT_WHEN_THINKING,
@@ -58,23 +63,48 @@ data class VendorCompatibilityProfile(
                 stripModelsPrefix = true,
                 includeToolNameInToolMsg = true,
                 minGeminiOutputLimit = 1024,
+                supportsStreamOptions = false,
             )
             OpenAiProviderPreset.OPENROUTER_FREE -> VendorCompatibilityProfile(
                 tokenLimitField = TokenLimitField.MAX_TOKENS,
                 retryWithoutTokenLimitOn400 = true,
                 sendOpenRouterHeaders = true,
+                supportsStreamOptions = true,
             )
             OpenAiProviderPreset.META_MUSE -> VendorCompatibilityProfile(
                 tokenLimitField = TokenLimitField.MAX_COMPLETION_TOKENS,
                 retryWithoutTokenLimitOn400 = true,
                 omitTemperatureForReasoningModels = true,
+                supportsStreamOptions = false,
+            )
+            OpenAiProviderPreset.OPENAI,
+            OpenAiProviderPreset.TOGETHER,
+            OpenAiProviderPreset.FIREWORKS,
+            OpenAiProviderPreset.DEEPSEEK,
+            OpenAiProviderPreset.XAI,
+            -> VendorCompatibilityProfile(
+                tokenLimitField = TokenLimitField.MAX_TOKENS,
+                retryWithoutTokenLimitOn400 = true,
+                omitTemperatureForReasoningModels = true,
+                supportsStreamOptions = true,
+            )
+            OpenAiProviderPreset.MISTRAL,
+            OpenAiProviderPreset.NVIDIA_NIM,
+            OpenAiProviderPreset.SAMBANOVA,
+            OpenAiProviderPreset.SILICONFLOW,
+            -> VendorCompatibilityProfile(
+                tokenLimitField = TokenLimitField.MAX_TOKENS,
+                retryWithoutTokenLimitOn400 = true,
+                supportsStreamOptions = false,
             )
             OpenAiProviderPreset.CLOUDFLARE,
             OpenAiProviderPreset.OLLAMA,
+            OpenAiProviderPreset.LM_STUDIO,
             OpenAiProviderPreset.CUSTOM,
             -> VendorCompatibilityProfile(
                 tokenLimitField = TokenLimitField.MAX_TOKENS,
                 retryWithoutTokenLimitOn400 = true,
+                supportsStreamOptions = false,
             )
         }
     }

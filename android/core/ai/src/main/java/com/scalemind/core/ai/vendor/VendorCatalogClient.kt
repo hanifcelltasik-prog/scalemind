@@ -407,7 +407,11 @@ object VendorCatalogClient {
                 OpenAiProviderPreset.OPENROUTER_FREE -> idLower.endsWith(":free") || idLower == "openrouter/free" || isZeroPriced
                 OpenAiProviderPreset.GROQ,
                 OpenAiProviderPreset.CEREBRAS,
+                OpenAiProviderPreset.MISTRAL,
+                OpenAiProviderPreset.NVIDIA_NIM,
+                OpenAiProviderPreset.SAMBANOVA,
                 OpenAiProviderPreset.OLLAMA,
+                OpenAiProviderPreset.LM_STUDIO,
                 -> true
                 else -> isZeroPriced
             }

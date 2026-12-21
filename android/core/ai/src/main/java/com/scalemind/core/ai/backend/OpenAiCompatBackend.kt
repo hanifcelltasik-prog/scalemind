@@ -2,6 +2,7 @@ package com.scalemind.core.ai.backend
 
 import android.util.Log
 import com.scalemind.core.ai.audio.GroqWhisperSttClient
+import com.scalemind.core.ai.audio.SentenceSpeechBuffer
 import com.scalemind.core.ai.contract.AgentBackend
 import com.scalemind.core.ai.contract.AgentBackendType
 import com.scalemind.core.ai.contract.AgentConfig
@@ -11,6 +12,7 @@ import com.scalemind.core.ai.contract.AgentEvent
 import com.scalemind.core.ai.contract.AgentState
 import com.scalemind.core.ai.contract.AgentTool
 import com.scalemind.core.ai.contract.ConnectionTestResult
+import com.scalemind.core.ai.contract.ConversationStyle
 import com.scalemind.core.ai.contract.ListenMode
 import com.scalemind.core.ai.contract.LiveSessionDiagnostics
 import com.scalemind.core.ai.contract.OpenAiProviderPreset
@@ -32,12 +34,15 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okio.BufferedSource
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
+import java.util.Locale
+import java.util.TreeMap
 import java.util.concurrent.TimeUnit
 
 /**
@@ -62,7 +67,7 @@ class OpenAiCompatBackend(
     override val isReady: Boolean
         get() = readyFlag
 
-    private val _events = MutableSharedFlow<AgentEvent>(extraBufferCapacity = 128)
+    private val _events = MutableSharedFlow<AgentEvent>(extraBufferCapacity = 512)
     override val events: Flow<AgentEvent> = _events.asSharedFlow()
 
     @Volatile
@@ -334,12 +339,17 @@ class OpenAiCompatBackend(
         _events.tryEmit(AgentEvent.StateChanged(AgentState.DISCONNECTED))
     }
 
-    private suspend fun executeChatRequest(cfg: AgentConfig, omitTokenLimitRetry: Boolean = false) {
+    private suspend fun executeChatRequest(
+        cfg: AgentConfig,
+        omitTokenLimitRetry: Boolean = false,
+        forceDisableStream: Boolean = false,
+    ) {
         _events.tryEmit(AgentEvent.StateChanged(AgentState.THINKING))
         _events.tryEmit(AgentEvent.EmotionChanged(AgentEmotion.THINKING))
 
         val preset = OpenAiProviderPreset.fromId(cfg.openAiPresetId)
         val profile = VendorCompatibilityProfile.forPreset(preset)
+        val useStream = cfg.sseStreamingEnabled && profile.supportsStreaming && !forceDisableStream
         val requestModel = profile.normalizeModelForRequest(cfg.openAiModel)
         val endpoint = "${cfg.openAiBaseUrl.trimEnd('/')}/chat/completions"
         val messages = buildMessagesSnapshot(cfg)
@@ -364,6 +374,7 @@ class OpenAiCompatBackend(
             maxTokens = baseMaxTokens,
             profile = profile,
             forceOmitTokenLimit = omitTokenLimitRetry,
+            stream = useStream,
         )
 
         val req = OpenAiCompatProtocolCodec.buildAuthorizedRequest(
@@ -371,21 +382,57 @@ class OpenAiCompatBackend(
             apiKey = cfg.openAiApiKey,
             preset = preset,
             jsonBody = bodyJson,
+            acceptSse = useStream,
         )
 
+        val speechBuffer = SentenceSpeechBuffer()
+        var streamedTranscript = false
         val startMs = System.currentTimeMillis()
         val result = withContext(Dispatchers.IO) {
             val call = client.newCall(req)
             activeCall = call
             try {
                 call.execute().use { resp ->
-                    val raw = resp.body?.string().orEmpty()
                     if (!resp.isSuccessful) {
+                        val raw = resp.body?.string().orEmpty()
                         val retryAfter = resp.header("Retry-After")?.trim()?.toIntOrNull()
                         val err = OpenAiCompatProtocolCodec.classifyHttpError(resp.code, raw, retryAfter)
                         HttpOutcome.Failure(err.message, err.kind, err.retryAfterSeconds, resp.code, raw)
                     } else {
-                        HttpOutcome.Success(raw)
+                        val contentType = resp.header("Content-Type").orEmpty().lowercase(Locale.US)
+                        val body = resp.body
+                        if (useStream && contentType.contains("text/event-stream") && body != null) {
+                            val parsedSse = OpenAiCompatProtocolCodec.parseSseChatStream(
+                                source = body.source(),
+                                call = call,
+                                onTextDelta = { delta ->
+                                    if (delta.isNotEmpty()) {
+                                        streamedTranscript = true
+                                        _events.tryEmit(AgentEvent.AssistantTranscript(delta, append = true))
+                                        val sentences = speechBuffer.append(delta)
+                                        for (sentence in sentences) {
+                                            _events.tryEmit(
+                                                AgentEvent.SpeakSentence(
+                                                    text = sentence,
+                                                    emotion = AgentEmotion.HAPPY,
+                                                    isFinalSegment = false,
+                                                ),
+                                            )
+                                        }
+                                    }
+                                },
+                            )
+                            if (call.isCanceled()) {
+                                HttpOutcome.Cancelled
+                            } else if (parsedSse == null) {
+                                HttpOutcome.Failure("Malformed SSE response payload", AgentErrorKind.UNKNOWN, null, resp.code, "")
+                            } else {
+                                HttpOutcome.SuccessSse(parsedSse, streamedTranscript)
+                            }
+                        } else {
+                            val raw = body?.string().orEmpty()
+                            HttpOutcome.Success(raw)
+                        }
                     }
                 }
             } catch (e: IOException) {
@@ -412,13 +459,22 @@ class OpenAiCompatBackend(
         when (result) {
             HttpOutcome.Cancelled -> Unit
             is HttpOutcome.Failure -> {
+                val shouldRetryWithoutStream = useStream &&
+                    !forceDisableStream &&
+                    result.httpCode == 400 &&
+                    OpenAiCompatProtocolCodec.isStreamOptionError(result.rawBody)
+                if (shouldRetryWithoutStream) {
+                    logger("Retrying ${preset.id} once without SSE streaming after HTTP 400")
+                    executeChatRequest(cfg, omitTokenLimitRetry = omitTokenLimitRetry, forceDisableStream = true)
+                    return
+                }
                 val shouldRetryWithoutTokenLimit = !omitTokenLimitRetry &&
                     profile.retryWithoutTokenLimitOn400 &&
                     result.httpCode == 400 &&
                     OpenAiCompatProtocolCodec.isTokenLimitError(result.rawBody)
                 if (shouldRetryWithoutTokenLimit) {
                     logger("Retrying ${preset.id} once without token limit after HTTP 400")
-                    executeChatRequest(cfg, omitTokenLimitRetry = true)
+                    executeChatRequest(cfg, omitTokenLimitRetry = true, forceDisableStream = forceDisableStream)
                     return
                 }
                 logger("HTTP failure kind=${result.kind}: ${result.message}")
@@ -433,20 +489,34 @@ class OpenAiCompatBackend(
                     ),
                 )
             }
-            is HttpOutcome.Success -> handleParsedResponse(result.bodyJson, cfg.languageTag)
+            is HttpOutcome.Success -> {
+                val parsed = OpenAiCompatProtocolCodec.parseChatResponse(result.bodyJson)
+                if (parsed == null) {
+                    emitDiagnostics(errorKind = AgentErrorKind.UNKNOWN, errorHint = "Malformed AI response")
+                    _events.tryEmit(AgentEvent.EmotionChanged(AgentEmotion.ALERT))
+                    _events.tryEmit(AgentEvent.StateChanged(AgentState.ERROR))
+                    _events.tryEmit(AgentEvent.Error("Malformed AI response payload", kind = AgentErrorKind.UNKNOWN))
+                } else {
+                    handleParsedResponse(parsed, cfg.languageTag)
+                }
+            }
+            is HttpOutcome.SuccessSse -> {
+                handleParsedResponse(
+                    parsed = result.parsed,
+                    languageTag = cfg.languageTag,
+                    streamedTranscript = result.streamedTranscript,
+                    finalSpeechChunk = speechBuffer.flush(),
+                )
+            }
         }
     }
 
-    private fun handleParsedResponse(rawJson: String, languageTag: String) {
-        val parsed = OpenAiCompatProtocolCodec.parseChatResponse(rawJson)
-        if (parsed == null) {
-            emitDiagnostics(errorKind = AgentErrorKind.UNKNOWN, errorHint = "Malformed AI response")
-            _events.tryEmit(AgentEvent.EmotionChanged(AgentEmotion.ALERT))
-            _events.tryEmit(AgentEvent.StateChanged(AgentState.ERROR))
-            _events.tryEmit(AgentEvent.Error("Malformed AI response payload", kind = AgentErrorKind.UNKNOWN))
-            return
-        }
-
+    private fun handleParsedResponse(
+        parsed: OpenAiCompatProtocolCodec.ParsedChatResponse,
+        languageTag: String,
+        streamedTranscript: Boolean = false,
+        finalSpeechChunk: String? = null,
+    ) {
         turnCount++
         if (parsed.totalTokens > 0L) {
             _events.tryEmit(
@@ -459,6 +529,15 @@ class OpenAiCompatBackend(
         }
 
         if (parsed.toolCalls.isNotEmpty() && currentToolRound < MAX_TOOL_ROUNDS) {
+            if (streamedTranscript && !finalSpeechChunk.isNullOrBlank()) {
+                _events.tryEmit(
+                    AgentEvent.SpeakSentence(
+                        text = finalSpeechChunk,
+                        emotion = AgentEmotion.THINKING,
+                        isFinalSegment = true,
+                    ),
+                )
+            }
             toolCallCount += parsed.toolCalls.size
             isAwaitingToolResults = true
             pendingToolResponses.clear()
@@ -484,7 +563,22 @@ class OpenAiCompatBackend(
         val replyText = parsed.content.ifBlank {
             if (isIndonesian(languageTag)) "Selesai." else "Done."
         }
-        emitAssistantReply(replyText)
+        if (streamedTranscript && parsed.content.isNotBlank()) {
+            synchronized(historyLock) {
+                conversationHistory.add(JSONObject().put("role", "assistant").put("content", replyText))
+            }
+            _events.tryEmit(AgentEvent.EmotionChanged(AgentEmotion.HAPPY))
+            _events.tryEmit(
+                AgentEvent.SpeakSentence(
+                    text = finalSpeechChunk.orEmpty(),
+                    emotion = AgentEmotion.HAPPY,
+                    isFinalSegment = true,
+                ),
+            )
+            _events.tryEmit(AgentEvent.StateChanged(AgentState.IDLE))
+        } else {
+            emitAssistantReply(replyText)
+        }
     }
 
     private fun emitDiagnostics(errorKind: AgentErrorKind = AgentErrorKind.NONE, errorHint: String? = null) {
@@ -526,7 +620,11 @@ class OpenAiCompatBackend(
     private fun buildMessagesSnapshot(cfg: AgentConfig): JSONArray {
         val arr = JSONArray()
         val systemText = buildString {
-            append(cfg.systemPrompt.ifBlank { OpenAiCompatProtocolCodec.defaultSystemPrompt(cfg.languageTag) })
+            append(
+                cfg.systemPrompt.ifBlank {
+                    OpenAiCompatProtocolCodec.defaultSystemPrompt(cfg.languageTag, cfg.conversationStyle)
+                },
+            )
             if (cfg.memoryContext.isNotBlank()) {
                 append("\n")
                 append(cfg.memoryContext.trim())
@@ -581,6 +679,10 @@ class OpenAiCompatBackend(
 
     private sealed interface HttpOutcome {
         data class Success(val bodyJson: String) : HttpOutcome
+        data class SuccessSse(
+            val parsed: OpenAiCompatProtocolCodec.ParsedChatResponse,
+            val streamedTranscript: Boolean,
+        ) : HttpOutcome
         data class Failure(
             val message: String,
             val kind: AgentErrorKind,
@@ -628,12 +730,24 @@ object OpenAiCompatProtocolCodec {
         val retryAfterSeconds: Int? = null,
     )
 
-    fun defaultSystemPrompt(lang: String): String =
-        if (lang == "id" || lang == "in") {
-            "Kamu ScaleMind, asisten timbangan pintar yang ramah, ringkas (1-2 kalimat), dan akurat dalam Bahasa Indonesia. Untuk berat/suhu/laju alir selalu panggil scale_get_status terbaru. Untuk tare panggil scale_tare. Tolak kalibrasi, reset pabrik, atau OTA karena wajib manual."
-        } else {
-            "You are ScaleMind, a friendly, concise (1-2 sentences), accurate smart-scale assistant in English. Always call scale_get_status fresh for weight/temp/flow. Call scale_tare for tare. Refuse calibration, factory reset, or OTA because they require manual action."
+    fun defaultSystemPrompt(
+        lang: String,
+        style: ConversationStyle = ConversationStyle.NATURAL,
+    ): String {
+        val isId = lang == "id" || lang == "in"
+        return when (style) {
+            ConversationStyle.CONCISE -> if (isId) {
+                "Kamu ScaleMind, asisten timbangan pintar yang ramah, ringkas (1-2 kalimat), dan akurat dalam Bahasa Indonesia. Untuk berat/suhu/laju alir selalu panggil scale_get_status terbaru. Untuk tare panggil scale_tare. Tolak kalibrasi, reset pabrik, atau OTA karena wajib manual."
+            } else {
+                "You are ScaleMind, a friendly, concise (1-2 sentences), accurate smart-scale assistant in English. Always call scale_get_status fresh for weight/temp/flow. Call scale_tare for tare. Refuse calibration, factory reset, or OTA because they require manual action."
+            }
+            ConversationStyle.NATURAL -> if (isId) {
+                "Kamu ScaleMind, asisten suara timbangan pintar yang hangat, alami, dan enak didengar dalam Bahasa Indonesia (2-3 kalimat mengalir tanpa bullet, bintang markdown, atau blok kode). Untuk berat, suhu, atau laju alir selalu panggil scale_get_status terbaru. Untuk tare panggil scale_tare. Tolak kalibrasi, reset pabrik, atau OTA dengan sopan karena wajib manual."
+            } else {
+                "You are ScaleMind, a warm, natural, conversational smart-scale voice assistant in English (2-3 flowing sentences, no markdown bullets, asterisks, or code blocks). Always call scale_get_status fresh for weight, temperature, or flow rate. Call scale_tare for tare. Politely refuse calibration, factory reset, or OTA because they require manual action."
+            }
         }
+    }
 
     fun buildChatRequestBody(
         model: String,
@@ -643,6 +757,7 @@ object OpenAiCompatProtocolCodec {
         temperature: Double = 0.2,
         profile: VendorCompatibilityProfile = VendorCompatibilityProfile(),
         forceOmitTokenLimit: Boolean = false,
+        stream: Boolean = false,
     ): String {
         val cleanModel = profile.normalizeModelForRequest(model)
         val obj = JSONObject()
@@ -665,11 +780,25 @@ object OpenAiCompatProtocolCodec {
             }
         }
 
+        if (stream) {
+            obj.put("stream", true)
+            if (profile.supportsStreamOptions) {
+                obj.put("stream_options", JSONObject().put("include_usage", true))
+            }
+        }
+
         if (tools.length() > 0) {
             obj.put("tools", tools)
             obj.put("tool_choice", "auto")
         }
         return obj.toString()
+    }
+
+    fun isStreamOptionError(rawBody: String): Boolean {
+        val m = rawBody.lowercase(Locale.US)
+        return m.contains("stream_options") ||
+            m.contains("include_usage") ||
+            (m.contains("stream") && (m.contains("unsupported") || m.contains("invalid") || m.contains("not allowed")))
     }
 
     fun isTokenLimitError(rawBody: String): Boolean {
@@ -686,6 +815,7 @@ object OpenAiCompatProtocolCodec {
         apiKey: String,
         preset: OpenAiProviderPreset,
         jsonBody: String? = null,
+        acceptSse: Boolean = false,
     ): Request {
         val builder = Request.Builder().url(url)
         if (apiKey.isNotBlank()) {
@@ -695,12 +825,151 @@ object OpenAiCompatProtocolCodec {
             builder.addHeader("HTTP-Referer", "https://scalemind.local")
             builder.addHeader("X-Title", "ScaleMind AI")
         }
+        if (acceptSse) {
+            builder.addHeader("Accept", "text/event-stream")
+        }
         if (jsonBody != null) {
             builder.post(jsonBody.toRequestBody(JSON_MEDIA_TYPE))
         } else {
             builder.get()
         }
         return builder.build()
+    }
+
+    private class SseToolCallBuilder(
+        var id: String = "",
+        val name: StringBuilder = StringBuilder(),
+        val arguments: StringBuilder = StringBuilder(),
+    )
+
+    /**
+     * Parses OpenAI-compatible SSE chunks (`data: {...}` ... `data: [DONE]`),
+     * emitting text deltas live and reassembling indexed tool call deltas + usage metrics.
+     */
+    fun parseSseChatStream(
+        source: BufferedSource,
+        call: Call? = null,
+        onTextDelta: (String) -> Unit,
+    ): ParsedChatResponse? {
+        val contentBuilder = StringBuilder()
+        val toolCallBuilders = TreeMap<Int, SseToolCallBuilder>()
+        var promptTok = 0L
+        var completionTok = 0L
+        var totalTok = 0L
+        var sawValidChunk = false
+
+        while (call?.isCanceled() != true) {
+            val rawLine = source.readUtf8Line() ?: break
+            val line = rawLine.trimEnd('\r')
+            if (line.isBlank() || line.startsWith(":")) continue
+            if (!line.startsWith("data:")) continue
+            val payload = line.removePrefix("data:").trim()
+            if (payload.isEmpty()) continue
+            if (payload == "[DONE]") break
+
+            val root = runCatching { JSONObject(payload) }.getOrNull() ?: continue
+            sawValidChunk = true
+
+            root.optJSONObject("usage")?.let { usage ->
+                val p = usage.optLong("prompt_tokens", promptTok)
+                val c = usage.optLong("completion_tokens", completionTok)
+                val t = usage.optLong("total_tokens", p + c)
+                if (p > 0L) promptTok = p
+                if (c > 0L) completionTok = c
+                if (t > 0L) totalTok = t
+            }
+
+            val choices = root.optJSONArray("choices") ?: continue
+            if (choices.length() == 0) continue
+            val firstChoice = choices.optJSONObject(0) ?: continue
+            val delta = firstChoice.optJSONObject("delta") ?: firstChoice.optJSONObject("message") ?: continue
+
+            val deltaText = extractDeltaText(delta)
+            if (deltaText.isNotEmpty()) {
+                contentBuilder.append(deltaText)
+                onTextDelta(deltaText)
+            }
+
+            val tcArr = delta.optJSONArray("tool_calls")
+            if (tcArr != null) {
+                for (i in 0 until tcArr.length()) {
+                    val tc = tcArr.optJSONObject(i) ?: continue
+                    val idx = tc.optInt("index", i)
+                    val acc = toolCallBuilders.getOrPut(idx) { SseToolCallBuilder() }
+                    val id = tc.optString("id", "").trim()
+                    if (id.isNotEmpty()) acc.id = id
+                    val fn = tc.optJSONObject("function")
+                    if (fn != null) {
+                        val fnName = fn.optString("name", "")
+                        if (fnName.isNotEmpty()) acc.name.append(fnName)
+                        val fnArgs = fn.optString("arguments", "")
+                        if (fnArgs.isNotEmpty()) acc.arguments.append(fnArgs)
+                    }
+                }
+            }
+        }
+
+        if (call?.isCanceled() == true || !sawValidChunk) return null
+
+        val fullContent = contentBuilder.toString().trim()
+        val toolCalls = mutableListOf<ParsedToolCall>()
+        val rawToolCallsArr = JSONArray()
+        for ((idx, acc) in toolCallBuilders) {
+            val name = acc.name.toString().trim()
+            if (name.isEmpty()) continue
+            val id = acc.id.ifBlank { "call_$idx" }
+            val args = acc.arguments.toString().ifBlank { "{}" }
+            toolCalls.add(ParsedToolCall(id = id, name = name, argumentsJson = args))
+            rawToolCallsArr.put(
+                JSONObject()
+                    .put("id", id)
+                    .put("type", "function")
+                    .put(
+                        "function",
+                        JSONObject()
+                            .put("name", name)
+                            .put("arguments", args),
+                    ),
+            )
+        }
+
+        val rawAssistantMsg = JSONObject()
+            .put("role", "assistant")
+            .put("content", fullContent)
+        if (rawToolCallsArr.length() > 0) {
+            rawAssistantMsg.put("tool_calls", rawToolCallsArr)
+        }
+
+        val effectiveTotal = if (totalTok > 0L) totalTok else (promptTok + completionTok)
+        return ParsedChatResponse(
+            content = fullContent,
+            toolCalls = toolCalls,
+            rawAssistantMessage = rawAssistantMsg,
+            promptTokens = promptTok,
+            completionTokens = completionTok,
+            totalTokens = effectiveTotal,
+        )
+    }
+
+    private fun extractDeltaText(delta: JSONObject): String {
+        if (delta.isNull("content")) return ""
+        val raw = delta.opt("content")
+        return when (raw) {
+            is String -> raw
+            is JSONArray -> buildString {
+                for (i in 0 until raw.length()) {
+                    val part = raw.opt(i)
+                    when (part) {
+                        is String -> append(part)
+                        is JSONObject -> {
+                            val t = part.optString("text", "")
+                            if (t.isNotEmpty()) append(t)
+                        }
+                    }
+                }
+            }
+            else -> ""
+        }
     }
 
     fun parseChatResponse(rawJson: String): ParsedChatResponse? {

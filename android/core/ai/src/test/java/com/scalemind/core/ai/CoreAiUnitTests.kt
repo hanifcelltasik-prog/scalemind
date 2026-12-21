@@ -1,5 +1,7 @@
 package com.scalemind.core.ai
 
+import com.scalemind.core.ai.audio.GeminiNeuralTtsClient
+import com.scalemind.core.ai.audio.SentenceSpeechBuffer
 import com.scalemind.core.ai.backend.GeminiLiveBackend
 import com.scalemind.core.ai.backend.GeminiLiveProtocolCodec
 import com.scalemind.core.ai.backend.OfflineCommandBackend
@@ -18,6 +20,7 @@ import com.scalemind.core.ai.contract.ToolSafetyLevel
 import com.scalemind.core.ai.mcp.ScaleToolRegistry
 import com.scalemind.core.ai.mcp.ToolExecutionOutcome
 import com.scalemind.core.ai.mcp.ToolScopeFilter
+import com.scalemind.core.ai.vendor.ProviderConfigImporter
 import com.scalemind.core.ai.vendor.VendorCatalogClient
 import com.scalemind.core.ai.vendor.VendorCompatibilityProfile
 import com.scalemind.core.ai.vendor.VendorManifestClient
@@ -825,5 +828,254 @@ class CoreAiUnitTests {
         backend.handleServerMessage("{\"serverContent\":{\"turnComplete\":true}}")
         val d4 = (d4Def.await() as AgentEvent.DiagnosticsUpdated).diagnostics
         assertEquals(1, d4.turnCount)
+    }
+
+    @Test
+    fun sentenceSpeechBufferSplitsSentencesAndSanitizesMarkdown() {
+        val buf = SentenceSpeechBuffer()
+        // Decimal "15.5 g" must NOT trigger a split prematurely, and markdown must be stripped.
+        assertEquals(emptyList<String>(), buf.append("**Berat** saat ini `15.5 g`"))
+        val firstBatch = buf.append(". Timbangan sudah stabil! ")
+        assertEquals(listOf("Berat saat ini 15.5 g."), firstBatch)
+        val remaining = buf.flush()
+        assertEquals("Timbangan sudah stabil!", remaining)
+    }
+
+    @Test
+    fun openAiCompatSseStreamsTranscriptAndAccumulatesToolCalls() = runTest {
+        val server = okhttp3.mockwebserver.MockWebServer()
+        // Turn 1: SSE chunked tool call with index=0 split across 3 SSE events
+        server.enqueue(
+            okhttp3.mockwebserver.MockResponse()
+                .setResponseCode(200)
+                .addHeader("Content-Type", "text/event-stream; charset=utf-8")
+                .setBody(
+                    "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\",\"tool_calls\":[{\"index\":0,\"id\":\"call_sse_1\",\"function\":{\"name\":\"scale_\",\"arguments\":\"\"}}]}}]}\n\n" +
+                        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"name\":\"tare\",\"arguments\":\"{\\\"confirm\\\"\"}}]}}]}\n\n" +
+                        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\":true}\"}}]}}],\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":6,\"total_tokens\":18}}\n\n" +
+                        "data: [DONE]\n\n",
+                ),
+        )
+        // Turn 2: SSE streamed multi-sentence reply
+        server.enqueue(
+            okhttp3.mockwebserver.MockResponse()
+                .setResponseCode(200)
+                .addHeader("Content-Type", "text/event-stream; charset=utf-8")
+                .setBody(
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"Timbangan sudah dinolkan sekarang. \"}}]}\n\n" +
+                        "data: {\"choices\":[{\"delta\":{\"content\":\"Silakan letakkan wadah di atasnya!\"}}],\"usage\":{\"prompt_tokens\":20,\"completion_tokens\":14,\"total_tokens\":34}}\n\n" +
+                        "data: [DONE]\n\n",
+                ),
+        )
+        server.start()
+        try {
+            val baseUrl = server.url("/v1").toString().trimEnd('/')
+            val backend = OpenAiCompatBackend(logger = {})
+            val tareTool = object : AgentTool {
+                override val name = "scale_tare"
+                override val description = "Tare scale"
+                override val parametersJsonSchema = """{"type":"object"}"""
+                override val safetyLevel = ToolSafetyLevel.SAFE_WRITE
+                override suspend fun execute(argsJson: String): String = """{"ok":true}"""
+            }
+            backend.connect(
+                AgentConfig(
+                    backendType = AgentBackendType.OPENAI_COMPAT,
+                    languageTag = "id",
+                    openAiPresetId = OpenAiProviderPreset.GROQ.id,
+                    openAiBaseUrl = baseUrl,
+                    openAiApiKey = "gsk_test_key",
+                    openAiModel = "llama-3.1-8b-instant",
+                    sseStreamingEnabled = true,
+                ),
+                listOf(tareTool),
+            )
+
+            val toolDef = async(start = CoroutineStart.UNDISPATCHED) {
+                backend.events.first { it is AgentEvent.ToolCallRequested }
+            }
+            backend.sendTextMessage("Tolong tare")
+            val toolEvt = toolDef.await() as AgentEvent.ToolCallRequested
+            assertEquals("call_sse_1", toolEvt.callId)
+            assertEquals("scale_tare", toolEvt.toolName)
+            assertEquals("{\"confirm\":true}", toolEvt.argsJson)
+
+            val eventsCollected = mutableListOf<AgentEvent>()
+            val collectorJob = async(start = CoroutineStart.UNDISPATCHED) {
+                backend.events.collect { ev ->
+                    eventsCollected.add(ev)
+                    if (ev is AgentEvent.SpeakSentence && ev.isFinalSegment) {
+                        throw kotlinx.coroutines.CancellationException("done")
+                    }
+                }
+            }
+            backend.sendToolResult("call_sse_1", "scale_tare", """{"ok":true}""")
+            runCatching { collectorJob.await() }
+
+            val deltas = eventsCollected.filterIsInstance<AgentEvent.AssistantTranscript>().filter { it.append }
+            assertEquals("Timbangan sudah dinolkan sekarang. Silakan letakkan wadah di atasnya!", deltas.joinToString("") { it.text })
+            val sentences = eventsCollected.filterIsInstance<AgentEvent.SpeakSentence>()
+            assertTrue(sentences.any { it.text == "Timbangan sudah dinolkan sekarang." && !it.isFinalSegment })
+            assertTrue(sentences.any { it.text == "Silakan letakkan wadah di atasnya!" && it.isFinalSegment })
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun openAiCompatSseFallsBackToJsonOn400StreamError() = runTest {
+        val server = okhttp3.mockwebserver.MockWebServer()
+        server.enqueue(
+            okhttp3.mockwebserver.MockResponse()
+                .setResponseCode(400)
+                .setBody("""{"error":{"message":"Unsupported parameter: stream_options"}}"""),
+        )
+        server.enqueue(
+            okhttp3.mockwebserver.MockResponse()
+                .setResponseCode(200)
+                .addHeader("Content-Type", "application/json")
+                .setBody(
+                    """{"choices":[{"message":{"role":"assistant","content":"Berat 50 gram."}}],"usage":{"prompt_tokens":8,"completion_tokens":4,"total_tokens":12}}""",
+                ),
+        )
+        server.start()
+        try {
+            val baseUrl = server.url("/v1").toString().trimEnd('/')
+            val backend = OpenAiCompatBackend(logger = {})
+            backend.connect(
+                AgentConfig(
+                    backendType = AgentBackendType.OPENAI_COMPAT,
+                    languageTag = "id",
+                    openAiPresetId = OpenAiProviderPreset.GROQ.id,
+                    openAiBaseUrl = baseUrl,
+                    openAiApiKey = "gsk_test",
+                    openAiModel = "llama-3.1-8b-instant",
+                    sseStreamingEnabled = true,
+                ),
+                emptyList(),
+            )
+            val replyDef = async(start = CoroutineStart.UNDISPATCHED) {
+                backend.events.first { it is AgentEvent.AssistantTranscript }
+            }
+            backend.sendTextMessage("Cek berat")
+            val reply = (replyDef.await() as AgentEvent.AssistantTranscript).text
+            assertEquals("Berat 50 gram.", reply)
+
+            val req1 = org.json.JSONObject(server.takeRequest().body.readUtf8())
+            val req2 = org.json.JSONObject(server.takeRequest().body.readUtf8())
+            assertTrue(req1.optBoolean("stream", false))
+            assertFalse(req2.optBoolean("stream", false))
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun geminiNeuralTtsParsesSsePcm24kAudioChunksAndEmotionStyle() = runTest {
+        val samplePcm = byteArrayOf(0x01, 0x02, 0x03, 0x04)
+        val encoded = java.util.Base64.getEncoder().encodeToString(samplePcm)
+        val server = okhttp3.mockwebserver.MockWebServer()
+        server.enqueue(
+            okhttp3.mockwebserver.MockResponse()
+                .setResponseCode(200)
+                .addHeader("Content-Type", "text/event-stream")
+                .setBody(
+                    "data: {\"event_type\":\"step.delta\",\"delta\":{\"type\":\"audio\",\"data\":\"$encoded\"}}\n\n" +
+                        "data: [DONE]\n\n",
+                ),
+        )
+        server.start()
+        try {
+            val client = GeminiNeuralTtsClient(
+                base64Decoder = { java.util.Base64.getDecoder().decode(it) },
+                endpointUrl = server.url("/v1beta/interactions").toString(),
+                logger = {},
+            )
+            val chunks = mutableListOf<ByteArray>()
+            val ok = client.streamToPcm24k(
+                text = "Berat **120 gram** sudah siap.",
+                apiKey = "AIzaTestKey1234",
+                model = GeminiNeuralTtsClient.DEFAULT_MODEL,
+                voiceName = "Aoede",
+                emotion = AgentEmotion.HAPPY,
+                isIndonesian = true,
+                onPcmChunk = { chunks.add(it) },
+            )
+            assertTrue(ok)
+            assertEquals(1, chunks.size)
+            assertEquals(4, chunks[0].size)
+
+            val recorded = server.takeRequest()
+            assertEquals("AIzaTestKey1234", recorded.getHeader("x-goog-api-key"))
+            val bodyJson = org.json.JSONObject(recorded.body.readUtf8())
+            assertEquals("gemini-3.8-flash-lite-tts", bodyJson.optString("model"))
+            assertEquals("audio/l16", bodyJson.optJSONObject("response_format")?.optString("mime_type"))
+            val style = bodyJson
+                .optJSONArray("input")
+                ?.optJSONObject(0)
+                ?.optJSONArray("content")
+                ?.optJSONObject(0)
+                ?.optJSONArray("annotations")
+                ?.optJSONObject(0)
+                ?.optString("style")
+            assertEquals("ramah, hangat, ceria, dan alami", style)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun providerConfigImporterParsesJsonEnvCurlAndRawKeyPrefixes() {
+        val jsonRes = ProviderConfigImporter.parse(
+            """{"baseUrl":"https://api.deepseek.com/v1","apiKey":"sk-ds-123456","model":"deepseek-chat"}""",
+            isIndonesian = false,
+        )
+        assertEquals(1, jsonRes.items.size)
+        assertEquals(OpenAiProviderPreset.DEEPSEEK, jsonRes.items[0].preset)
+        assertEquals("deepseek-chat", jsonRes.items[0].model)
+
+        val envRes = ProviderConfigImporter.parse(
+            """
+            GROQ_API_KEY=gsk_example_secret_123456
+            OPENAI_BASE_URL=https://api.mistral.ai/v1
+            OPENAI_API_KEY=mistral_secret_key
+            """.trimIndent(),
+            isIndonesian = true,
+        )
+        assertTrue(envRes.items.any { it.preset == OpenAiProviderPreset.GROQ && it.apiKey == "gsk_example_secret_123456" })
+        assertTrue(envRes.items.any { it.preset == OpenAiProviderPreset.MISTRAL && it.apiKey == "mistral_secret_key" })
+
+        val curlRes = ProviderConfigImporter.parse(
+            """curl https://openrouter.ai/api/v1/chat/completions -H "Authorization: Bearer sk-or-v1-abc12345" -d '{"model":"meta-llama/llama-3.3-70b-instruct:free"}'""",
+            isIndonesian = false,
+        )
+        assertEquals(1, curlRes.items.size)
+        assertEquals(OpenAiProviderPreset.OPENROUTER_FREE, curlRes.items[0].preset)
+        assertEquals("sk-or-v1-abc12345", curlRes.items[0].apiKey)
+
+        val geminiKeyRes = ProviderConfigImporter.parse("AIzaSample12345", isIndonesian = true)
+        assertEquals(1, geminiKeyRes.items.size)
+        assertEquals(OpenAiProviderPreset.GEMINI_REST, geminiKeyRes.items[0].preset)
+        assertEquals("AIzaSample12345", geminiKeyRes.items[0].geminiKeyCandidate)
+
+        val exported = ProviderConfigImporter.exportSafeJson(
+            listOf(Triple("GROQ", "https://api.groq.com/openai/v1", "llama-3.1-8b-instant")),
+        )
+        assertFalse(exported.contains("apiKey"))
+        assertTrue(exported.contains("https://api.groq.com/openai/v1"))
+    }
+
+    @Test
+    fun providerPresetCatalogCoversPopularProvidersAndKeyDetection() {
+        assertEquals(18, OpenAiProviderPreset.entries.size)
+        assertEquals(4, OpenAiProviderPreset.QUICK_PINNED.size)
+        assertEquals(OpenAiProviderPreset.GROQ, OpenAiProviderPreset.detectByApiKey("gsk_test_12345678"))
+        assertEquals(OpenAiProviderPreset.OPENROUTER_FREE, OpenAiProviderPreset.detectByApiKey("sk-or-v1-999999"))
+        assertEquals(OpenAiProviderPreset.GEMINI_REST, OpenAiProviderPreset.detectByApiKey("AIzaTestKey9876"))
+        assertEquals(OpenAiProviderPreset.NVIDIA_NIM, OpenAiProviderPreset.detectByApiKey("nvapi-abcdefg12345"))
+        assertEquals(OpenAiProviderPreset.XAI, OpenAiProviderPreset.detectByApiKey("xai-1234567890"))
+        assertEquals(OpenAiProviderPreset.CEREBRAS, OpenAiProviderPreset.detectByApiKey("csk-1234567890"))
+        assertEquals(OpenAiProviderPreset.DEEPSEEK, OpenAiProviderPreset.matchByBaseUrl("https://api.deepseek.com/v1"))
+        assertEquals(OpenAiProviderPreset.OLLAMA, OpenAiProviderPreset.matchByBaseUrl("http://localhost:11434/v1"))
     }
 }

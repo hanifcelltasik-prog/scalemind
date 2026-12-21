@@ -1,6 +1,8 @@
 package com.scalemind.ai
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -10,19 +12,28 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.scalemind.core.ai.contract.AgentBackendType
 import com.scalemind.core.ai.contract.AgentConfig
 import com.scalemind.core.ai.contract.AgentState
 import com.scalemind.core.ai.contract.ConnectionTestResult
@@ -64,7 +75,30 @@ fun SettingsOverlayScreen(
     onClose: () -> Unit,
 ) {
     val colors = LocalSkeuoColors.current
+    val scope = rememberCoroutineScope()
     var settingsTab by rememberSaveable { mutableIntStateOf(0) }
+    var showUnsavedBanner by remember { mutableStateOf(false) }
+
+    // Hoisted across tab switches so AI key/model/URL drafts never reset when visiting General or Proactive.
+    val aiDraft = rememberAiSettingsDraftState(
+        settings = settings,
+        settingsStore = settingsStore,
+        credentialStore = credentialStore,
+        catalogCache = catalogCache,
+    )
+    val hasDirtyAiDrafts = aiDraft.hasUnsavedChanges(settings)
+
+    val attemptClose: () -> Unit = {
+        if (hasDirtyAiDrafts) {
+            showUnsavedBanner = true
+        } else {
+            onClose()
+        }
+    }
+
+    BackHandler(enabled = true) {
+        attemptClose()
+    }
 
     Column(
         modifier = Modifier
@@ -78,13 +112,76 @@ fun SettingsOverlayScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(stringResource(R.string.settings_title), style = SkeuoTypography.cardTitle, color = colors.lcdDigitPrimary)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(stringResource(R.string.settings_title), style = SkeuoTypography.cardTitle, color = colors.lcdDigitPrimary)
+                if (hasDirtyAiDrafts) {
+                    Text(
+                        text = stringResource(R.string.ai_unsaved_badge),
+                        style = SkeuoTypography.microLabel,
+                        color = colors.amberText,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(colors.ledAmberThermal.copy(alpha = 0.16f))
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
+                }
+            }
             SkeuoIconButton(
                 icon = SkeuoIcons.Close,
                 contentDescription = stringResource(R.string.settings_close),
-                onClick = onClose,
+                onClick = attemptClose,
                 size = 40.dp,
             )
+        }
+
+        if (showUnsavedBanner && hasDirtyAiDrafts) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(colors.surfaceElevated)
+                    .border(1.dp, colors.ledAmberThermal.copy(alpha = 0.7f), RoundedCornerShape(12.dp))
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = stringResource(R.string.ai_unsaved_close_msg),
+                    style = SkeuoTypography.body.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium),
+                    color = colors.amberText,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    SkeuoTactileButton(
+                        label = stringResource(R.string.ai_unsaved_discard),
+                        isDestructive = true,
+                        height = 36.dp,
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            showUnsavedBanner = false
+                            onClose()
+                        },
+                    )
+                    SkeuoTactileButton(
+                        label = stringResource(R.string.ai_unsaved_save_close),
+                        icon = SkeuoIcons.Check,
+                        selected = true,
+                        accentColor = colors.ledEmeraldActive,
+                        height = 36.dp,
+                        modifier = Modifier.weight(1.3f),
+                        onClick = {
+                            aiDraft.persistAll()
+                            onReconnectAgent()
+                            showUnsavedBanner = false
+                            onClose()
+                        },
+                    )
+                }
+            }
         }
 
         SkeuoSegmentedBar(
@@ -159,6 +256,29 @@ fun SettingsOverlayScreen(
                         ToggleRow(stringResource(R.string.settings_led_sync), settings.ledPulseSyncEnabled) { settingsStore.setLedPulseSyncEnabled(it) }
                     }
 
+                    // Hardware ESP32 Bluetooth telemetry rate belongs cleanly under General/Hardware, not AI.
+                    SkeuoSectionCard {
+                        Text(stringResource(R.string.settings_stream_rate), style = SkeuoTypography.microLabel, color = colors.cyanText)
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = stringResource(R.string.settings_hardware_rate_note),
+                            style = SkeuoTypography.microLabel,
+                            color = colors.labelEngraved,
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                            listOf(5, 10, 20).forEach { hz ->
+                                SkeuoTactileButton(
+                                    "$hz Hz",
+                                    onClick = { onSendScaleCommand(ScaleCommand.StreamRate(hz)) },
+                                    accentColor = colors.accentCyan,
+                                    modifier = Modifier.weight(1f),
+                                    height = 38.dp,
+                                )
+                            }
+                        }
+                    }
+
                     SkeuoSectionCard {
                         Text(stringResource(R.string.settings_beep_section), style = SkeuoTypography.microLabel, color = colors.cyanText)
                         Spacer(Modifier.height(4.dp))
@@ -224,6 +344,7 @@ fun SettingsOverlayScreen(
 
                 1 -> {
                     AiSettingsTab(
+                        draft = aiDraft,
                         settings = settings,
                         settingsStore = settingsStore,
                         credentialStore = credentialStore,
@@ -236,9 +357,7 @@ fun SettingsOverlayScreen(
                         onDisconnectAgent = onDisconnectAgent,
                         onResetTokenUsage = onResetTokenUsage,
                         onReconnectAgent = onReconnectAgent,
-                        onSendScaleCommand = onSendScaleCommand,
                         onClearChat = onClearChat,
-                        onClose = onClose,
                     )
                 }
 
@@ -251,12 +370,6 @@ fun SettingsOverlayScreen(
                         }
                         ToggleRow(stringResource(R.string.settings_quiet_mode), settings.quietModeEnabled) {
                             settingsStore.setQuietModeEnabled(it)
-                        }
-                        ToggleRow(stringResource(R.string.settings_tts), settings.aiTtsReadoutEnabled) {
-                            settingsStore.setAiTtsReadoutEnabled(it)
-                        }
-                        ToggleRow(stringResource(R.string.settings_barge_in), settings.aiBargeInEnabled) {
-                            settingsStore.setAiBargeInEnabled(it)
                         }
                     }
 
@@ -302,6 +415,89 @@ fun SettingsOverlayScreen(
                 }
             }
         }
+
+        // Sticky Footer Bar for AI tab so Test & Sync + Save & Connect are always reachable.
+        if (settingsTab == 1) {
+            HorizontalDivider(color = colors.dividerHairline)
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                aiDraft.testResult?.let { tr ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(colors.surfaceElevated)
+                            .border(
+                                width = 1.dp,
+                                color = when {
+                                    !tr.ok -> colors.ledCrimsonAlert.copy(alpha = 0.6f)
+                                    tr.selectedModelFound == false -> colors.ledAmberThermal.copy(alpha = 0.6f)
+                                    else -> colors.ledEmeraldActive.copy(alpha = 0.6f)
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                            )
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = tr.message,
+                            style = SkeuoTypography.microLabel,
+                            color = when {
+                                !tr.ok -> colors.crimsonText
+                                tr.selectedModelFound == false -> colors.amberText
+                                else -> colors.emeraldText
+                            },
+                            modifier = Modifier.weight(1f),
+                        )
+                        val snap = tr.catalogSnapshot
+                        if (tr.ok && snap != null && aiDraft.selectedBackend != AgentBackendType.OFFLINE_LOCAL) {
+                            val count = if (aiDraft.selectedBackend == AgentBackendType.GEMINI_LIVE) {
+                                snap.liveModels().size
+                            } else {
+                                snap.chatModels().size
+                            }
+                            if (count > 0) {
+                                TextButton(onClick = { aiDraft.showModelPicker = true }) {
+                                    Text(
+                                        text = stringResource(R.string.ai_btn_pick_models, count),
+                                        style = SkeuoTypography.microLabel,
+                                        color = colors.cyanText,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (aiDraft.selectedBackend != AgentBackendType.OFFLINE_LOCAL) {
+                        SkeuoTactileButton(
+                            label = stringResource(if (aiDraft.isTesting) R.string.ai_btn_testing else R.string.ai_btn_test),
+                            icon = SkeuoIcons.Link,
+                            enabled = !aiDraft.isTesting,
+                            accentColor = colors.accentCyan,
+                            modifier = Modifier.weight(1f),
+                            onClick = { aiDraft.runSyncAndTest(scope, onTestAgentConnection) },
+                        )
+                    }
+                    SkeuoTactileButton(
+                        label = stringResource(R.string.settings_save_connect),
+                        icon = SkeuoIcons.Check,
+                        selected = true,
+                        accentColor = if (hasDirtyAiDrafts) colors.ledAmberThermal else colors.ledEmeraldActive,
+                        modifier = Modifier.weight(1.25f),
+                        onClick = {
+                            aiDraft.persistAll()
+                            onReconnectAgent()
+                            showUnsavedBanner = false
+                            onClose()
+                        },
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -313,7 +509,12 @@ private fun ToggleRow(label: String, checked: Boolean, onCheckedChange: (Boolean
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(label, style = SkeuoTypography.body, color = colors.lcdDigitPrimary)
+        Text(
+            label,
+            style = SkeuoTypography.body,
+            color = colors.lcdDigitPrimary,
+            modifier = Modifier.weight(1f),
+        )
         Switch(checked = checked, onCheckedChange = onCheckedChange)
     }
 }

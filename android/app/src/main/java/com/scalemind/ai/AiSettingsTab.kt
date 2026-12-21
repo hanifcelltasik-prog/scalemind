@@ -4,6 +4,8 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.widget.Toast
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -18,6 +20,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -35,47 +38,258 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.scalemind.core.ai.audio.GeminiNeuralTtsClient
 import com.scalemind.core.ai.backend.GeminiLiveProtocolCodec
 import com.scalemind.core.ai.contract.AgentBackendType
 import com.scalemind.core.ai.contract.AgentConfig
 import com.scalemind.core.ai.contract.AgentErrorKind
 import com.scalemind.core.ai.contract.AgentState
 import com.scalemind.core.ai.contract.ConnectionTestResult
+import com.scalemind.core.ai.contract.ConversationStyle
 import com.scalemind.core.ai.contract.LiveSessionDiagnostics
 import com.scalemind.core.ai.contract.OpenAiProviderPreset
 import com.scalemind.core.ai.contract.TokenUsageStats
 import com.scalemind.core.ai.contract.ToolScopeMode
+import com.scalemind.core.ai.contract.TtsEngineMode
 import com.scalemind.core.ai.security.AgentCredentialStore
 import com.scalemind.core.ai.vendor.ModelCatalogCache
+import com.scalemind.core.ai.vendor.ProviderConfigImporter
 import com.scalemind.core.ai.vendor.VendorCatalogSnapshot
 import com.scalemind.core.ai.vendor.VendorManifest
 import com.scalemind.core.ai.vendor.VendorManifestClient
-import com.scalemind.core.scalelink.protocol.ScaleCommand
 import com.scalemind.core.ui.components.SkeuoChip
 import com.scalemind.core.ui.components.SkeuoLedDot
 import com.scalemind.core.ui.components.SkeuoSectionCard
 import com.scalemind.core.ui.components.SkeuoSegmentedBar
 import com.scalemind.core.ui.components.SkeuoTactileButton
-import com.scalemind.core.ui.icons.SkeuoIcons
 import com.scalemind.core.ui.i18n.DynamicLocaleManager
+import com.scalemind.core.ui.icons.SkeuoIcons
 import com.scalemind.core.ui.settings.ScaleMindSettings
 import com.scalemind.core.ui.settings.ScaleSettingsStore
 import com.scalemind.core.ui.theme.LocalSkeuoColors
 import com.scalemind.core.ui.theme.SkeuoTypography
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
- * Clean, user-friendly AI configuration tab using progressive disclosure:
- * - Leading Live Status Card (state LED, active provider/model, session token meter)
- * - Mode Switcher: Offline | Gemini Live | Multi-AI (OpenAI-Compatible)
- * - Real Vendor Catalog Sync & searchable ModelPickerSheet (never pick blind!)
- * - Gemini Live session telemetry card + optional remote Vendor Manifest sync
- * - Low-Token & Reliability controls + inline Test & Sync + atomic Save & Connect
+ * Hoisted draft state for AI settings so switching across Settings tabs
+ * never discards API keys, provider models, or Test & Sync results.
+ */
+@Stable
+class AiSettingsDraftState(
+    initialSettings: ScaleMindSettings,
+    private val settingsStore: ScaleSettingsStore,
+    private val credentialStore: AgentCredentialStore,
+    private val catalogCache: ModelCatalogCache,
+) {
+    var selectedBackend by mutableStateOf(AgentBackendType.fromName(initialSettings.aiBackendName))
+    var selectedPresetId by mutableStateOf(OpenAiProviderPreset.fromId(initialSettings.openAiPresetId).id)
+    val activePreset: OpenAiProviderPreset
+        get() = OpenAiProviderPreset.fromId(selectedPresetId)
+
+    var activeManifest by mutableStateOf<VendorManifest?>(catalogCache.loadManifest())
+    val providerKeyDrafts = mutableStateMapOf<String, String>().apply {
+        OpenAiProviderPreset.entries.forEach { p ->
+            put(p.id, credentialStore.getProviderApiKey(p.id))
+        }
+    }
+    val providerUrlDrafts = mutableStateMapOf<String, String>().apply {
+        OpenAiProviderPreset.entries.forEach { p ->
+            val manifestUrl = activeManifest?.entries?.firstOrNull { it.presetId == p.id }?.defaultBaseUrl
+            put(p.id, initialSettings.presetBaseUrl(p.id, manifestUrl ?: p.defaultBaseUrl))
+        }
+    }
+    val providerModelDrafts = mutableStateMapOf<String, String>().apply {
+        OpenAiProviderPreset.entries.forEach { p ->
+            val manifestRec = activeManifest?.entries?.firstOrNull { it.presetId == p.id }?.recommendedModel
+            put(p.id, initialSettings.presetModel(p.id, manifestRec ?: p.defaultModel))
+        }
+    }
+    val catalogSnapshots = mutableStateMapOf<String, VendorCatalogSnapshot>().apply {
+        catalogCache.loadSnapshot(VendorCatalogSnapshot.GEMINI_LIVE_KEY)?.let {
+            put(VendorCatalogSnapshot.GEMINI_LIVE_KEY, it)
+        }
+        OpenAiProviderPreset.entries.forEach { p ->
+            catalogCache.loadSnapshot(p.id)?.let { put(p.id, it) }
+        }
+    }
+
+    var geminiKey by mutableStateOf(credentialStore.getGeminiApiKey())
+    var geminiModel by mutableStateOf(initialSettings.geminiModel)
+    var geminiVoice by mutableStateOf(initialSettings.geminiVoiceName)
+    var showGeminiCustomModel by mutableStateOf(initialSettings.geminiModel !in GeminiLiveProtocolCodec.PRESET_MODELS)
+
+    var lowTokenMode by mutableStateOf(initialSettings.lowTokenMode)
+    var toolScope by mutableStateOf(ToolScopeMode.fromName(initialSettings.toolScopeMode))
+    var hybridOffline by mutableStateOf(initialSettings.hybridOfflineFirst)
+    var autoFallback by mutableStateOf(initialSettings.autoFallbackOffline)
+    var groqWhisper by mutableStateOf(initialSettings.groqWhisperSttEnabled)
+    var sseStreamingEnabled by mutableStateOf(initialSettings.sseStreamingEnabled)
+    var ttsEngineMode by mutableStateOf(TtsEngineMode.fromName(initialSettings.ttsEngineMode))
+    var geminiTtsModel by mutableStateOf(initialSettings.geminiTtsModel)
+    var conversationStyle by mutableStateOf(ConversationStyle.fromName(initialSettings.conversationStyle))
+    var manifestUrlDraft by mutableStateOf(initialSettings.vendorManifestUrl)
+
+    var isTesting by mutableStateOf(false)
+    var testResult by mutableStateOf<ConnectionTestResult?>(null)
+    var showModelPicker by mutableStateOf(false)
+    var showProviderDirectory by mutableStateOf(false)
+    var showProviderImport by mutableStateOf(false)
+    var showLiveInfoSheet by mutableStateOf(false)
+
+    fun effectiveGeminiKeyDraft(): String {
+        val direct = geminiKey.trim()
+        if (direct.isNotEmpty()) return direct
+        val rest = providerKeyDrafts[OpenAiProviderPreset.GEMINI_REST.id].orEmpty().trim()
+        return if (rest.startsWith("AIza")) rest else ""
+    }
+
+    fun effectiveProviderKeyDraft(preset: OpenAiProviderPreset): String {
+        val raw = providerKeyDrafts[preset.id].orEmpty().trim()
+        if (raw.isNotEmpty()) return raw
+        if (preset == OpenAiProviderPreset.GEMINI_REST) return geminiKey.trim()
+        return ""
+    }
+
+    fun buildDraftConfig(): AgentConfig {
+        val preset = activePreset
+        return AgentConfig(
+            backendType = selectedBackend,
+            languageTag = DynamicLocaleManager.activeLanguageTag(),
+            openAiPresetId = preset.id,
+            openAiBaseUrl = providerUrlDrafts[preset.id].orEmpty().trim(),
+            openAiApiKey = effectiveProviderKeyDraft(preset),
+            openAiModel = providerModelDrafts[preset.id].orEmpty().trim(),
+            groqApiKeyForStt = providerKeyDrafts[OpenAiProviderPreset.GROQ.id].orEmpty().trim(),
+            geminiApiKey = effectiveGeminiKeyDraft(),
+            geminiModel = geminiModel.trim().ifEmpty { "gemini-4-live" },
+            geminiVoiceName = geminiVoice.trim().ifEmpty { "Aoede" },
+            lowTokenMode = lowTokenMode,
+            toolScopeMode = toolScope,
+            hybridOfflineFirst = hybridOffline,
+            autoFallbackOffline = autoFallback,
+            groqWhisperSttEnabled = groqWhisper,
+            sseStreamingEnabled = sseStreamingEnabled,
+            ttsEngineMode = ttsEngineMode,
+            geminiTtsModel = geminiTtsModel,
+            conversationStyle = conversationStyle,
+        )
+    }
+
+    fun hasUnsavedChanges(saved: ScaleMindSettings): Boolean {
+        if (selectedBackend != AgentBackendType.fromName(saved.aiBackendName)) return true
+        if (selectedPresetId != OpenAiProviderPreset.fromId(saved.openAiPresetId).id) return true
+        if (geminiKey.trim() != credentialStore.getGeminiApiKey()) return true
+        if (geminiModel.trim() != saved.geminiModel.trim()) return true
+        if (geminiVoice.trim() != saved.geminiVoiceName.trim()) return true
+        if (lowTokenMode != saved.lowTokenMode) return true
+        if (toolScope != ToolScopeMode.fromName(saved.toolScopeMode)) return true
+        if (hybridOffline != saved.hybridOfflineFirst) return true
+        if (autoFallback != saved.autoFallbackOffline) return true
+        if (groqWhisper != saved.groqWhisperSttEnabled) return true
+        if (sseStreamingEnabled != saved.sseStreamingEnabled) return true
+        if (ttsEngineMode != TtsEngineMode.fromName(saved.ttsEngineMode)) return true
+        if (geminiTtsModel.trim() != saved.geminiTtsModel.trim()) return true
+        if (conversationStyle != ConversationStyle.fromName(saved.conversationStyle)) return true
+        if (manifestUrlDraft.trim() != saved.vendorManifestUrl.trim()) return true
+
+        for (p in OpenAiProviderPreset.entries) {
+            if (providerKeyDrafts[p.id].orEmpty().trim() != credentialStore.getProviderApiKey(p.id)) return true
+            val manifestUrl = activeManifest?.entries?.firstOrNull { it.presetId == p.id }?.defaultBaseUrl
+            val manifestRec = activeManifest?.entries?.firstOrNull { it.presetId == p.id }?.recommendedModel
+            val savedUrl = saved.presetBaseUrl(p.id, manifestUrl ?: p.defaultBaseUrl)
+            val savedModel = saved.presetModel(p.id, manifestRec ?: p.defaultModel)
+            if (providerUrlDrafts[p.id].orEmpty().trim() != savedUrl.trim()) return true
+            if (providerModelDrafts[p.id].orEmpty().trim() != savedModel.trim()) return true
+        }
+        return false
+    }
+
+    fun persistAll() {
+        settingsStore.setAiBackendName(selectedBackend.name)
+        val existingUrls = settingsStore.settings.value.openAiPresetUrls
+        val existingModels = settingsStore.settings.value.openAiPresetModels
+        OpenAiProviderPreset.entries.forEach { p ->
+            val url = providerUrlDrafts[p.id].orEmpty().trim()
+            val model = providerModelDrafts[p.id].orEmpty().trim()
+            val isAct = p.id == activePreset.id
+            val hadOverride = existingUrls.containsKey(p.id) || existingModels.containsKey(p.id)
+            if (isAct || url != p.defaultBaseUrl || model != p.defaultModel || hadOverride) {
+                settingsStore.saveOpenAiPresetOverride(
+                    presetId = p.id,
+                    baseUrl = url.takeIf { it != p.defaultBaseUrl } ?: if (isAct) url else "",
+                    model = model.takeIf { it != p.defaultModel } ?: if (isAct) model else "",
+                    makeActive = isAct,
+                )
+            }
+            credentialStore.setProviderApiKey(p.id, providerKeyDrafts[p.id].orEmpty())
+        }
+        settingsStore.setGeminiModel(geminiModel)
+        settingsStore.setGeminiVoiceName(geminiVoice)
+        settingsStore.setLowTokenMode(lowTokenMode)
+        settingsStore.setToolScopeMode(toolScope.name)
+        settingsStore.setHybridOfflineFirst(hybridOffline)
+        settingsStore.setAutoFallbackOffline(autoFallback)
+        settingsStore.setGroqWhisperSttEnabled(groqWhisper)
+        settingsStore.setSseStreamingEnabled(sseStreamingEnabled)
+        settingsStore.setTtsEngineMode(ttsEngineMode.name)
+        settingsStore.setGeminiTtsModel(geminiTtsModel)
+        settingsStore.setConversationStyle(conversationStyle.name)
+        settingsStore.setVendorManifestUrl(manifestUrlDraft)
+        credentialStore.setGeminiApiKey(geminiKey)
+    }
+
+    fun runSyncAndTest(
+        scope: CoroutineScope,
+        onTestConnection: suspend (AgentConfig) -> ConnectionTestResult,
+    ) {
+        if (isTesting) return
+        isTesting = true
+        testResult = null
+        val draftCfg = buildDraftConfig()
+        scope.launch {
+            val res = onTestConnection(draftCfg)
+            testResult = res
+            catalogCache.loadSnapshot(VendorCatalogSnapshot.GEMINI_LIVE_KEY)?.let {
+                catalogSnapshots[VendorCatalogSnapshot.GEMINI_LIVE_KEY] = it
+            }
+            OpenAiProviderPreset.entries.forEach { p ->
+                catalogCache.loadSnapshot(p.id)?.let { catalogSnapshots[p.id] = it }
+            }
+            isTesting = false
+        }
+    }
+}
+
+@Composable
+fun rememberAiSettingsDraftState(
+    settings: ScaleMindSettings,
+    settingsStore: ScaleSettingsStore,
+    credentialStore: AgentCredentialStore,
+    catalogCache: ModelCatalogCache,
+): AiSettingsDraftState = remember {
+    AiSettingsDraftState(
+        initialSettings = settings,
+        settingsStore = settingsStore,
+        credentialStore = credentialStore,
+        catalogCache = catalogCache,
+    )
+}
+
+/**
+ * Structured, conflict-free AI & Voice configuration tab:
+ * 1. Live Status Hero Card (LED, mode/model, token meter, session telemetry, error banner)
+ * 2. AI Backend Mode Switcher (`Offline` | `Gemini Live` | `Multi-AI`)
+ * 3. Mode-Scoped Core Setup (only controls relevant to the selected backend)
+ * 4. Unified Voice & Speech Style Card (global Voice/Barge-In controls + Neural/Local TTS)
+ * 5. Collapsible Advanced Card (only in Cloud modes: Low-Token, Tool Scope, Fallback, Manifest)
+ * 6. Transcript Reset Danger Zone
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AiSettingsTab(
+    draft: AiSettingsDraftState,
     settings: ScaleMindSettings,
     settingsStore: ScaleSettingsStore,
     credentialStore: AgentCredentialStore,
@@ -88,92 +302,21 @@ fun AiSettingsTab(
     onDisconnectAgent: () -> Unit,
     onResetTokenUsage: () -> Unit,
     onReconnectAgent: () -> Unit,
-    onSendScaleCommand: (ScaleCommand) -> Unit,
     onClearChat: () -> Unit,
-    onClose: () -> Unit,
 ) {
     val colors = LocalSkeuoColors.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val secureStorageOk = credentialStore.isPersistentSecureStorageAvailable
+    val activePreset = draft.activePreset
 
-    var selectedBackend by remember(settings.aiBackendName) {
-        mutableStateOf(AgentBackendType.fromName(settings.aiBackendName))
-    }
-    var selectedPresetId by remember(settings.openAiPresetId) {
-        mutableStateOf(OpenAiProviderPreset.fromId(settings.openAiPresetId).id)
-    }
-    val activePreset = OpenAiProviderPreset.fromId(selectedPresetId)
-
-    var activeManifest by remember { mutableStateOf<VendorManifest?>(catalogCache.loadManifest()) }
-    val providerKeyDrafts = remember {
-        mutableStateMapOf<String, String>().apply {
-            OpenAiProviderPreset.entries.forEach { p ->
-                put(p.id, credentialStore.getProviderApiKey(p.id))
-            }
-        }
-    }
-    val providerUrlDrafts = remember {
-        mutableStateMapOf<String, String>().apply {
-            OpenAiProviderPreset.entries.forEach { p ->
-                val manifestUrl = activeManifest?.entries?.firstOrNull { it.presetId == p.id }?.defaultBaseUrl
-                val stored = if (p.id == settings.openAiPresetId && settings.openAiBaseUrl.isNotBlank()) {
-                    settings.openAiBaseUrl
-                } else {
-                    manifestUrl ?: p.defaultBaseUrl
-                }
-                put(p.id, stored)
-            }
-        }
-    }
-    val providerModelDrafts = remember {
-        mutableStateMapOf<String, String>().apply {
-            OpenAiProviderPreset.entries.forEach { p ->
-                val manifestRec = activeManifest?.entries?.firstOrNull { it.presetId == p.id }?.recommendedModel
-                val stored = if (p.id == settings.openAiPresetId && settings.openAiModel.isNotBlank()) {
-                    settings.openAiModel
-                } else {
-                    manifestRec ?: p.defaultModel
-                }
-                put(p.id, stored)
-            }
-        }
-    }
-    val catalogSnapshots = remember {
-        mutableStateMapOf<String, VendorCatalogSnapshot>().apply {
-            catalogCache.loadSnapshot(VendorCatalogSnapshot.GEMINI_LIVE_KEY)?.let {
-                put(VendorCatalogSnapshot.GEMINI_LIVE_KEY, it)
-            }
-            OpenAiProviderPreset.entries.forEach { p ->
-                catalogCache.loadSnapshot(p.id)?.let { put(p.id, it) }
-            }
-        }
-    }
-
-    var geminiKey by remember { mutableStateOf(credentialStore.getGeminiApiKey()) }
-    var geminiModel by remember(settings.geminiModel) { mutableStateOf(settings.geminiModel) }
-    var geminiVoice by remember(settings.geminiVoiceName) { mutableStateOf(settings.geminiVoiceName) }
-    var showGeminiCustomModel by remember { mutableStateOf(geminiModel !in GeminiLiveProtocolCodec.PRESET_MODELS) }
     var showKeyPlain by remember { mutableStateOf(false) }
-    var showAdvancedUrl by remember(selectedPresetId) {
-        mutableStateOf(activePreset.defaultBaseUrl.isEmpty() || activePreset == OpenAiProviderPreset.OLLAMA)
+    var showAdvancedUrl by remember(draft.selectedPresetId) {
+        mutableStateOf(activePreset.defaultBaseUrl.isEmpty() || activePreset.isLocal)
     }
-
-    var lowTokenMode by remember(settings.lowTokenMode) { mutableStateOf(settings.lowTokenMode) }
-    var toolScope by remember(settings.toolScopeMode) { mutableStateOf(ToolScopeMode.fromName(settings.toolScopeMode)) }
-    var hybridOffline by remember(settings.hybridOfflineFirst) { mutableStateOf(settings.hybridOfflineFirst) }
-    var autoFallback by remember(settings.autoFallbackOffline) { mutableStateOf(settings.autoFallbackOffline) }
-    var groqWhisper by remember(settings.groqWhisperSttEnabled) { mutableStateOf(settings.groqWhisperSttEnabled) }
-
-    var showManifestSection by remember { mutableStateOf(settings.vendorManifestUrl.isNotBlank()) }
-    var manifestUrlDraft by remember(settings.vendorManifestUrl) { mutableStateOf(settings.vendorManifestUrl) }
+    var showAdvancedCard by remember { mutableStateOf(false) }
     var isSyncingManifest by remember { mutableStateOf(false) }
     var manifestMessage by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
-
-    var isTesting by remember { mutableStateOf(false) }
-    var testResult by remember { mutableStateOf<ConnectionTestResult?>(null) }
-    var showModelPicker by remember { mutableStateOf(false) }
-    var showLiveInfoSheet by remember { mutableStateOf(false) }
     var confirmClearArmed by remember { mutableStateOf(false) }
 
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
@@ -184,70 +327,7 @@ fun AiSettingsTab(
         }
     }
 
-    val buildDraftConfig: () -> AgentConfig = {
-        val rawKey = providerKeyDrafts[activePreset.id].orEmpty().trim()
-        val effectiveKey = if (rawKey.isEmpty() && activePreset == OpenAiProviderPreset.GEMINI_REST) {
-            geminiKey.trim()
-        } else {
-            rawKey
-        }
-        AgentConfig(
-            backendType = selectedBackend,
-            languageTag = DynamicLocaleManager.activeLanguageTag(),
-            openAiPresetId = activePreset.id,
-            openAiBaseUrl = providerUrlDrafts[activePreset.id].orEmpty().trim(),
-            openAiApiKey = effectiveKey,
-            openAiModel = providerModelDrafts[activePreset.id].orEmpty().trim(),
-            groqApiKeyForStt = providerKeyDrafts[OpenAiProviderPreset.GROQ.id].orEmpty().trim(),
-            geminiApiKey = geminiKey.trim(),
-            geminiModel = geminiModel.trim().ifEmpty { "gemini-4-live" },
-            geminiVoiceName = geminiVoice.trim().ifEmpty { "Aoede" },
-            lowTokenMode = lowTokenMode,
-            toolScopeMode = toolScope,
-            hybridOfflineFirst = hybridOffline,
-            autoFallbackOffline = autoFallback,
-            groqWhisperSttEnabled = groqWhisper,
-        )
-    }
-
-    val runSyncAndTest: () -> Unit = {
-        isTesting = true
-        testResult = null
-        val draft = buildDraftConfig()
-        scope.launch {
-            val res = onTestConnection(draft)
-            testResult = res
-            // Refresh in-memory snapshots from cache (Gemini sync updates both LIVE and REST!).
-            catalogCache.loadSnapshot(VendorCatalogSnapshot.GEMINI_LIVE_KEY)?.let {
-                catalogSnapshots[VendorCatalogSnapshot.GEMINI_LIVE_KEY] = it
-            }
-            OpenAiProviderPreset.entries.forEach { p ->
-                catalogCache.loadSnapshot(p.id)?.let { catalogSnapshots[p.id] = it }
-            }
-            isTesting = false
-        }
-    }
-
-    val persistAllDrafts: () -> Unit = {
-        settingsStore.setAiBackendName(selectedBackend.name)
-        settingsStore.setOpenAiPresetId(activePreset.id)
-        settingsStore.setOpenAiBaseUrl(providerUrlDrafts[activePreset.id].orEmpty())
-        settingsStore.setOpenAiModel(providerModelDrafts[activePreset.id].orEmpty())
-        settingsStore.setGeminiModel(geminiModel)
-        settingsStore.setGeminiVoiceName(geminiVoice)
-        settingsStore.setLowTokenMode(lowTokenMode)
-        settingsStore.setToolScopeMode(toolScope.name)
-        settingsStore.setHybridOfflineFirst(hybridOffline)
-        settingsStore.setAutoFallbackOffline(autoFallback)
-        settingsStore.setGroqWhisperSttEnabled(groqWhisper)
-        settingsStore.setVendorManifestUrl(manifestUrlDraft)
-        credentialStore.setGeminiApiKey(geminiKey)
-        OpenAiProviderPreset.entries.forEach { p ->
-            credentialStore.setProviderApiKey(p.id, providerKeyDrafts[p.id].orEmpty())
-        }
-    }
-
-    // 1. Leading Live AI Status Card
+    // 1. Hero Card: Active AI Status & Diagnostics
     val statusLedColor = when (agentState) {
         AgentState.IDLE, AgentState.LISTENING, AgentState.SPEAKING -> colors.ledEmeraldActive
         AgentState.THINKING -> colors.accentCyan
@@ -265,7 +345,7 @@ fun AiSettingsTab(
         AgentBackendType.GEMINI_LIVE -> "Gemini Live | ${settings.geminiModel}"
         AgentBackendType.OPENAI_COMPAT -> {
             val savedPreset = OpenAiProviderPreset.fromId(settings.openAiPresetId)
-            val savedModel = OpenAiProviderPreset.resolveModel(savedPreset, settings.openAiModel)
+            val savedModel = OpenAiProviderPreset.resolveModel(savedPreset, settings.presetModel(savedPreset.id, savedPreset.defaultModel))
             "${savedPreset.displayName} | ${savedModel.ifBlank { "-" }}"
         }
     }
@@ -329,7 +409,7 @@ fun AiSettingsTab(
             )
             Row {
                 if (diagnostics.isConnected || diagnostics.lastErrorKind != AgentErrorKind.NONE) {
-                    TextButton(onClick = { showLiveInfoSheet = true }) {
+                    TextButton(onClick = { draft.showLiveInfoSheet = true }) {
                         Text(
                             text = stringResource(R.string.ai_live_info_btn),
                             style = SkeuoTypography.microLabel,
@@ -402,16 +482,16 @@ fun AiSettingsTab(
                 stringResource(R.string.ai_mode_gemini),
                 stringResource(R.string.ai_mode_multi),
             ),
-            selectedIndex = modes.indexOf(selectedBackend).coerceAtLeast(0),
+            selectedIndex = modes.indexOf(draft.selectedBackend).coerceAtLeast(0),
             onSelect = { idx ->
-                selectedBackend = modes[idx]
-                testResult = null
+                draft.selectedBackend = modes[idx]
+                draft.testResult = null
             },
         )
     }
 
-    // 3. Contextual Configuration Panel
-    when (selectedBackend) {
+    // 3. Mode-Scoped Core Setup
+    when (draft.selectedBackend) {
         AgentBackendType.OFFLINE_LOCAL -> {
             SkeuoSectionCard {
                 Text(
@@ -429,14 +509,16 @@ fun AiSettingsTab(
         }
 
         AgentBackendType.GEMINI_LIVE -> {
-            val liveSnap = catalogSnapshots[VendorCatalogSnapshot.GEMINI_LIVE_KEY]
+            val liveSnap = draft.catalogSnapshots[VendorCatalogSnapshot.GEMINI_LIVE_KEY]
             val liveCount = liveSnap?.liveModels()?.size ?: 0
+            val effLiveKey = draft.effectiveGeminiKeyDraft()
+            val reusedFromRest = draft.geminiKey.trim().isEmpty() && effLiveKey.isNotEmpty()
             SkeuoSectionCard {
                 OutlinedTextField(
-                    value = geminiKey,
+                    value = draft.geminiKey,
                     onValueChange = {
-                        geminiKey = it
-                        testResult = null
+                        draft.geminiKey = it
+                        draft.testResult = null
                     },
                     label = { Text(stringResource(R.string.settings_gemini_key)) },
                     visualTransformation = if (showKeyPlain) VisualTransformation.None else PasswordVisualTransformation(),
@@ -454,9 +536,9 @@ fun AiSettingsTab(
                 )
                 Spacer(Modifier.height(4.dp))
                 KeyStatusLine(
-                    hasKey = geminiKey.trim().isNotEmpty(),
+                    hasKey = effLiveKey.isNotEmpty(),
                     secureStorageOk = secureStorageOk,
-                    reusedHint = false,
+                    reusedHint = reusedFromRest,
                 )
                 Spacer(Modifier.height(8.dp))
                 Row(
@@ -468,45 +550,49 @@ fun AiSettingsTab(
                         label = stringResource(R.string.ai_btn_sync_gemini),
                         icon = SkeuoIcons.Reset,
                         accentColor = colors.accentCyan,
-                        onClick = { if (!isTesting) runSyncAndTest() },
+                        onClick = { if (!draft.isTesting) draft.runSyncAndTest(scope, onTestConnection) },
                     )
                     SkeuoChip(
                         label = if (liveCount > 0) stringResource(R.string.ai_btn_pick_models, liveCount) else stringResource(R.string.ai_btn_pick_models_empty),
                         selected = liveCount > 0,
                         accentColor = colors.ledEmeraldActive,
                         onClick = {
-                            if (liveCount > 0) showModelPicker = true
-                            else if (!isTesting) runSyncAndTest()
+                            if (liveCount > 0) draft.showModelPicker = true
+                            else if (!draft.isTesting) draft.runSyncAndTest(scope, onTestConnection)
                         },
                     )
                 }
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(6.dp))
                 Text(stringResource(R.string.ai_gemini_model_preset), style = SkeuoTypography.microLabel, color = colors.labelEngraved)
                 Spacer(Modifier.height(4.dp))
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    GeminiLiveProtocolCodec.PRESET_MODELS.forEach { presetModel ->
+                    GeminiLiveProtocolCodec.PRESET_MODELS.forEach { preset ->
                         SkeuoChip(
-                            label = presetModel,
-                            selected = !showGeminiCustomModel && geminiModel == presetModel,
+                            label = preset,
+                            selected = !draft.showGeminiCustomModel && draft.geminiModel == preset,
                             accentColor = colors.accentCyan,
                             onClick = {
-                                showGeminiCustomModel = false
-                                geminiModel = presetModel
+                                draft.showGeminiCustomModel = false
+                                draft.geminiModel = preset
+                                draft.testResult = null
                             },
                         )
                     }
                     SkeuoChip(
                         label = "Custom",
-                        selected = showGeminiCustomModel,
+                        selected = draft.showGeminiCustomModel,
                         accentColor = colors.accentCyan,
-                        onClick = { showGeminiCustomModel = true },
+                        onClick = { draft.showGeminiCustomModel = true },
                     )
                 }
-                if (showGeminiCustomModel) {
+                if (draft.showGeminiCustomModel) {
                     Spacer(Modifier.height(6.dp))
                     OutlinedTextField(
-                        value = geminiModel,
-                        onValueChange = { geminiModel = it },
+                        value = draft.geminiModel,
+                        onValueChange = {
+                            draft.geminiModel = it
+                            draft.testResult = null
+                        },
                         label = { Text(stringResource(R.string.ai_gemini_custom_model)) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
@@ -519,9 +605,9 @@ fun AiSettingsTab(
                     GeminiLiveProtocolCodec.PRESET_VOICES.forEach { v ->
                         SkeuoChip(
                             label = v,
-                            selected = geminiVoice == v,
+                            selected = draft.geminiVoice == v,
                             accentColor = colors.ledEmeraldActive,
-                            onClick = { geminiVoice = v },
+                            onClick = { draft.geminiVoice = v },
                         )
                     }
                 }
@@ -529,13 +615,44 @@ fun AiSettingsTab(
         }
 
         AgentBackendType.OPENAI_COMPAT -> {
-            val activeSnap = catalogSnapshots[activePreset.id]
+            val activeSnap = draft.catalogSnapshots[activePreset.id]
             val availableChatCount = activeSnap?.chatModels()?.size ?: 0
             SkeuoSectionCard {
-                Text(stringResource(R.string.ai_provider_label), style = SkeuoTypography.microLabel, color = colors.labelEngraved)
-                Spacer(Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = stringResource(R.string.ai_provider_label),
+                        style = SkeuoTypography.microLabel,
+                        color = colors.labelEngraved,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = { draft.showProviderImport = true }) {
+                        Text(
+                            text = stringResource(R.string.ai_provider_import_btn),
+                            style = SkeuoTypography.microLabel,
+                            color = colors.emeraldText,
+                        )
+                    }
+                    TextButton(onClick = { draft.showProviderDirectory = true }) {
+                        Text(
+                            text = stringResource(R.string.ai_provider_directory_btn, OpenAiProviderPreset.entries.size),
+                            style = SkeuoTypography.microLabel,
+                            color = colors.cyanText,
+                        )
+                    }
+                }
+                val visibleQuickPresets = remember(activePreset) {
+                    if (activePreset in OpenAiProviderPreset.QUICK_PINNED) {
+                        OpenAiProviderPreset.QUICK_PINNED
+                    } else {
+                        OpenAiProviderPreset.QUICK_PINNED + activePreset
+                    }
+                }
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    OpenAiProviderPreset.entries.forEach { preset ->
+                    visibleQuickPresets.forEach { preset ->
                         val tierTag = when {
                             preset.isLocal -> stringResource(R.string.ai_provider_badge_local)
                             preset.isFreeTier -> stringResource(R.string.ai_provider_badge_free)
@@ -548,25 +665,27 @@ fun AiSettingsTab(
                             selected = activePreset == preset,
                             accentColor = if (preset.isFreeTier) colors.ledEmeraldActive else colors.accentCyan,
                             onClick = {
-                                selectedPresetId = preset.id
-                                testResult = null
+                                draft.selectedPresetId = preset.id
+                                draft.testResult = null
                             },
                         )
                     }
                 }
                 Spacer(Modifier.height(8.dp))
 
-                val curKey = providerKeyDrafts[activePreset.id].orEmpty()
-                val curUrl = providerUrlDrafts[activePreset.id].orEmpty()
-                val curModel = providerModelDrafts[activePreset.id].orEmpty()
-                val reusingGeminiKey = activePreset == OpenAiProviderPreset.GEMINI_REST && curKey.isBlank() && geminiKey.trim().isNotEmpty()
+                val curKey = draft.providerKeyDrafts[activePreset.id].orEmpty()
+                val curUrl = draft.providerUrlDrafts[activePreset.id].orEmpty()
+                val curModel = draft.providerModelDrafts[activePreset.id].orEmpty()
+                val reusingGeminiKey = activePreset == OpenAiProviderPreset.GEMINI_REST &&
+                    curKey.trim().isEmpty() &&
+                    draft.geminiKey.trim().isNotEmpty()
 
-                if (activePreset != OpenAiProviderPreset.OLLAMA) {
+                if (activePreset != OpenAiProviderPreset.OLLAMA && activePreset != OpenAiProviderPreset.LM_STUDIO) {
                     OutlinedTextField(
                         value = curKey,
                         onValueChange = {
-                            providerKeyDrafts[activePreset.id] = it
-                            testResult = null
+                            draft.providerKeyDrafts[activePreset.id] = it
+                            draft.testResult = null
                         },
                         label = {
                             Text(
@@ -602,8 +721,8 @@ fun AiSettingsTab(
                 OutlinedTextField(
                     value = curModel,
                     onValueChange = {
-                        providerModelDrafts[activePreset.id] = it
-                        testResult = null
+                        draft.providerModelDrafts[activePreset.id] = it
+                        draft.testResult = null
                     },
                     label = { Text(stringResource(R.string.ai_provider_model)) },
                     singleLine = true,
@@ -611,7 +730,6 @@ fun AiSettingsTab(
                 )
                 Spacer(Modifier.height(6.dp))
 
-                // Real model catalog selector chip
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -626,8 +744,8 @@ fun AiSettingsTab(
                         selected = availableChatCount > 0,
                         accentColor = colors.ledEmeraldActive,
                         onClick = {
-                            if (availableChatCount > 0) showModelPicker = true
-                            else if (!isTesting) runSyncAndTest()
+                            if (availableChatCount > 0) draft.showModelPicker = true
+                            else if (!draft.isTesting) draft.runSyncAndTest(scope, onTestConnection)
                         },
                     )
                     TextButton(onClick = { showAdvancedUrl = !showAdvancedUrl }) {
@@ -639,8 +757,7 @@ fun AiSettingsTab(
                     }
                 }
 
-                val isMissingFromSync = testResult?.selectedModelFound == false
-                if (isMissingFromSync) {
+                if (draft.testResult?.selectedModelFound == false) {
                     Spacer(Modifier.height(4.dp))
                     Text(
                         text = stringResource(R.string.ai_model_missing_warning),
@@ -666,8 +783,8 @@ fun AiSettingsTab(
                     OutlinedTextField(
                         value = curUrl,
                         onValueChange = {
-                            providerUrlDrafts[activePreset.id] = it
-                            testResult = null
+                            draft.providerUrlDrafts[activePreset.id] = it
+                            draft.testResult = null
                         },
                         label = { Text(stringResource(R.string.ai_provider_base_url)) },
                         singleLine = true,
@@ -684,10 +801,16 @@ fun AiSettingsTab(
                     )
                 }
 
-                val hasGroqKey = providerKeyDrafts[OpenAiProviderPreset.GROQ.id].orEmpty().trim().isNotEmpty()
+                Spacer(Modifier.height(4.dp))
+                AiToggleRow(stringResource(R.string.ai_voice_sse_toggle), draft.sseStreamingEnabled) {
+                    draft.sseStreamingEnabled = it
+                }
+
+                val hasGroqKey = draft.providerKeyDrafts[OpenAiProviderPreset.GROQ.id].orEmpty().trim().isNotEmpty()
                 if (activePreset == OpenAiProviderPreset.GROQ || hasGroqKey) {
-                    Spacer(Modifier.height(6.dp))
-                    AiToggleRow(stringResource(R.string.ai_whisper_toggle), groqWhisper) { groqWhisper = it }
+                    AiToggleRow(stringResource(R.string.ai_whisper_toggle), draft.groqWhisper) {
+                        draft.groqWhisper = it
+                    }
                     Text(
                         text = stringResource(R.string.ai_whisper_hint),
                         style = SkeuoTypography.microLabel,
@@ -698,259 +821,450 @@ fun AiSettingsTab(
         }
     }
 
-    // 4. Token Optimization & Reliability Card
+    // 4. Unified Voice & Conversation Style Card (single source of truth for Voice Output + Barge-In)
+    val effectiveGeminiKey = draft.effectiveGeminiKeyDraft()
+    val geminiKeyFromRestOnly = draft.geminiKey.trim().isEmpty() && effectiveGeminiKey.isNotEmpty()
     SkeuoSectionCard {
         Text(
-            text = stringResource(R.string.ai_opt_section),
+            text = stringResource(R.string.ai_voice_section),
             style = SkeuoTypography.microLabel,
             color = colors.emeraldText,
         )
         Spacer(Modifier.height(4.dp))
-        AiToggleRow(stringResource(R.string.ai_opt_low_token), lowTokenMode) { lowTokenMode = it }
-        Text(
-            text = stringResource(R.string.ai_opt_low_token_hint),
-            style = SkeuoTypography.microLabel,
-            color = colors.labelEngraved,
-        )
-        Spacer(Modifier.height(8.dp))
-        Text(
-            text = stringResource(R.string.ai_opt_tool_scope),
-            style = SkeuoTypography.microLabel,
-            color = colors.labelEngraved,
-        )
-        Spacer(Modifier.height(4.dp))
-        val scopes = listOf(ToolScopeMode.CORE, ToolScopeMode.CONTEXTUAL, ToolScopeMode.ALL)
-        SkeuoSegmentedBar(
-            items = listOf(
-                stringResource(R.string.ai_scope_core),
-                stringResource(R.string.ai_scope_contextual),
-                stringResource(R.string.ai_scope_all),
-            ),
-            selectedIndex = scopes.indexOf(toolScope).coerceAtLeast(1),
-            onSelect = { toolScope = scopes[it] },
-        )
-        Spacer(Modifier.height(6.dp))
-        AiToggleRow(stringResource(R.string.ai_opt_hybrid_offline), hybridOffline) { hybridOffline = it }
-        AiToggleRow(stringResource(R.string.ai_opt_auto_fallback), autoFallback) { autoFallback = it }
-    }
+        AiToggleRow(stringResource(R.string.settings_tts), settings.aiTtsReadoutEnabled) {
+            settingsStore.setAiTtsReadoutEnabled(it)
+        }
+        AiToggleRow(stringResource(R.string.settings_barge_in), settings.aiBargeInEnabled) {
+            settingsStore.setAiBargeInEnabled(it)
+        }
 
-    // 5. Optional Remote Vendor Manifest Sync Card
-    SkeuoSectionCard {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
+        if (!settings.aiTtsReadoutEnabled) {
+            Spacer(Modifier.height(4.dp))
             Text(
-                text = stringResource(R.string.ai_manifest_section),
+                text = stringResource(R.string.ai_voice_muted_hint),
                 style = SkeuoTypography.microLabel,
-                color = colors.labelEngraved,
+                color = colors.amberText,
             )
-            TextButton(onClick = { showManifestSection = !showManifestSection }) {
-                Text(
-                    stringResource(if (showManifestSection) R.string.ai_hide_key else R.string.ai_show_key),
-                    style = SkeuoTypography.microLabel,
-                    color = colors.cyanText,
-                )
-            }
-        }
-        val m = activeManifest
-        Text(
-            text = if (m != null) {
-                stringResource(R.string.ai_manifest_status_fmt, m.version, m.updatedAt.ifBlank { "-" })
-            } else {
-                stringResource(R.string.ai_manifest_status_none)
-            },
-            style = SkeuoTypography.microLabel,
-            color = if (m != null) colors.emeraldText else colors.labelEngraved,
-        )
-        if (showManifestSection) {
-            Spacer(Modifier.height(6.dp))
-            OutlinedTextField(
-                value = manifestUrlDraft,
-                onValueChange = {
-                    manifestUrlDraft = it
-                    manifestMessage = null
-                },
-                label = { Text(stringResource(R.string.ai_manifest_url_label)) },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Spacer(Modifier.height(6.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                SkeuoTactileButton(
-                    label = stringResource(R.string.ai_manifest_copy_template),
-                    icon = SkeuoIcons.Copy,
-                    height = 36.dp,
-                    modifier = Modifier.weight(1f),
-                    onClick = {
-                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                        cm.setPrimaryClip(ClipData.newPlainText("scalemind_vendor_manifest.json", VendorManifestClient.sampleTemplateJson()))
-                        Toast.makeText(context, context.getString(R.string.ai_manifest_template_copied), Toast.LENGTH_SHORT).show()
-                    },
-                )
-                SkeuoTactileButton(
-                    label = stringResource(if (isSyncingManifest) R.string.ai_btn_testing else R.string.ai_manifest_sync_btn),
-                    icon = SkeuoIcons.Reset,
-                    enabled = !isSyncingManifest,
-                    accentColor = colors.accentCyan,
-                    height = 36.dp,
-                    modifier = Modifier.weight(1f),
-                    onClick = {
-                        isSyncingManifest = true
-                        manifestMessage = null
-                        val targetUrl = manifestUrlDraft.trim()
-                        scope.launch {
-                            val res = VendorManifestClient.fetchManifest(targetUrl)
-                            res.onSuccess { mf ->
-                                catalogCache.saveManifest(mf)
-                                settingsStore.setVendorManifestUrl(targetUrl)
-                                activeManifest = mf
-                                manifestMessage = true to "Manifest v${mf.version} (${mf.entries.size} entries)"
-                            }.onFailure { err ->
-                                manifestMessage = false to (err.message ?: "Manifest sync failed")
-                            }
-                            isSyncingManifest = false
-                        }
-                    },
-                )
-            }
-            manifestMessage?.let { (ok, msg) ->
-                Spacer(Modifier.height(4.dp))
-                Text(msg, style = SkeuoTypography.microLabel, color = if (ok) colors.emeraldText else colors.crimsonText)
-            }
-        }
-    }
-
-    // 6. Inline Test & Sync Result + Action Buttons
-    if (testResult != null) {
-        val tr = testResult!!
-        SkeuoSectionCard {
-            Text(
-                text = tr.message,
-                style = SkeuoTypography.body.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium),
-                color = when {
-                    !tr.ok -> colors.crimsonText
-                    tr.selectedModelFound == false -> colors.amberText
-                    else -> colors.emeraldText
-                },
-            )
-            val snap = tr.catalogSnapshot
-            if (tr.ok && snap != null && selectedBackend != AgentBackendType.OFFLINE_LOCAL) {
-                val count = if (selectedBackend == AgentBackendType.GEMINI_LIVE) {
-                    snap.liveModels().size
-                } else {
-                    snap.chatModels().size
+        } else {
+            when (draft.selectedBackend) {
+                AgentBackendType.OFFLINE_LOCAL -> {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = stringResource(R.string.ai_voice_offline_note),
+                        style = SkeuoTypography.microLabel,
+                        color = colors.labelEngraved,
+                    )
                 }
-                if (count > 0) {
+
+                AgentBackendType.GEMINI_LIVE -> {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = stringResource(R.string.ai_voice_gemini_live_note),
+                        style = SkeuoTypography.microLabel,
+                        color = colors.labelEngraved,
+                    )
                     Spacer(Modifier.height(6.dp))
-                    SkeuoTactileButton(
-                        label = stringResource(R.string.ai_btn_pick_models, count),
-                        icon = SkeuoIcons.Search,
-                        accentColor = if (tr.selectedModelFound == false) colors.ledAmberThermal else colors.accentCyan,
-                        selected = tr.selectedModelFound == false,
-                        height = 36.dp,
-                        modifier = Modifier.fillMaxWidth(),
-                        onClick = { showModelPicker = true },
+                    ConversationStyleSelector(
+                        selected = draft.conversationStyle,
+                        onSelect = { draft.conversationStyle = it },
+                    )
+                }
+
+                AgentBackendType.OPENAI_COMPAT -> {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = stringResource(R.string.ai_voice_engine_label),
+                        style = SkeuoTypography.microLabel,
+                        color = colors.labelEngraved,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    val engineModes = listOf(
+                        TtsEngineMode.AUTO_NEURAL,
+                        TtsEngineMode.GEMINI_NEURAL,
+                        TtsEngineMode.LOCAL_ANDROID,
+                    )
+                    SkeuoSegmentedBar(
+                        items = listOf(
+                            stringResource(R.string.ai_voice_engine_auto),
+                            stringResource(R.string.ai_voice_engine_neural),
+                            stringResource(R.string.ai_voice_engine_local),
+                        ),
+                        selectedIndex = engineModes.indexOf(draft.ttsEngineMode).coerceAtLeast(0),
+                        onSelect = { draft.ttsEngineMode = engineModes[it] },
+                    )
+                    if (draft.ttsEngineMode != TtsEngineMode.LOCAL_ANDROID) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = stringResource(R.string.ai_voice_tts_model_label),
+                            style = SkeuoTypography.microLabel,
+                            color = colors.labelEngraved,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            GeminiNeuralTtsClient.PRESET_TTS_MODELS.forEach { m ->
+                                SkeuoChip(
+                                    label = m,
+                                    selected = draft.geminiTtsModel == m,
+                                    accentColor = colors.accentCyan,
+                                    onClick = { draft.geminiTtsModel = m },
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = stringResource(R.string.ai_gemini_voice_preset),
+                            style = SkeuoTypography.microLabel,
+                            color = colors.labelEngraved,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            GeminiLiveProtocolCodec.PRESET_VOICES.forEach { v ->
+                                SkeuoChip(
+                                    label = v,
+                                    selected = draft.geminiVoice == v,
+                                    accentColor = colors.ledEmeraldActive,
+                                    onClick = { draft.geminiVoice = v },
+                                )
+                            }
+                        }
+                        if (geminiKeyFromRestOnly) {
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = stringResource(R.string.ai_voice_gemini_key_reused_note),
+                                style = SkeuoTypography.microLabel,
+                                color = colors.emeraldText,
+                            )
+                        } else if (effectiveGeminiKey.isEmpty()) {
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = stringResource(R.string.ai_voice_neural_need_gemini_key),
+                                style = SkeuoTypography.microLabel,
+                                color = colors.amberText,
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            OutlinedTextField(
+                                value = draft.geminiKey,
+                                onValueChange = { draft.geminiKey = it },
+                                label = { Text(stringResource(R.string.settings_gemini_key)) },
+                                visualTransformation = if (showKeyPlain) VisualTransformation.None else PasswordVisualTransformation(),
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    ConversationStyleSelector(
+                        selected = draft.conversationStyle,
+                        onSelect = { draft.conversationStyle = it },
                     )
                 }
             }
         }
     }
 
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        SkeuoTactileButton(
-            label = stringResource(if (isTesting) R.string.ai_btn_testing else R.string.ai_btn_test),
-            icon = SkeuoIcons.Link,
-            enabled = !isTesting,
-            accentColor = colors.accentCyan,
-            modifier = Modifier.weight(1f),
-            onClick = runSyncAndTest,
-        )
-        SkeuoTactileButton(
-            label = stringResource(R.string.settings_save_connect),
-            icon = SkeuoIcons.Check,
-            selected = true,
-            accentColor = colors.ledEmeraldActive,
-            modifier = Modifier.weight(1.2f),
-            onClick = {
-                persistAllDrafts()
-                onReconnectAgent()
-                onClose()
-            },
-        )
-    }
-
-    // 7. Scale Stream Rate & Destructive Clear Chat (2-tap confirm)
-    SkeuoSectionCard {
-        Text(stringResource(R.string.settings_stream_rate), style = SkeuoTypography.microLabel, color = colors.labelEngraved)
-        Spacer(Modifier.height(6.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-            listOf(5, 10, 20).forEach { hz ->
-                SkeuoTactileButton(
-                    "$hz Hz",
-                    onClick = { onSendScaleCommand(ScaleCommand.StreamRate(hz)) },
-                    accentColor = colors.accentCyan,
-                    modifier = Modifier.weight(1f),
-                    height = 38.dp,
+    // 5. Collapsible Advanced Card (only for Cloud modes; zero dead controls for Offline)
+    if (draft.selectedBackend != AgentBackendType.OFFLINE_LOCAL) {
+        val onLbl = stringResource(R.string.ai_adv_on)
+        val offLbl = stringResource(R.string.ai_adv_off)
+        val scopeLbl = when (draft.toolScope) {
+            ToolScopeMode.CORE -> stringResource(R.string.ai_scope_core)
+            ToolScopeMode.CONTEXTUAL -> stringResource(R.string.ai_scope_contextual)
+            ToolScopeMode.ALL -> stringResource(R.string.ai_scope_all)
+        }
+        SkeuoSectionCard {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { showAdvancedCard = !showAdvancedCard },
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.ai_adv_section_title),
+                        style = SkeuoTypography.microLabel,
+                        color = colors.cyanText,
+                    )
+                    if (!showAdvancedCard) {
+                        Text(
+                            text = stringResource(
+                                R.string.ai_adv_summary_fmt,
+                                if (draft.lowTokenMode) onLbl else offLbl,
+                                scopeLbl,
+                                if (draft.hybridOffline) onLbl else offLbl,
+                            ),
+                            style = SkeuoTypography.microLabel,
+                            color = colors.labelEngraved,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                Text(
+                    text = stringResource(if (showAdvancedCard) R.string.ai_hide_key else R.string.ai_show_key),
+                    style = SkeuoTypography.microLabel,
+                    color = colors.cyanText,
                 )
+            }
+
+            AnimatedVisibility(visible = showAdvancedCard) {
+                Column {
+                    Spacer(Modifier.height(6.dp))
+                    AiToggleRow(stringResource(R.string.ai_opt_low_token), draft.lowTokenMode) {
+                        draft.lowTokenMode = it
+                    }
+                    Text(
+                        text = stringResource(R.string.ai_opt_low_token_hint),
+                        style = SkeuoTypography.microLabel,
+                        color = colors.labelEngraved,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = stringResource(R.string.ai_opt_tool_scope),
+                        style = SkeuoTypography.microLabel,
+                        color = colors.labelEngraved,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    val scopes = listOf(ToolScopeMode.CORE, ToolScopeMode.CONTEXTUAL, ToolScopeMode.ALL)
+                    SkeuoSegmentedBar(
+                        items = listOf(
+                            stringResource(R.string.ai_scope_core),
+                            stringResource(R.string.ai_scope_contextual),
+                            stringResource(R.string.ai_scope_all),
+                        ),
+                        selectedIndex = scopes.indexOf(draft.toolScope).coerceAtLeast(1),
+                        onSelect = { draft.toolScope = scopes[it] },
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    AiToggleRow(stringResource(R.string.ai_opt_hybrid_offline), draft.hybridOffline) {
+                        draft.hybridOffline = it
+                    }
+                    AiToggleRow(stringResource(R.string.ai_opt_auto_fallback), draft.autoFallback) {
+                        draft.autoFallback = it
+                    }
+
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = stringResource(R.string.ai_manifest_section),
+                        style = SkeuoTypography.microLabel,
+                        color = colors.labelEngraved,
+                    )
+                    val m = draft.activeManifest
+                    Text(
+                        text = if (m != null) {
+                            stringResource(R.string.ai_manifest_status_fmt, m.version, m.updatedAt.ifBlank { "-" })
+                        } else {
+                            stringResource(R.string.ai_manifest_status_none)
+                        },
+                        style = SkeuoTypography.microLabel,
+                        color = if (m != null) colors.emeraldText else colors.labelEngraved,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    OutlinedTextField(
+                        value = draft.manifestUrlDraft,
+                        onValueChange = {
+                            draft.manifestUrlDraft = it
+                            manifestMessage = null
+                        },
+                        label = { Text(stringResource(R.string.ai_manifest_url_label)) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        SkeuoTactileButton(
+                            label = stringResource(R.string.ai_manifest_copy_template),
+                            icon = SkeuoIcons.Copy,
+                            height = 36.dp,
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                cm.setPrimaryClip(ClipData.newPlainText("scalemind_vendor_manifest.json", VendorManifestClient.sampleTemplateJson()))
+                                Toast.makeText(context, context.getString(R.string.ai_manifest_template_copied), Toast.LENGTH_SHORT).show()
+                            },
+                        )
+                        SkeuoTactileButton(
+                            label = stringResource(if (isSyncingManifest) R.string.ai_btn_testing else R.string.ai_manifest_sync_btn),
+                            icon = SkeuoIcons.Reset,
+                            enabled = !isSyncingManifest,
+                            accentColor = colors.accentCyan,
+                            height = 36.dp,
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                isSyncingManifest = true
+                                manifestMessage = null
+                                val targetUrl = draft.manifestUrlDraft.trim()
+                                scope.launch {
+                                    val res = VendorManifestClient.fetchManifest(targetUrl)
+                                    res.onSuccess { mf ->
+                                        catalogCache.saveManifest(mf)
+                                        settingsStore.setVendorManifestUrl(targetUrl)
+                                        draft.activeManifest = mf
+                                        manifestMessage = true to "Manifest v${mf.version} (${mf.entries.size} entries)"
+                                    }.onFailure { err ->
+                                        manifestMessage = false to (err.message ?: "Manifest sync failed")
+                                    }
+                                    isSyncingManifest = false
+                                }
+                            },
+                        )
+                    }
+                    manifestMessage?.let { (ok, msg) ->
+                        Spacer(Modifier.height(4.dp))
+                        Text(msg, style = SkeuoTypography.microLabel, color = if (ok) colors.emeraldText else colors.crimsonText)
+                    }
+                }
             }
         }
     }
 
-    SkeuoTactileButton(
-        label = stringResource(if (confirmClearArmed) R.string.ai_clear_chat_confirm else R.string.settings_clear_chat),
-        icon = SkeuoIcons.Trash,
-        onClick = {
-            if (confirmClearArmed) {
-                confirmClearArmed = false
-                onClearChat()
-            } else {
-                confirmClearArmed = true
-            }
-        },
-        isDestructive = true,
-        modifier = Modifier.fillMaxWidth(),
-    )
-
-    if (showModelPicker) {
-        val isLive = selectedBackend == AgentBackendType.GEMINI_LIVE
-        val snap = if (isLive) catalogSnapshots[VendorCatalogSnapshot.GEMINI_LIVE_KEY] else catalogSnapshots[activePreset.id]
-        ModelPickerSheet(
-            providerTitle = if (isLive) "Gemini Live" else activePreset.displayName,
-            snapshot = snap,
-            selectedModelId = if (isLive) geminiModel else providerModelDrafts[activePreset.id].orEmpty(),
-            liveOnly = isLive,
-            isRefreshing = isTesting,
-            onRefresh = runSyncAndTest,
-            onSelectModel = { chosen ->
-                if (isLive) {
-                    geminiModel = chosen.id
-                    showGeminiCustomModel = chosen.id !in GeminiLiveProtocolCodec.PRESET_MODELS
+    // 6. Transcript Danger / Reset Zone
+    SkeuoSectionCard {
+        Text(
+            text = stringResource(R.string.ai_danger_section),
+            style = SkeuoTypography.microLabel,
+            color = colors.crimsonText,
+        )
+        Spacer(Modifier.height(6.dp))
+        SkeuoTactileButton(
+            label = stringResource(if (confirmClearArmed) R.string.ai_clear_chat_confirm else R.string.settings_clear_chat),
+            icon = SkeuoIcons.Trash,
+            onClick = {
+                if (confirmClearArmed) {
+                    confirmClearArmed = false
+                    onClearChat()
                 } else {
-                    providerModelDrafts[activePreset.id] = chosen.id
+                    confirmClearArmed = true
                 }
-                testResult = testResult?.copy(selectedModelFound = true)
             },
-            onDismiss = { showModelPicker = false },
+            isDestructive = true,
+            modifier = Modifier.fillMaxWidth(),
         )
     }
 
-    if (showLiveInfoSheet) {
+    if (draft.showModelPicker) {
+        val isLive = draft.selectedBackend == AgentBackendType.GEMINI_LIVE
+        val snap = if (isLive) draft.catalogSnapshots[VendorCatalogSnapshot.GEMINI_LIVE_KEY] else draft.catalogSnapshots[activePreset.id]
+        ModelPickerSheet(
+            providerTitle = if (isLive) "Gemini Live" else activePreset.displayName,
+            snapshot = snap,
+            selectedModelId = if (isLive) draft.geminiModel else draft.providerModelDrafts[activePreset.id].orEmpty(),
+            liveOnly = isLive,
+            isRefreshing = draft.isTesting,
+            onRefresh = { draft.runSyncAndTest(scope, onTestConnection) },
+            onSelectModel = { chosen ->
+                if (isLive) {
+                    draft.geminiModel = chosen.id
+                    draft.showGeminiCustomModel = chosen.id !in GeminiLiveProtocolCodec.PRESET_MODELS
+                } else {
+                    draft.providerModelDrafts[activePreset.id] = chosen.id
+                }
+                draft.testResult = draft.testResult?.copy(selectedModelFound = true)
+            },
+            onDismiss = { draft.showModelPicker = false },
+        )
+    }
+
+    if (draft.showProviderDirectory) {
+        ProviderDirectorySheet(
+            activePreset = activePreset,
+            hasSavedKey = { preset ->
+                draft.effectiveProviderKeyDraft(preset).isNotEmpty()
+            },
+            onSelectPreset = { chosen ->
+                draft.selectedPresetId = chosen.id
+                draft.testResult = null
+            },
+            onDismiss = { draft.showProviderDirectory = false },
+        )
+    }
+
+    if (draft.showProviderImport) {
+        ProviderImportDialog(
+            onApply = { importedItems, reuseGemini ->
+                importedItems.forEach { item ->
+                    if (item.baseUrl.isNotBlank()) {
+                        draft.providerUrlDrafts[item.preset.id] = item.baseUrl
+                    }
+                    if (item.model.isNotBlank()) {
+                        draft.providerModelDrafts[item.preset.id] = item.model
+                    }
+                    if (item.apiKey.isNotBlank()) {
+                        draft.providerKeyDrafts[item.preset.id] = item.apiKey
+                    }
+                }
+                if (reuseGemini) {
+                    val geminiCand = importedItems.firstNotNullOfOrNull { it.geminiKeyCandidate }
+                    if (!geminiCand.isNullOrBlank()) {
+                        draft.geminiKey = geminiCand
+                    }
+                }
+                importedItems.firstOrNull()?.let { first ->
+                    draft.selectedBackend = AgentBackendType.OPENAI_COMPAT
+                    draft.selectedPresetId = first.preset.id
+                }
+                draft.testResult = null
+                Toast.makeText(
+                    context,
+                    context.getString(R.string.ai_provider_applied_toast, importedItems.size),
+                    Toast.LENGTH_SHORT,
+                ).show()
+            },
+            buildSafeExportJson = {
+                val entries = OpenAiProviderPreset.entries.map { p ->
+                    Triple(
+                        p.id,
+                        draft.providerUrlDrafts[p.id].orEmpty(),
+                        draft.providerModelDrafts[p.id].orEmpty(),
+                    )
+                }
+                ProviderConfigImporter.exportSafeJson(entries)
+            },
+            onDismiss = { draft.showProviderImport = false },
+        )
+    }
+
+    if (draft.showLiveInfoSheet) {
         GeminiLiveInfoSheet(
             agentState = agentState,
             diagnostics = diagnostics,
             tokenUsage = tokenUsage,
             onReconnect = {
-                persistAllDrafts()
+                draft.persistAll()
                 onReconnectAgent()
             },
-            onDismiss = { showLiveInfoSheet = false },
+            onDismiss = { draft.showLiveInfoSheet = false },
         )
     }
+}
+
+@Composable
+private fun ConversationStyleSelector(
+    selected: ConversationStyle,
+    onSelect: (ConversationStyle) -> Unit,
+) {
+    val colors = LocalSkeuoColors.current
+    Text(
+        text = stringResource(R.string.ai_voice_style_label),
+        style = SkeuoTypography.microLabel,
+        color = colors.labelEngraved,
+    )
+    Spacer(Modifier.height(4.dp))
+    val styles = listOf(ConversationStyle.NATURAL, ConversationStyle.CONCISE)
+    SkeuoSegmentedBar(
+        items = listOf(
+            stringResource(R.string.ai_voice_style_natural),
+            stringResource(R.string.ai_voice_style_concise),
+        ),
+        selectedIndex = styles.indexOf(selected).coerceAtLeast(0),
+        onSelect = { onSelect(styles[it]) },
+    )
 }
 
 @Composable
@@ -981,7 +1295,12 @@ private fun AiToggleRow(label: String, checked: Boolean, onCheckedChange: (Boole
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(label, style = SkeuoTypography.body.copy(fontSize = 13.sp), color = colors.lcdDigitPrimary, modifier = Modifier.weight(1f))
+        Text(
+            label,
+            style = SkeuoTypography.body.copy(fontSize = 13.sp),
+            color = colors.lcdDigitPrimary,
+            modifier = Modifier.weight(1f),
+        )
         Switch(checked = checked, onCheckedChange = onCheckedChange)
     }
 }

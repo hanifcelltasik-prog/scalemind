@@ -61,6 +61,17 @@ class AgentCredentialStore(context: Context) {
         return ""
     }
 
+    /**
+     * Symmetric lookup for Gemini Live & Neural TTS: prefers the dedicated Gemini key slot,
+     * and falls back to an `AIza...` key saved in `GEMINI_REST` so users never hit duplicate prompts.
+     */
+    fun resolveEffectiveGeminiKey(): String {
+        val direct = getGeminiApiKey()
+        if (direct.isNotEmpty()) return direct
+        val restKey = getProviderApiKey("GEMINI_REST")
+        return if (restKey.startsWith("AIza")) restKey else ""
+    }
+
     fun clearAll() {
         memoryFallback.clear()
         securePrefs?.edit()?.clear()?.apply()

@@ -68,6 +68,29 @@ enum class ToolScopeMode {
     }
 }
 
+enum class TtsEngineMode {
+    AUTO_NEURAL,
+    GEMINI_NEURAL,
+    LOCAL_ANDROID,
+    ;
+
+    companion object {
+        fun fromName(raw: String?): TtsEngineMode =
+            entries.firstOrNull { it.name.equals(raw?.trim(), ignoreCase = true) } ?: AUTO_NEURAL
+    }
+}
+
+enum class ConversationStyle {
+    CONCISE,
+    NATURAL,
+    ;
+
+    companion object {
+        fun fromName(raw: String?): ConversationStyle =
+            entries.firstOrNull { it.name.equals(raw?.trim(), ignoreCase = true) } ?: NATURAL
+    }
+}
+
 enum class AgentErrorKind {
     NONE,
     AUTH,
@@ -169,6 +192,10 @@ data class AgentConfig(
     val hybridOfflineFirst: Boolean = true,
     val autoFallbackOffline: Boolean = true,
     val groqWhisperSttEnabled: Boolean = false,
+    val sseStreamingEnabled: Boolean = true,
+    val ttsEngineMode: TtsEngineMode = TtsEngineMode.AUTO_NEURAL,
+    val geminiTtsModel: String = "gemini-3.8-flash-lite-tts",
+    val conversationStyle: ConversationStyle = ConversationStyle.NATURAL,
     val activeClusterName: String = "ASSISTANT",
     val hasHardwareAec: Boolean = false,
     val systemPrompt: String = "",
@@ -181,6 +208,11 @@ sealed interface AgentEvent {
     data class UserTranscript(val text: String, val isFinal: Boolean = true) : AgentEvent
     data class AssistantTranscript(val text: String, val append: Boolean = false) : AgentEvent
     data class SpeakTextLocally(val text: String) : AgentEvent
+    data class SpeakSentence(
+        val text: String,
+        val emotion: AgentEmotion = AgentEmotion.NEUTRAL,
+        val isFinalSegment: Boolean = false,
+    ) : AgentEvent
     data class AudioPcmOut(val pcm24kMonoLe: ByteArray) : AgentEvent
     data object AudioOutputStarted : AgentEvent
     data object AudioOutputStopped : AgentEvent

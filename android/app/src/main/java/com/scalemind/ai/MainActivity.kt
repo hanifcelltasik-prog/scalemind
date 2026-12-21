@@ -40,6 +40,8 @@ import com.scalemind.ai.ui.components.GlobalProactiveBanner
 import com.scalemind.ai.ui.components.HistoryFormatters
 import com.scalemind.ai.ui.components.SnapshotHistorySheet
 import com.scalemind.ai.ui.library.LibraryScreen
+import com.scalemind.core.ai.contract.ConversationStyle
+import com.scalemind.core.ai.contract.TtsEngineMode
 import com.scalemind.core.ai.proactive.ContainerProfileInfo
 import com.scalemind.core.scalelink.protocol.AckFrame
 import kotlinx.coroutines.CoroutineStart
@@ -243,6 +245,8 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
         settings.autoTareMode,
         settings.proactiveTtsMode,
         settings.quietModeEnabled,
+        settings.aiTtsReadoutEnabled,
+        settings.aiBargeInEnabled,
         settings.beepEnabled,
         settings.beepOnStable,
         settings.beepOnWeightChange,
@@ -252,6 +256,8 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
         app.proactiveEngine.autoTareMode = AutoTareMode.fromName(settings.autoTareMode)
         app.agentController.proactiveTtsMode = ProactiveTtsMode.fromName(settings.proactiveTtsMode)
         app.agentController.quietModeEnabled = settings.quietModeEnabled
+        app.agentController.updateTtsReadoutEnabled(settings.aiTtsReadoutEnabled)
+        app.agentController.bargeInEnabled = settings.aiBargeInEnabled
         app.beepEngine.masterEnabled = settings.beepEnabled
         app.beepEngine.beepOnStable = settings.beepOnStable
         app.beepEngine.beepOnWeightChange = settings.beepOnWeightChange
@@ -475,11 +481,11 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
             backendType = AgentBackendType.fromName(s.aiBackendName),
             languageTag = DynamicLocaleManager.activeLanguageTag(),
             openAiPresetId = preset.id,
-            openAiBaseUrl = s.openAiBaseUrl,
+            openAiBaseUrl = s.presetBaseUrl(preset.id, s.openAiBaseUrl),
             openAiApiKey = effKey,
-            openAiModel = s.openAiModel,
+            openAiModel = s.presetModel(preset.id, s.openAiModel),
             groqApiKeyForStt = app.credentialStore.getProviderApiKey(OpenAiProviderPreset.GROQ.id),
-            geminiApiKey = app.credentialStore.getGeminiApiKey(),
+            geminiApiKey = app.credentialStore.resolveEffectiveGeminiKey(),
             geminiModel = s.geminiModel,
             geminiVoiceName = s.geminiVoiceName,
             lowTokenMode = s.lowTokenMode,
@@ -487,6 +493,10 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
             hybridOfflineFirst = s.hybridOfflineFirst,
             autoFallbackOffline = s.autoFallbackOffline,
             groqWhisperSttEnabled = s.groqWhisperSttEnabled,
+            sseStreamingEnabled = s.sseStreamingEnabled,
+            ttsEngineMode = TtsEngineMode.fromName(s.ttsEngineMode),
+            geminiTtsModel = s.geminiTtsModel,
+            conversationStyle = ConversationStyle.fromName(s.conversationStyle),
             activeClusterName = currentActiveTab.toCluster().name,
         )
     }
