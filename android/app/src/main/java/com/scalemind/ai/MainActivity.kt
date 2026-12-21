@@ -1,9 +1,14 @@
 package com.scalemind.ai
 
 import android.Manifest
+import android.bluetooth.BluetoothAdapter
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.net.Uri
 import android.os.Bundle
+import android.provider.Settings
+import androidx.core.app.ActivityCompat
 import androidx.compose.ui.platform.LocalConfiguration
 import android.view.WindowManager
 import android.widget.Toast
@@ -28,6 +33,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
+import com.scalemind.ai.ui.bluetooth.BluetoothManagerScreen
 import com.scalemind.ai.ui.commerce.CommerceCartItem
 import com.scalemind.ai.ui.commerce.CommerceScreen
 import com.scalemind.ai.ui.components.GlobalProactiveBanner
@@ -103,6 +109,7 @@ import com.scalemind.core.scalelink.protocol.LedTarget
 import com.scalemind.core.scalelink.protocol.ScaleCommand
 import com.scalemind.core.scalelink.protocol.TelemetryFrame
 import com.scalemind.core.scalelink.transport.ScaleConnectionState
+import com.scalemind.core.scalelink.transport.TransportMode
 import com.scalemind.core.ui.components.SkeuoTactileButton
 import com.scalemind.core.ui.i18n.DynamicLocaleManager
 import com.scalemind.core.ui.i18n.ScaleFormatting
@@ -162,6 +169,13 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
     var latestFrame by remember { mutableStateOf<TelemetryFrame?>(null) }
     val devices by app.transport.discoveredDevices.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
     val isScanning by app.transport.isScanning.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
+    val isBtEnabled by app.transport.isBluetoothEnabledFlow.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
+    val linkDiagnostics by app.transport.diagnostics.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
+    val scanError by app.transport.scanError.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
+    val lastConnectedScale by app.transport.lastConnectedDevice.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
+    var btPermAskedOnce by rememberSaveable { mutableStateOf(false) }
+    var btPermPermanentlyDenied by rememberSaveable { mutableStateOf(false) }
+    var autoConnectAttempted by rememberSaveable { mutableStateOf(false) }
 
     val agentState by app.agentController.state.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
     val agentEmotion by app.agentController.emotion.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
@@ -393,8 +407,53 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
         if (granted) app.agentController.startVoiceCapture(ListenMode.AUTO)
         else Toast.makeText(context, micDeniedMsg, Toast.LENGTH_LONG).show()
     }
-    val btPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-        app.transport.refreshBondedDevices()
+    val btPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
+        btPermAskedOnce = true
+        val allGranted = result.values.all { it } && BluetoothPermissionHelper.hasAllPermissions(context)
+        if (allGranted) {
+            btPermPermanentlyDenied = false
+            app.transport.refreshSystemState()
+        } else {
+            val activity = context as? AppCompatActivity
+            btPermPermanentlyDenied = if (activity != null) {
+                BluetoothPermissionHelper.requiredPermissions().any { perm ->
+                    ContextCompat.checkSelfPermission(context, perm) != PackageManager.PERMISSION_GRANTED &&
+                        !ActivityCompat.shouldShowRequestPermissionRationale(activity, perm)
+                }
+            } else {
+                false
+            }
+        }
+    }
+    val btEnableLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        app.transport.refreshSystemState()
+    }
+
+    // Load last connected scale metadata into transport & optionally auto-reconnect once on startup.
+    LaunchedEffect(settings.lastBtAddress, settings.lastBtName, settings.lastBtMode) {
+        val addr = settings.lastBtAddress
+        if (addr.isNotBlank()) {
+            val mode = runCatching { TransportMode.valueOf(settings.lastBtMode) }.getOrNull() ?: TransportMode.SPP_CLASSIC
+            app.transport.setPreferredDevice(addr, settings.lastBtName, mode)
+        } else {
+            app.transport.setPreferredDevice(null, null, null)
+        }
+    }
+    LaunchedEffect(connState) {
+        if (connState is ScaleConnectionState.Connected) {
+            val c = connState as ScaleConnectionState.Connected
+            settingsStoreSaveLastScale(app, c.address, c.deviceName, c.mode.name)
+        }
+    }
+    LaunchedEffect(Unit) {
+        if (!autoConnectAttempted && settings.autoConnectLastScale && settings.lastBtAddress.isNotBlank()) {
+            autoConnectAttempted = true
+            if (app.transport.isBluetoothEnabled() && app.transport.hasBluetoothPermissions() &&
+                app.transport.connectionState.value is ScaleConnectionState.Disconnected
+            ) {
+                app.transport.retryLastConnection()
+            }
+        }
     }
 
     val connectConfiguredAgent: () -> Unit = {
@@ -979,6 +1038,7 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
     }
 
     BackHandler(enabled = showBt || showCal || showSettings) {
+        if (showBt) app.transport.stopDiscovery()
         showBt = false
         showCal = false
         showSettings = false
@@ -1877,19 +1937,58 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
         }
 
         if (showBt) {
-            BluetoothOverlayScreen(
+            val hasBtPermsNow = BluetoothPermissionHelper.hasAllPermissions(context)
+            BluetoothManagerScreen(
                 connectionState = connState,
                 devices = devices,
                 isScanning = isScanning,
-                hasBtPermissions = BluetoothPermissionHelper.hasAllPermissions(context),
+                isBtAvailable = app.transport.isBluetoothAvailable(),
+                isBtEnabled = isBtEnabled,
+                hasBtPermissions = hasBtPermsNow,
+                isPermPermanentlyDenied = btPermAskedOnce && !hasBtPermsNow && btPermPermanentlyDenied,
+                isLocationReady = app.transport.isLocationReady(),
+                diagnostics = linkDiagnostics,
+                scanError = scanError,
+                lastConnectedScale = lastConnectedScale,
+                autoConnectLastScale = settings.autoConnectLastScale,
+                onRefreshSystemState = {
+                    app.transport.refreshSystemState()
+                    if (BluetoothPermissionHelper.hasAllPermissions(context)) {
+                        btPermPermanentlyDenied = false
+                    }
+                },
                 onRequestBtPermissions = {
                     btPermLauncher.launch(BluetoothPermissionHelper.requiredPermissions().toTypedArray())
                 },
-                onStartScan = { app.transport.startDiscovery() },
+                onOpenAppSettings = {
+                    runCatching {
+                        val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                            data = Uri.fromParts("package", context.packageName, null)
+                        }
+                        context.startActivity(intent)
+                    }
+                },
+                onEnableBluetooth = {
+                    runCatching {
+                        btEnableLauncher.launch(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
+                    }.onFailure {
+                        runCatching { context.startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) }
+                    }
+                },
+                onOpenLocationSettings = {
+                    runCatching { context.startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)) }
+                },
+                onStartScan = { includeClassic -> app.transport.startDiscovery(includeClassicImmediately = includeClassic) },
                 onStopScan = { app.transport.stopDiscovery() },
-                onConnectSpp = { app.transport.connectSpp(it) },
-                onConnectBle = { app.transport.connectBle(it) },
-                onStartSim = { app.transport.startSimulatedScenario(it, probeConnected = true) },
+                onConnectSmart = { dev -> app.transport.connectSmart(dev) },
+                onConnectSpp = { addr, name -> app.transport.connectSpp(addr, name) },
+                onConnectBle = { addr, name -> app.transport.connectBle(addr, name) },
+                onRetryLast = { app.transport.retryLastConnection() },
+                onForgetLast = {
+                    app.settingsStore.clearLastConnectedScale()
+                    app.transport.setPreferredDevice(null, null, null)
+                },
+                onAutoConnectToggle = { enabled -> app.settingsStore.setAutoConnectLastScale(enabled) },
                 onDisconnect = { app.transport.disconnect() },
                 onClose = {
                     app.transport.stopDiscovery()
@@ -1989,5 +2088,9 @@ private suspend fun sendTareAndAwaitOk(transport: com.scalemind.core.scalelink.t
             return@coroutineScope false
         }
         val ack: AckFrame? = waiter.await()
-        ack?.ok ?: true // Simulator / legacy streams without ACK frame still succeed when sendCommand returned true.
+        ack?.ok == true
     }
+
+private fun settingsStoreSaveLastScale(app: ScaleMindApplication, address: String, name: String, mode: String) {
+    app.settingsStore.saveLastConnectedScale(address = address, name = name, mode = mode)
+}

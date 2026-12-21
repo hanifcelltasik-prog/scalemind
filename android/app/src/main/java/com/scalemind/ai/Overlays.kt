@@ -30,9 +30,6 @@ import androidx.compose.ui.unit.dp
 import com.scalemind.core.ai.contract.AgentBackendType
 import com.scalemind.core.ai.security.AgentCredentialStore
 import com.scalemind.core.scalelink.protocol.ScaleCommand
-import com.scalemind.core.scalelink.transport.DiscoveredScaleDevice
-import com.scalemind.core.scalelink.transport.ScaleConnectionState
-import com.scalemind.core.scalelink.transport.SimulationScenario
 import com.scalemind.core.ui.components.SkeuoIconButton
 import com.scalemind.core.ui.components.SkeuoSectionCard
 import com.scalemind.core.ui.components.SkeuoSegmentedBar
@@ -44,99 +41,6 @@ import com.scalemind.core.ui.settings.ScaleSettingsStore
 import com.scalemind.core.ui.theme.InstrumentThemeMode
 import com.scalemind.core.ui.theme.LocalSkeuoColors
 import com.scalemind.core.ui.theme.SkeuoTypography
-
-@Composable
-fun BluetoothOverlayScreen(
-    connectionState: ScaleConnectionState,
-    devices: List<DiscoveredScaleDevice>,
-    isScanning: Boolean,
-    hasBtPermissions: Boolean,
-    onRequestBtPermissions: () -> Unit,
-    onStartScan: () -> Unit,
-    onStopScan: () -> Unit,
-    onConnectSpp: (String) -> Unit,
-    onConnectBle: (String) -> Unit,
-    onStartSim: (SimulationScenario) -> Unit,
-    onDisconnect: () -> Unit,
-    onClose: () -> Unit,
-) {
-    val colors = LocalSkeuoColors.current
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(colors.chassisBackground)
-            .verticalScroll(rememberScrollState())
-            .padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Text(stringResource(R.string.bt_sheet_title), style = SkeuoTypography.tactileLabel, color = colors.lcdDigitPrimary)
-            SkeuoTactileButton(stringResource(R.string.settings_close), onClick = onClose, height = 34.dp)
-        }
-        Text(text = "Status: $connectionState", style = SkeuoTypography.body, color = colors.labelEngraved)
-
-        if (!hasBtPermissions) {
-            SkeuoSectionCard {
-                Text(stringResource(R.string.bt_perm_needed), style = SkeuoTypography.body, color = colors.ledAmberThermal)
-                Spacer(Modifier.height(6.dp))
-                SkeuoTactileButton("Grant BT Permission", onClick = onRequestBtPermissions, accentColor = colors.ledAmberThermal)
-            }
-        }
-
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-            SkeuoTactileButton(
-                label = if (isScanning) stringResource(R.string.bt_stop_scan) else stringResource(R.string.bt_start_scan),
-                onClick = { if (isScanning) onStopScan() else onStartScan() },
-                accentColor = colors.accentCyan,
-                modifier = Modifier.weight(1f),
-            )
-            SkeuoTactileButton(
-                label = stringResource(R.string.bt_disconnect),
-                onClick = onDisconnect,
-                accentColor = colors.ledCrimsonAlert,
-                modifier = Modifier.weight(1f),
-            )
-        }
-
-        SkeuoSectionCard {
-            Text(stringResource(R.string.bt_sim_title), style = SkeuoTypography.microLabel, color = colors.labelEngraved)
-            Spacer(Modifier.height(6.dp))
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                SimulationScenario.entries.forEach { scenario ->
-                    SkeuoTactileButton(
-                        label = scenario.name.replace('_', ' '),
-                        onClick = {
-                            onStartSim(scenario)
-                            onClose()
-                        },
-                        accentColor = if (scenario == SimulationScenario.THERMAL_RUNAWAY) colors.ledCrimsonAlert else colors.ledEmeraldActive,
-                        modifier = Modifier.fillMaxWidth(),
-                        height = 38.dp,
-                    )
-                }
-            }
-        }
-
-        devices.forEach { dev ->
-            SkeuoSectionCard {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(dev.name, style = SkeuoTypography.body.copy(fontWeight = FontWeight.Bold), color = colors.lcdDigitPrimary)
-                        Text(dev.address, style = SkeuoTypography.microLabel, color = colors.labelEngraved)
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        SkeuoTactileButton("SPP", onClick = { onConnectSpp(dev.address); onClose() }, height = 34.dp)
-                        SkeuoTactileButton("BLE", onClick = { onConnectBle(dev.address); onClose() }, height = 34.dp, accentColor = colors.accentCyan)
-                    }
-                }
-            }
-        }
-    }
-}
 
 @Composable
 fun SettingsOverlayScreen(

@@ -41,6 +41,11 @@ data class ScaleMindSettings(
     val lastCalCapacityG: Float = 5000f,
     val lastCalLoadCellType: Int = 1,
     val lastCalNvsStatus: String = "",
+    // Last connected scale hardware (for smart highlighting & optional auto-reconnect)
+    val lastBtAddress: String = "",
+    val lastBtName: String = "",
+    val lastBtMode: String = "",
+    val autoConnectLastScale: Boolean = false,
 )
 
 class ScaleSettingsStore(context: Context) {
@@ -146,6 +151,36 @@ class ScaleSettingsStore(context: Context) {
             putBoolean(KEY_QUIET_MODE, enabled)
         }
 
+    fun saveLastConnectedScale(address: String, name: String, mode: String) {
+        val cleanAddr = address.trim().uppercase()
+        val cleanName = name.trim()
+        val cleanMode = mode.trim().uppercase()
+        update({
+            it.copy(
+                lastBtAddress = cleanAddr,
+                lastBtName = cleanName,
+                lastBtMode = cleanMode,
+            )
+        }) {
+            putString(KEY_LAST_BT_ADDRESS, cleanAddr)
+            putString(KEY_LAST_BT_NAME, cleanName)
+            putString(KEY_LAST_BT_MODE, cleanMode)
+        }
+    }
+
+    fun clearLastConnectedScale() = update({
+        it.copy(lastBtAddress = "", lastBtName = "", lastBtMode = "")
+    }) {
+        remove(KEY_LAST_BT_ADDRESS)
+        remove(KEY_LAST_BT_NAME)
+        remove(KEY_LAST_BT_MODE)
+    }
+
+    fun setAutoConnectLastScale(enabled: Boolean) =
+        update({ it.copy(autoConnectLastScale = enabled) }) {
+            putBoolean(KEY_AUTO_CONNECT_LAST, enabled)
+        }
+
     fun saveCalibrationSnapshot(
         timestampMs: Long = System.currentTimeMillis(),
         scaleFactor: Float? = null,
@@ -217,6 +252,10 @@ class ScaleSettingsStore(context: Context) {
             lastCalCapacityG = prefs.getFloat(KEY_CAL_CAP_G, 5000f),
             lastCalLoadCellType = prefs.getInt(KEY_CAL_LC_TYPE, 1),
             lastCalNvsStatus = prefs.getString(KEY_CAL_NVS, "") ?: "",
+            lastBtAddress = prefs.getString(KEY_LAST_BT_ADDRESS, "") ?: "",
+            lastBtName = prefs.getString(KEY_LAST_BT_NAME, "") ?: "",
+            lastBtMode = prefs.getString(KEY_LAST_BT_MODE, "") ?: "",
+            autoConnectLastScale = prefs.getBoolean(KEY_AUTO_CONNECT_LAST, false),
         )
     }
 
@@ -250,5 +289,9 @@ class ScaleSettingsStore(context: Context) {
         private const val KEY_CAL_CAP_G = "cal_cap_g"
         private const val KEY_CAL_LC_TYPE = "cal_lc_type"
         private const val KEY_CAL_NVS = "cal_nvs"
+        private const val KEY_LAST_BT_ADDRESS = "last_bt_address"
+        private const val KEY_LAST_BT_NAME = "last_bt_name"
+        private const val KEY_LAST_BT_MODE = "last_bt_mode"
+        private const val KEY_AUTO_CONNECT_LAST = "auto_connect_last_scale"
     }
 }

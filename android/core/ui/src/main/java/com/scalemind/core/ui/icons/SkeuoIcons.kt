@@ -292,6 +292,33 @@ object SkeuoIcons {
         }
     }
 
+    val AlertTriangle: ImageVector by lazy {
+        strokeIcon("AlertTriangle") {
+            strokePath("M12 3 L22 20 H2 Z")
+            strokePath("M12 9 V13 M12 17 H12.01")
+        }
+    }
+
+    val Star: ImageVector by lazy {
+        strokeIcon("Star") {
+            strokePath("M12 2 L15 8.5 L22 9.5 L17 14.5 L18.2 21.5 L12 18.2 L5.8 21.5 L7 14.5 L2 9.5 L9 8.5 Z")
+        }
+    }
+
+    val Link: ImageVector by lazy {
+        strokeIcon("Link") {
+            strokePath("M10 13 C10.4 13.6 11 14 11.7 14.2 C13.2 14.6 14.8 14.2 15.9 13.1 L18.9 10.1 C20.4 8.6 20.4 6.1 18.9 4.6 C17.4 3.1 14.9 3.1 13.4 4.6 L11.7 6.3")
+            strokePath("M14 11 C13.6 10.4 13 10 12.3 9.8 C10.8 9.4 9.2 9.8 8.1 10.9 L5.1 13.9 C3.6 15.4 3.6 17.9 5.1 19.4 C6.6 20.9 9.1 20.9 10.6 19.4 L12.3 17.7")
+        }
+    }
+
+    val LocationPin: ImageVector by lazy {
+        strokeIcon("LocationPin") {
+            strokePath("M20 10 C20 16 12 22 12 22 C12 22 4 16 4 10 C4 5.6 7.6 2 12 2 C16.4 2 20 5.6 20 10 Z")
+            strokePath("M12 13 C13.7 13 15 11.7 15 10 C15 8.3 13.7 7 12 7 C10.3 7 9 8.3 9 10 C9 11.7 10.3 13 12 13 Z")
+        }
+    }
+
     private fun strokePathIcon(name: String, d: String): ImageVector =
         strokeIcon(name) { strokePath(d) }
 }
