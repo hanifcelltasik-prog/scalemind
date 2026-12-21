@@ -181,4 +181,16 @@
     <string name="settings_beep_change">Beep saat Perubahan Berat (≥5 g)</string>
     <string name="settings_beep_note">Alert urgent (suhu kritis, Tare gagal, koneksi putus) tetap berbunyi di Mode Senyap selama saklar utama aktif.</string>
     <string name="settings_beep_test">Tes Beep</string>
+    <string name="snap_detail_title">Snapshot #%1$d</string>
+    <string name="snap_metric_weight">Berat</string>
+    <string name="snap_metric_temp">Suhu</string>
+    <string name="snap_metric_timer">Timer</string>
+    <string name="snap_metric_flow">Laju Alir</string>
+    <string name="snap_metric_vessel">Wadah</string>
+    <string name="snap_metric_unit">Satuan</string>
+    <string name="snap_metric_note">Catatan</string>
+    <string name="snap_copy_detail">Salin</string>
+    <string name="snap_ask_ai">Tanya AI</string>
+    <string name="snap_detail_copied">Detail snapshot disalin.</string>
+    <string name="snap_tap_hint">Ketuk baris untuk detail</string>
 </resources>

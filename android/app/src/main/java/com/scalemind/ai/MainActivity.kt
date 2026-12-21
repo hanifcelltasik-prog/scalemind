@@ -74,13 +74,17 @@ import com.scalemind.core.ai.contract.ListenMode
 import com.scalemind.core.ai.memory.PatternLearnerEngine
 import com.scalemind.core.ai.offline.OfflineIntentTrainer
 import com.scalemind.core.ai.offline.PredictionDecision
+import com.scalemind.core.ai.proactive.AppCluster
 import com.scalemind.core.ai.proactive.AutoTareMode
+import com.scalemind.core.ai.proactive.ClusterEventPolicy
 import com.scalemind.core.ai.proactive.ContainerAndPriceMatcher
 import com.scalemind.core.ai.proactive.ProactiveCard
 import com.scalemind.core.ai.proactive.ProactiveEvent
 import com.scalemind.core.ai.proactive.ProactiveTtsMode
 import com.scalemind.core.ai.proactive.QuickActionChip
 import com.scalemind.core.ai.proactive.ThermalLevel
+import com.scalemind.core.ai.snapshot.SnapshotMetadata
+import com.scalemind.core.ai.snapshot.SnapshotMetadataCodec
 import com.scalemind.core.ui.audio.ScaleBeepEvent
 import com.scalemind.core.ai.recipe.NoteRecipeParser
 import com.scalemind.core.ai.recipe.RecipeSessionStatus
@@ -116,6 +120,13 @@ import java.util.Locale
 import java.util.concurrent.atomic.AtomicReference
 
 private enum class MainTab { ASSISTANT, COCKPIT, COMMERCE, LIBRARY }
+
+private fun MainTab.toCluster(): AppCluster = when (this) {
+    MainTab.ASSISTANT -> AppCluster.ASSISTANT
+    MainTab.COCKPIT -> AppCluster.COCKPIT
+    MainTab.COMMERCE -> AppCluster.COMMERCE
+    MainTab.LIBRARY -> AppCluster.LIBRARY
+}
 
 class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -263,12 +274,20 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
         }
     }
 
-    // Re-check container/item detection immediately when switching into Niaga with a settled load
-    LaunchedEffect(activeTab, isConnected) {
-        if (activeTab == MainTab.COMMERCE && isConnected && isStable && activeContainer == null) {
+    // Auto-clear any non-allowed proactive card when switching clusters (prevents PRICE card bleeding into Cockpit/Library!)
+    // Also re-check container/item detection when entering Niaga with Auto-Respond enabled.
+    LaunchedEffect(activeTab, isConnected, settings.proactiveAutoRespondEnabled) {
+        val cluster = activeTab.toCluster()
+        val existingCard = app.agentController.proactiveCard.value
+        if (existingCard != null && !ClusterEventPolicy.isCardAllowed(cluster, existingCard.kind, existingCard.isCritical)) {
+            app.agentController.dismissProactiveCard()
+        }
+        if (activeTab == MainTab.COMMERCE && settings.proactiveAutoRespondEnabled && isConnected && isStable && activeContainer == null) {
             app.proactiveEngine.forceEvaluateCurrent(liveWeight, liveTemp, isStable = true, flowRateGs = flowRateGs)?.let { ev ->
-                ProactiveCardBuilder.build(ev, DynamicLocaleManager.isIndonesian())?.let { card ->
-                    app.agentController.presentProactiveCard(card)
+                if (ClusterEventPolicy.isEventAllowed(cluster, ev)) {
+                    ProactiveCardBuilder.build(ev, DynamicLocaleManager.isIndonesian())?.let { card ->
+                        app.agentController.presentProactiveCard(card)
+                    }
                 }
             }
         }
@@ -295,6 +314,10 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
     val currentHeldWeight by rememberUpdatedState(heldWeight)
     val currentUnit by rememberUpdatedState(unit)
     val currentTimerRunning by rememberUpdatedState(timerRunning)
+    val currentActiveTab by rememberUpdatedState(activeTab)
+    val currentTimerElapsedMs by rememberUpdatedState(timerElapsedMs)
+    val currentFlowRateGs by rememberUpdatedState(flowRateGs)
+    val currentActiveContainer by rememberUpdatedState(activeContainer)
     val currentThermalThreshold by rememberUpdatedState(settings.thermalAlertThresholdC)
     val currentProactiveEnabled by rememberUpdatedState(settings.proactiveAutoRespondEnabled)
     val currentAgentSpeaking by rememberUpdatedState(agentState == AgentState.SPEAKING)
@@ -422,7 +445,7 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
                 val name = payload.optString("display_name", "Item")
                 val total = payload.optLong("total", 0L)
                 val currency = payload.optString("currency", "IDR")
-                val weightG = payload.optDouble("weight_g", displayWeight.toDouble()).toFloat()
+                val weightG = payload.optDouble("weight_g", liveWeight.toDouble()).toFloat()
                 val tempC = if (payload.has("temp_c") && !payload.isNull("temp_c")) payload.optDouble("temp_c").toFloat() else null
                 val fmt = ContainerAndPriceMatcher.formatCurrency(total, currency)
                 app.proactiveEngine.activeItemHint = name
@@ -534,9 +557,50 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
         }
     }
 
+    val copySnapshotDetail: (MeasurementLogEntity, Int, SnapshotMetadata) -> Unit = { log, seq, meta ->
+        val isId = DynamicLocaleManager.isIndonesian()
+        val detail = buildString {
+            appendLine(if (isId) "Snapshot #$seq — ${HistoryFormatters.formatTimestamp(log.loggedAtMs)}" else "Snapshot #$seq — ${HistoryFormatters.formatTimestamp(log.loggedAtMs)}")
+            appendLine((if (isId) "Berat: " else "Weight: ") + String.format(Locale.US, "%.2f g", log.weightGrams))
+            log.tempCelsius?.let { appendLine((if (isId) "Suhu: " else "Temp: ") + String.format(Locale.US, "%.1f °C", it)) }
+            meta.timerFormatted?.let { appendLine("Timer: $it") }
+            meta.flowRateGs?.let { appendLine((if (isId) "Laju alir: " else "Flow rate: ") + String.format(Locale.US, "%+.2f g/s", it)) }
+            meta.vesselName?.let { appendLine((if (isId) "Wadah: " else "Vessel: ") + it) }
+            if (meta.plainNote.isNotBlank()) appendLine((if (isId) "Catatan: " else "Note: ") + meta.plainNote)
+        }.trim()
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText("scalemind_snapshot_$seq.txt", detail))
+        Toast.makeText(
+            context,
+            if (isId) "Detail snapshot #$seq disalin." else "Snapshot #$seq detail copied.",
+            Toast.LENGTH_SHORT,
+        ).show()
+    }
+
+    val askAiAboutSnapshot: (MeasurementLogEntity, Int, SnapshotMetadata) -> Unit = { log, seq, meta ->
+        val isId = DynamicLocaleManager.isIndonesian()
+        val parts = buildList {
+            add(String.format(Locale.US, "%.2f g", log.weightGrams))
+            log.tempCelsius?.let { add(String.format(Locale.US, "%.1f°C", it)) }
+            meta.timerFormatted?.let { add("timer $it") }
+            meta.flowRateGs?.let { add(String.format(Locale.US, "%+.2f g/s", it)) }
+            meta.vesselName?.let { add(if (isId) "wadah $it" else "vessel $it") }
+        }.joinToString(", ")
+        val prompt = if (isId) {
+            "Analisa snapshot kokpit #$seq (${HistoryFormatters.formatTimestamp(log.loggedAtMs)}): $parts"
+        } else {
+            "Analyze cockpit snapshot #$seq (${HistoryFormatters.formatTimestamp(log.loggedAtMs)}): $parts"
+        }
+        activeTab = MainTab.ASSISTANT
+        app.agentController.sendText(prompt)
+    }
+
     val saveSnapshotWithFeedback: (String) -> Unit = { cat ->
         val isId = DynamicLocaleManager.isIndonesian()
         val snap = liveSnapshotRef.get()
+        val snapTimerMs = currentTimerElapsedMs
+        val snapFlowGs = currentFlowRateGs
+        val snapVessel = currentActiveContainer?.name
         if (!snap.connected) {
             val err = if (isId) "Gagal: timbangan belum terhubung." else "Failed: scale is disconnected."
             snapshotFeedback = err
@@ -547,12 +611,19 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
                 val result = withContext(Dispatchers.IO) {
                     runCatching {
                         val label = if (isId) "Snapshot Kokpit" else "Cockpit Snapshot"
+                        val encodedMeta = SnapshotMetadataCodec.encode(
+                            timerMs = if (snapTimerMs > 0L) snapTimerMs else null,
+                            flowRateGs = snapFlowGs,
+                            unitSymbol = snap.unit.symbol,
+                            vesselName = snapVessel,
+                        )
                         val id = app.database.measurementLogDao().insert(
                             MeasurementLogEntity(
                                 category = cat,
                                 label = label,
                                 weightGrams = snap.weightGrams,
                                 tempCelsius = snap.tempCelsius,
+                                note = encodedMeta,
                                 loggedAtMs = System.currentTimeMillis(),
                             ),
                         )
@@ -563,10 +634,11 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
                 }
                 result.onSuccess { (_, seq) ->
                     emitBeep(ScaleBeepEvent.SNAPSHOT_SAVED)
+                    val timerPart = if (snapTimerMs > 0L) " · ${SnapshotMetadataCodec.formatTimer(snapTimerMs)}" else ""
                     val okMsg = if (isId) {
-                        "Snapshot #$seq tersimpan (%.2f g)".format(Locale.US, snap.weightGrams)
+                        "Snapshot #$seq tersimpan (%.2f g$timerPart)".format(Locale.US, snap.weightGrams)
                     } else {
-                        "Snapshot #$seq saved (%.2f g)".format(Locale.US, snap.weightGrams)
+                        "Snapshot #$seq saved (%.2f g$timerPart)".format(Locale.US, snap.weightGrams)
                     }
                     snapshotFeedback = okMsg
                     snapshotFeedbackIsError = false
@@ -713,13 +785,16 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
                     ),
                 )
                 val now = System.currentTimeMillis()
-                // Smart laboratory audio beep state machine (runs on RAW live weight, skips when TTS speaking)
-                app.beepEngine.onFrame(
-                    weightGrams = frame.weightGrams,
-                    isStable = frame.isStable,
-                    agentSpeaking = currentAgentSpeaking,
-                    nowMs = now,
-                )?.let { beepEv -> app.beepPlayer.play(beepEv) }
+                val cluster = currentActiveTab.toCluster()
+                // Smart laboratory audio beep state machine (isolated from calm Library reading tab)
+                if (ClusterEventPolicy.shouldPlayTelemetryBeep(cluster)) {
+                    app.beepEngine.onFrame(
+                        weightGrams = frame.weightGrams,
+                        isStable = frame.isStable,
+                        agentSpeaking = currentAgentSpeaking,
+                        nowMs = now,
+                    )?.let { beepEv -> app.beepPlayer.play(beepEv) }
+                }
                 // Feed RAW live sensor weight (never frozen HOLD weight!) so vessel/object detection stays accurate!
                 if (app.recipeRunner.isRecipeActive()) {
                     app.recipeRunner.evaluateLive(frame.weightGrams, frame.temperatureCelsius, computedFlow, now)
@@ -734,10 +809,20 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
                         nowMs = now,
                     )
                     events.forEach { ev ->
+                        // Always clear activeContainer lock if vessel was physically lifted off the scale
+                        if (ev is ProactiveEvent.ObjectRemoved && ev.containerRemoved) {
+                            app.agentController.setActiveContainer(null)
+                        }
+                        // Safety-critical thermal alerts ALWAYS cross clusters
+                        if (ev is ProactiveEvent.ThermalChange && ev.level == ThermalLevel.CRITICAL) {
+                            emitBeep(ScaleBeepEvent.THERMAL_CRITICAL)
+                        }
+                        if (!ClusterEventPolicy.isEventAllowed(cluster, ev)) {
+                            return@forEach
+                        }
                         when (ev) {
                             is ProactiveEvent.ContainerDetected -> emitBeep(ScaleBeepEvent.CONTAINER_DETECTED)
                             is ProactiveEvent.ZeroDriftWarning -> emitBeep(ScaleBeepEvent.ZERO_DRIFT)
-                            is ProactiveEvent.ThermalChange -> if (ev.level == ThermalLevel.CRITICAL) emitBeep(ScaleBeepEvent.THERMAL_CRITICAL)
                             is ProactiveEvent.RecipeHint -> emitBeep(ScaleBeepEvent.RECIPE_STEP_DONE)
                             else -> Unit
                         }
@@ -746,8 +831,6 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
                             if (matchedContainer != null) {
                                 performTareVerified(matchedContainer, ev.grossGrams)
                             }
-                        } else if (ev is ProactiveEvent.ObjectRemoved && ev.containerRemoved) {
-                            app.agentController.setActiveContainer(null)
                         }
                         ProactiveCardBuilder.build(ev, DynamicLocaleManager.isIndonesian())?.let { card ->
                             app.agentController.presentProactiveCard(card)
@@ -1287,9 +1370,9 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
 
                     MainTab.COMMERCE -> CommerceScreen(
                         isScaleConnected = isConnected,
-                        liveNetWeightGrams = displayWeight,
+                        liveNetWeightGrams = liveWeight,
                         liveRawWeightGrams = liveWeight,
-                        unitSymbol = unit.symbol,
+                        unitSymbol = "g",
                         activeContainer = activeContainer,
                         unlockedContainerHint = unlockedContainerHint,
                         itemPrices = itemPrices,
@@ -1308,7 +1391,7 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
                                 priceLogs.take(50).forEachIndexed { idx, row ->
                                     val seq = (effTotal - idx).coerceAtLeast(1)
                                     val ts = HistoryFormatters.formatTimestamp(row.loggedAtMs)
-                                    appendLine("#$seq [$ts] ${row.label} (%.1f g)".format(Locale.US, row.weightGrams))
+                                    appendLine("#$seq [$ts] ${row.label} (${ScaleFormatting.formatCommerceWeight(row.weightGrams)})")
                                 }
                             }
                             val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -1340,11 +1423,9 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
                                 appendLine(if (isId) "Struk Niaga ScaleMind AI" else "ScaleMind AI Receipt")
                                 cartItems.forEachIndexed { idx, row ->
                                     appendLine(
-                                        "${idx + 1}. ${row.itemName} (%.1fg) = %s".format(
-                                            Locale.US,
-                                            row.weightGrams,
-                                            ContainerAndPriceMatcher.formatCurrency(row.totalAmount, row.currency),
-                                        ),
+                                        "${idx + 1}. ${row.itemName} (${ScaleFormatting.formatCommerceWeight(row.weightGrams)}) = ${
+                                            ContainerAndPriceMatcher.formatCurrency(row.totalAmount, row.currency)
+                                        }",
                                     )
                                 }
                                 append("TOTAL = ${ContainerAndPriceMatcher.formatCurrency(subtotal, "IDR")}")
@@ -1608,6 +1689,8 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
                         onDeleteLog = { id ->
                             scope.launch(Dispatchers.IO) { app.database.measurementLogDao().deleteById(id) }
                         },
+                        onCopySnapshotDetail = copySnapshotDetail,
+                        onAskAiAboutSnapshot = askAiAboutSnapshot,
                         onTeachOfflineAi = { phrase, intentName ->
                             scope.launch {
                                 val ok = app.teachOfflineIntent(phrase, intentName)
@@ -1669,9 +1752,13 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
                 }
             }
 
-            // Global Cross-Cluster Proactive Banner (shown on Kokpit, Niaga, and Pustaka!)
+            // Global Cross-Cluster Proactive Banner strictly gated by ClusterEventPolicy
             val activeCard = proactiveCard
-            if (activeTab != MainTab.ASSISTANT && activeCard != null) {
+            if (
+                activeTab != MainTab.ASSISTANT &&
+                activeCard != null &&
+                ClusterEventPolicy.isCardAllowed(activeTab.toCluster(), activeCard.kind, activeCard.isCritical)
+            ) {
                 GlobalProactiveBanner(
                     card = activeCard,
                     onAction = handleProactiveChip,
@@ -1738,7 +1825,10 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
                         snapshotLogs.take(30).forEachIndexed { idx, row ->
                             val seq = (effTotal - idx).coerceAtLeast(1)
                             val ts = HistoryFormatters.formatTimestamp(row.loggedAtMs)
-                            appendLine("#$seq [$ts] ${row.label} = %.2f g".format(Locale.US, row.weightGrams))
+                            val meta = SnapshotMetadataCodec.decode(row.note)
+                            val tempPart = row.tempCelsius?.let { String.format(Locale.US, " · %.1f°C", it) }.orEmpty()
+                            val timerPart = meta.timerFormatted?.let { " · $it" }.orEmpty()
+                            appendLine("#$seq [$ts] %.2f g$tempPart$timerPart".format(Locale.US, row.weightGrams))
                         }
                     }
                     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -1749,6 +1839,8 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
                         Toast.LENGTH_SHORT,
                     ).show()
                 },
+                onCopyDetail = copySnapshotDetail,
+                onAskAiSnapshot = askAiAboutSnapshot,
                 onDeleteLog = { id ->
                     scope.launch(Dispatchers.IO) { app.database.measurementLogDao().deleteById(id) }
                 },

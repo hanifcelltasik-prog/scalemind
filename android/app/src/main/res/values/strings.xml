@@ -181,4 +181,16 @@
     <string name="settings_beep_change">Beep on Weight Change (≥5 g)</string>
     <string name="settings_beep_note">Urgent alerts (critical temp, Tare error, link lost) still sound in Quiet Mode while master switch is ON.</string>
     <string name="settings_beep_test">Test Beep</string>
+    <string name="snap_detail_title">Snapshot #%1$d</string>
+    <string name="snap_metric_weight">Weight</string>
+    <string name="snap_metric_temp">Temperature</string>
+    <string name="snap_metric_timer">Timer</string>
+    <string name="snap_metric_flow">Flow Rate</string>
+    <string name="snap_metric_vessel">Vessel</string>
+    <string name="snap_metric_unit">Unit</string>
+    <string name="snap_metric_note">Note</string>
+    <string name="snap_copy_detail">Copy</string>
+    <string name="snap_ask_ai">Ask AI</string>
+    <string name="snap_detail_copied">Snapshot detail copied.</string>
+    <string name="snap_tap_hint">Tap row for detail</string>
 </resources>

@@ -44,6 +44,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.scalemind.ai.R
 import com.scalemind.ai.ui.components.HistoryFormatters
+import com.scalemind.ai.ui.components.SnapshotDetailDialog
+import com.scalemind.ai.ui.components.SnapshotHistoryRowCard
+import com.scalemind.core.ai.snapshot.SnapshotMetadata
 import kotlinx.coroutines.delay
 import com.scalemind.core.ai.memory.MemoryItem
 import com.scalemind.core.ai.memory.NoteItem
@@ -92,6 +95,8 @@ fun LibraryScreen(
     onTogglePinMemory: (Long, Boolean) -> Unit,
     onDeleteMemory: (Long) -> Unit,
     onDeleteLog: (Long) -> Unit,
+    onCopySnapshotDetail: (MeasurementLogEntity, Int, SnapshotMetadata) -> Unit = { _, _, _ -> },
+    onAskAiAboutSnapshot: ((MeasurementLogEntity, Int, SnapshotMetadata) -> Unit)? = null,
     onTeachOfflineAi: (phrase: String, intentName: String) -> Unit,
     onExportOfflineAi: () -> Unit,
     onImportOfflineAi: () -> Unit,
@@ -157,6 +162,8 @@ fun LibraryScreen(
                 otherLogs = otherLogs,
                 otherTotalCount = otherTotalCount,
                 initialFilter = initialHistoryFilter,
+                onCopySnapshotDetail = onCopySnapshotDetail,
+                onAskAiAboutSnapshot = onAskAiAboutSnapshot,
                 onDelete = onDeleteLog,
                 modifier = Modifier.weight(1f),
             )
@@ -605,6 +612,8 @@ private fun HistoryClusterView(
     otherLogs: List<MeasurementLogEntity>,
     otherTotalCount: Int,
     initialFilter: Int = 0,
+    onCopySnapshotDetail: (MeasurementLogEntity, Int, SnapshotMetadata) -> Unit,
+    onAskAiAboutSnapshot: ((MeasurementLogEntity, Int, SnapshotMetadata) -> Unit)?,
     onDelete: (Long) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -614,6 +623,7 @@ private fun HistoryClusterView(
         if (initialFilter in 0..2) filterIdx = initialFilter
     }
     var armedDeleteId by remember { mutableLongStateOf(-1L) }
+    var selectedSnapshot by remember { mutableStateOf<Pair<MeasurementLogEntity, Int>?>(null) }
 
     LaunchedEffect(armedDeleteId) {
         if (armedDeleteId > 0L) {
@@ -670,65 +680,86 @@ private fun HistoryClusterView(
                 itemsIndexed(activeLogs, key = { _, it -> it.id }) { idx, log ->
                     val seqNum = (effectiveTotal - idx).coerceAtLeast(1)
                     val armed = armedDeleteId == log.id
-                    SkeuoSectionCard {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Text(
-                                text = HistoryFormatters.formatShortNumber(seqNum),
-                                style = SkeuoTypography.tactileLabel.copy(fontWeight = FontWeight.Bold),
-                                color = when (filterIdx) {
-                                    1 -> colors.amberText
-                                    2 -> colors.emeraldText
-                                    else -> colors.cyanText
-                                },
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(log.label, style = SkeuoTypography.cardTitle.copy(fontSize = 14.sp), color = colors.lcdDigitPrimary)
+                    if (filterIdx == 0) {
+                        SnapshotHistoryRowCard(
+                            log = log,
+                            seq = seqNum,
+                            armedDelete = armed,
+                            onClick = { selectedSnapshot = log to seqNum },
+                            onArmDelete = { armedDeleteId = log.id },
+                            onConfirmDelete = {
+                                armedDeleteId = -1L
+                                onDelete(log.id)
+                            },
+                        )
+                    } else {
+                        SkeuoSectionCard {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
                                 Text(
-                                    text = buildString {
-                                        append(HistoryFormatters.formatTimestamp(log.loggedAtMs))
-                                        if (filterIdx == 2) append(" · ${log.category}")
-                                        log.tempCelsius?.let { append(String.format(Locale.US, " · %.1f°C", it)) }
-                                        if (log.note.isNotBlank()) append(" · ${log.note.take(40)}")
-                                    },
-                                    style = SkeuoTypography.microLabel,
-                                    color = colors.labelEngraved,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
+                                    text = HistoryFormatters.formatShortNumber(seqNum),
+                                    style = SkeuoTypography.tactileLabel.copy(fontWeight = FontWeight.Bold),
+                                    color = if (filterIdx == 1) colors.amberText else colors.emeraldText,
                                 )
-                            }
-                            Text(
-                                text = String.format(Locale.US, "%.2f g", log.weightGrams),
-                                style = SkeuoTypography.tactileLabel.copy(fontWeight = FontWeight.Bold),
-                                color = colors.emeraldText,
-                            )
-                            if (armed) {
-                                SkeuoChip(
-                                    label = stringResource(R.string.confirm_tap_delete),
-                                    selected = true,
-                                    accentColor = colors.ledCrimsonAlert,
-                                    onClick = {
-                                        armedDeleteId = -1L
-                                        onDelete(log.id)
-                                    },
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(log.label, style = SkeuoTypography.cardTitle.copy(fontSize = 14.sp), color = colors.lcdDigitPrimary)
+                                    Text(
+                                        text = buildString {
+                                            append(HistoryFormatters.formatTimestamp(log.loggedAtMs))
+                                            if (filterIdx == 2) append(" · ${log.category}")
+                                            log.tempCelsius?.let { append(String.format(Locale.US, " · %.1f°C", it)) }
+                                            if (log.note.isNotBlank()) append(" · ${log.note.take(40)}")
+                                        },
+                                        style = SkeuoTypography.microLabel,
+                                        color = colors.labelEngraved,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                Text(
+                                    text = String.format(Locale.US, "%.2f g", log.weightGrams),
+                                    style = SkeuoTypography.tactileLabel.copy(fontWeight = FontWeight.Bold),
+                                    color = colors.emeraldText,
                                 )
-                            } else {
-                                SkeuoIconButton(
-                                    icon = SkeuoIcons.Trash,
-                                    contentDescription = stringResource(com.scalemind.feature.assistant.R.string.common_delete),
-                                    onClick = { armedDeleteId = log.id },
-                                    isDestructive = true,
-                                    size = 36.dp,
-                                )
+                                if (armed) {
+                                    SkeuoChip(
+                                        label = stringResource(R.string.confirm_tap_delete),
+                                        selected = true,
+                                        accentColor = colors.ledCrimsonAlert,
+                                        onClick = {
+                                            armedDeleteId = -1L
+                                            onDelete(log.id)
+                                        },
+                                    )
+                                } else {
+                                    SkeuoIconButton(
+                                        icon = SkeuoIcons.Trash,
+                                        contentDescription = stringResource(com.scalemind.feature.assistant.R.string.common_delete),
+                                        onClick = { armedDeleteId = log.id },
+                                        isDestructive = true,
+                                        size = 36.dp,
+                                    )
+                                }
                             }
                         }
                     }
                 }
             }
         }
+    }
+
+    selectedSnapshot?.let { (log, seq) ->
+        SnapshotDetailDialog(
+            log = log,
+            seqNumber = seq,
+            onCopyDetail = onCopySnapshotDetail,
+            onAskAi = onAskAiAboutSnapshot,
+            onDelete = onDelete,
+            onDismiss = { selectedSnapshot = null },
+        )
     }
 }
 

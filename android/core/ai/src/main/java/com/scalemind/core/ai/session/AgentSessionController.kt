@@ -449,6 +449,10 @@ class AgentSessionController(
 
     fun dismissProactiveCard() {
         _proactiveCard.value = null
+        if (_state.value == AgentState.ALERT) {
+            _state.value = AgentState.IDLE
+            _emotion.value = AgentEmotion.NEUTRAL
+        }
     }
 
     fun recordSystemEvent(text: String, emotion: AgentEmotion = AgentEmotion.NEUTRAL) {

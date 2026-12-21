@@ -48,6 +48,34 @@ object ScaleFormatting {
         return nf.format(converted.toDouble())
     }
 
+    /**
+     * Clean unambiguous weight display for Commerce/POS:
+     * - Prevents redundant "(g)" or misleading raw-gram "(oz)" labels.
+     * - Auto-scales to kg at |w| >= 1000 g (e.g. "250.0 g", "1.250 kg").
+     * - Normalizes negative zero ("-0.0 g" -> "0.0 g").
+     */
+    fun formatCommerceWeight(grams: Float): String {
+        val clean = if (kotlin.math.abs(grams) < 0.05f) 0f else grams
+        return if (kotlin.math.abs(clean) >= 1000f) {
+            String.format(Locale.US, "%.3f kg", clean / 1000f)
+        } else {
+            String.format(Locale.US, "%.1f g", clean)
+        }
+    }
+
+    /**
+     * Formats exact gram weight plus converted secondary unit when unit is oz/lb.
+     * Returns just "125.42 g" for null, "g", or "ml".
+     */
+    fun formatUnitConversionHint(grams: Float, unitSymbol: String?): String? {
+        val sym = unitSymbol?.trim()?.lowercase(Locale.US) ?: return null
+        if (sym != "oz" && sym != "lb") return null
+        val unit = MassUnit.fromNameOrSymbol(sym) ?: return null
+        val converted = convertFromGrams(grams, unit)
+        val decimals = if (unit == MassUnit.POUNDS) 3 else 2
+        return String.format(Locale.US, "%s · %." + decimals + "f %s", sym.uppercase(Locale.US), converted, unit.symbol)
+    }
+
     fun formatTemperature(celsius: Float, locale: Locale = Locale.getDefault()): String {
         val nf = NumberFormat.getNumberInstance(locale).apply {
             minimumFractionDigits = 1

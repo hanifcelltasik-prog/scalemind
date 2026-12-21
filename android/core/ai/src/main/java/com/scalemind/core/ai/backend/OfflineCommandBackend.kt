@@ -155,10 +155,13 @@ class OfflineCommandBackend : AgentBackend {
                     val t = obj.optDouble("temp_c")
                     if (isId()) ", suhu %.1f derajat".format(Locale.US, t) else ", temp %.1f C".format(Locale.US, t)
                 } else ""
+                val unitNote = if (unit.isNotBlank() && !unit.equals("g", ignoreCase = true)) {
+                    if (isId()) " (mode $unit)" else " ($unit mode)"
+                } else ""
                 if (isId()) {
-                    "Berat saat ini %.2f gram (%s), status %s%s.".format(Locale.US, w, unit, stable, temp)
+                    "Berat saat ini %.2f gram$unitNote, status %s%s.".format(Locale.US, w, stable, temp)
                 } else {
-                    "Current weight is %.2f grams (%s), %s%s.".format(Locale.US, w, unit, stable, temp)
+                    "Current weight is %.2f grams$unitNote, %s%s.".format(Locale.US, w, stable, temp)
                 }
             }
             "scale_set_unit" -> {

@@ -55,6 +55,7 @@ import com.scalemind.core.ui.components.SkeuoSectionCard
 import com.scalemind.core.ui.components.SkeuoSectionHeader
 import com.scalemind.core.ui.components.SkeuoSegmentedBar
 import com.scalemind.core.ui.components.SkeuoTactileButton
+import com.scalemind.core.ui.i18n.ScaleFormatting
 import com.scalemind.core.ui.icons.SkeuoIcons
 import com.scalemind.core.ui.theme.LocalSkeuoColors
 import com.scalemind.core.ui.theme.SkeuoTypography
@@ -280,7 +281,7 @@ fun CommerceScreen(
             ) {
                 Text(
                     text = if (initial == null) {
-                        "${stringResource(R.string.com_save_vessel)} (${String.format(Locale.US, "%.1f g", liveRawWeightGrams)})"
+                        "${stringResource(R.string.com_save_vessel)} (${ScaleFormatting.formatCommerceWeight(liveRawWeightGrams)})"
                     } else {
                         stringResource(R.string.com_edit_vessel)
                     },
@@ -444,8 +445,8 @@ private fun LivePosView(
                     ) {
                         Column {
                             Text(
-                                text = if (isScaleConnected) String.format(Locale.US, "%.1f g (%s)", liveNetWeightGrams, unitSymbol) else "--.- g",
-                                style = SkeuoTypography.readoutSecondary.copy(fontSize = 19.sp),
+                                text = if (isScaleConnected) ScaleFormatting.formatCommerceWeight(liveNetWeightGrams) else "--.- g",
+                                style = SkeuoTypography.readoutSecondary.copy(fontSize = 20.sp),
                                 color = colors.lcdDigitPrimary,
                                 maxLines = 1,
                             )
@@ -587,7 +588,7 @@ private fun LivePosView(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(row.itemName, style = SkeuoTypography.cardTitle.copy(fontSize = 14.sp), color = colors.lcdDigitPrimary)
                             Text(
-                                text = String.format(Locale.US, "%.1f g", row.weightGrams),
+                                text = ScaleFormatting.formatCommerceWeight(row.weightGrams),
                                 style = SkeuoTypography.microLabel,
                                 color = colors.labelEngraved,
                             )
@@ -772,7 +773,7 @@ private fun VesselsListView(
         item {
             SkeuoTactileButton(
                 label = if (isScaleConnected) {
-                    "${stringResource(R.string.com_save_vessel)} (${String.format(Locale.US, "%.1fg", liveWeightGrams)})"
+                    "${stringResource(R.string.com_save_vessel)} (${ScaleFormatting.formatCommerceWeight(liveWeightGrams)})"
                 } else {
                     stringResource(R.string.com_save_vessel)
                 },
@@ -952,7 +953,7 @@ private fun CommerceHistoryView(
                             )
                         }
                         Text(
-                            text = String.format(Locale.US, "%.1f g", log.weightGrams),
+                            text = ScaleFormatting.formatCommerceWeight(log.weightGrams),
                             style = SkeuoTypography.tactileLabel.copy(fontWeight = FontWeight.Bold),
                             color = colors.emeraldText,
                         )
