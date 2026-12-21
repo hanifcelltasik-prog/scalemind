@@ -193,4 +193,18 @@
     <string name="snap_ask_ai">Tanya AI</string>
     <string name="snap_detail_copied">Detail snapshot disalin.</string>
     <string name="snap_tap_hint">Ketuk baris untuk detail</string>
+    <string name="com_picker_item_title">Sedang menimbang apa?</string>
+    <string name="com_picker_item_net">Berat neto: %1$s</string>
+    <string name="com_picker_item_recent">Terakhir dipilih</string>
+    <string name="com_picker_vessel_title">Pilih Wadah / Tare</string>
+    <string name="com_picker_vessel_gross">Bacaan timbangan: %1$s</string>
+    <string name="com_picker_vessel_deduct">Potong (-%1$s → Neto %2$s)</string>
+    <string name="com_picker_vessel_tare_empty">Tare Kosong</string>
+    <string name="com_picker_vessel_save_live">Simpan %1$s sbg Wadah Baru</string>
+    <string name="com_picker_vessel_manual_tare">Tare ke 0.0 g</string>
+    <string name="com_picker_vessel_clear_virtual">Lepas Potongan Wadah</string>
+    <string name="com_virtual_vessel_badge">Potong: %1$s (-%2$s) · Kotor %3$s</string>
+    <string name="com_btn_vessel">Wadah</string>
+    <string name="com_btn_it_is_item">Ini Barang</string>
+    <string name="com_unselected_prompt">Sedang menimbang apa? Pilih barang di bawah.</string>
 </resources>

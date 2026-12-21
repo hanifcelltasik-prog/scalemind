@@ -5,6 +5,7 @@ import com.scalemind.core.ai.proactive.ProactiveCard
 import com.scalemind.core.ai.proactive.ProactiveEvent
 import com.scalemind.core.ai.proactive.QuickActionChip
 import com.scalemind.core.ai.proactive.ThermalLevel
+import com.scalemind.core.ui.i18n.ScaleFormatting
 import org.json.JSONObject
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
@@ -145,6 +146,11 @@ object ProactiveCardBuilder {
                             payloadJson = payload,
                             isPrimary = true,
                         ),
+                        QuickActionChip(
+                            "pick_item",
+                            if (isId) "Ini Barang (Pilih)" else "It's an Item",
+                            "OPEN_ITEM_PICKER",
+                        ),
                         QuickActionChip("dismiss", if (isId) "Bukan" else "Not this", "DISMISS"),
                     ),
                     weightGrams = event.grossGrams,
@@ -167,7 +173,10 @@ object ProactiveCardBuilder {
                     .put("gross_g", event.grossGrams.toDouble())
                     .toString(),
             )
-        } + QuickActionChip("tare0", if (isId) "Tare Saja" else "Tare Only", "TARE_ZERO")
+        } + listOf(
+            QuickActionChip("pick_item", if (isId) "Ini Barang" else "It's an Item", "OPEN_ITEM_PICKER"),
+            QuickActionChip("tare0", if (isId) "Tare Saja" else "Tare Only", "TARE_ZERO"),
+        )
 
         return ProactiveCard(
             id = idGen.getAndIncrement(),
@@ -181,13 +190,15 @@ object ProactiveCardBuilder {
     }
 
     private fun buildObjectPlacedCard(event: ProactiveEvent.ObjectPlaced, isId: Boolean): ProactiveCard {
-        val tempStr = event.tempCelsius?.let { " · %.1f °C".format(Locale.US, it) }.orEmpty()
+        val weightFmt = ScaleFormatting.formatCommerceWeight(event.weightGrams)
         val vesselNote = event.containerContext?.let {
             if (isId) " (neto di ${it.name})" else " (net in ${it.name})"
         }.orEmpty()
 
         val bestPrice = event.priceMatches.firstOrNull()
-        if (bestPrice != null) {
+        // Only show price confirmation when USER explicitly picked an item.
+        // Never assume/guess an item name like "Apakah ini Jeruk?" from weight alone!
+        if (event.hasExplicitItemHint && bestPrice != null) {
             val totalFmt = ContainerAndPriceMatcher.formatCurrency(bestPrice.estimatedTotal, bestPrice.item.currency)
             val staleNote = if (bestPrice.isStale) {
                 if (isId) " • harga ${bestPrice.ageDays} hari lalu" else " • price ${bestPrice.ageDays}d old"
@@ -195,70 +206,90 @@ object ProactiveCardBuilder {
                 ""
             }
             val body = if (isId) {
-                "Apakah ini ${bestPrice.item.displayName}? Estimasi $totalFmt (%.1f g%s)$staleNote".format(
-                    Locale.US,
-                    event.weightGrams,
-                    vesselNote,
-                )
+                "Estimasi $totalFmt ($weightFmt$vesselNote)$staleNote. Catat ke keranjang?"
             } else {
-                "Is this ${bestPrice.item.displayName}? Est. $totalFmt (%.1f g%s)$staleNote".format(
-                    Locale.US,
-                    event.weightGrams,
-                    vesselNote,
-                )
+                "Est. $totalFmt ($weightFmt$vesselNote)$staleNote. Add to session?"
             }
-            val chips = event.priceMatches.mapIndexed { idx, est ->
-                val fmt = ContainerAndPriceMatcher.formatCurrency(est.estimatedTotal, est.item.currency)
-                QuickActionChip(
-                    id = "price_${est.item.id}",
-                    label = if (idx == 0) "${est.item.displayName}: $fmt" else est.item.displayName,
-                    actionType = "CONFIRM_PRICE",
-                    payloadJson = JSONObject()
-                        .put("item_id", est.item.id)
-                        .put("display_name", est.item.displayName)
-                        .put("total", est.estimatedTotal)
-                        .put("currency", est.item.currency)
-                        .put("weight_g", event.weightGrams.toDouble())
-                        .put("temp_c", event.tempCelsius?.toDouble() ?: JSONObject.NULL)
-                        .toString(),
-                    isPrimary = idx == 0,
+            val chips = buildList {
+                add(
+                    QuickActionChip(
+                        id = "price_${bestPrice.item.id}",
+                        label = if (isId) "Catat Sesi · $totalFmt" else "Add · $totalFmt",
+                        actionType = "CONFIRM_PRICE",
+                        payloadJson = JSONObject()
+                            .put("item_id", bestPrice.item.id)
+                            .put("display_name", bestPrice.item.displayName)
+                            .put("total", bestPrice.estimatedTotal)
+                            .put("currency", bestPrice.item.currency)
+                            .put("weight_g", event.weightGrams.toDouble())
+                            .put("temp_c", event.tempCelsius?.toDouble() ?: JSONObject.NULL)
+                            .toString(),
+                        isPrimary = true,
+                    ),
                 )
-            } + QuickActionChip("dismiss", if (isId) "Tutup" else "Dismiss", "DISMISS")
+                add(QuickActionChip("swap_item", if (isId) "Ganti Barang" else "Change Item", "OPEN_ITEM_PICKER"))
+                if (event.containerContext == null) {
+                    add(QuickActionChip("pick_vessel", if (isId) "Pilih Wadah" else "Pick Vessel", "OPEN_VESSEL_PICKER"))
+                }
+                add(QuickActionChip("dismiss", if (isId) "Tutup" else "Dismiss", "DISMISS"))
+            }
 
             return ProactiveCard(
                 id = idGen.getAndIncrement(),
                 kind = "PRICE",
-                title = "%.1f g$tempStr".format(Locale.US, event.weightGrams),
+                title = "${bestPrice.item.displayName} · $weightFmt",
                 body = body,
                 chips = chips,
                 weightGrams = event.weightGrams,
                 tempCelsius = event.tempCelsius,
                 speakText = if (isId) {
-                    "Terdeteksi %.1f gram. Apakah ini ${bestPrice.item.displayName}, estimasi $totalFmt?".format(Locale.US, event.weightGrams)
+                    "${bestPrice.item.displayName} $weightFmt, estimasi $totalFmt."
                 } else {
-                    "Detected %.1f grams. Is this ${bestPrice.item.displayName}, estimated $totalFmt?".format(Locale.US, event.weightGrams)
+                    "${bestPrice.item.displayName} $weightFmt, estimated $totalFmt."
                 },
             )
+        }
+
+        val vesselCtx = event.containerContext
+        val body = when {
+            vesselCtx != null -> if (isId) {
+                "Neto di ${vesselCtx.name}. Sedang menimbang apa?"
+            } else {
+                "Net in ${vesselCtx.name}. What are you weighing?"
+            }
+            event.hasSavedContainers -> if (isId) {
+                "Sedang menimbang apa? Pilih barang atau tentukan wadah."
+            } else {
+                "What are you weighing? Choose an item or select a vessel."
+            }
+            else -> if (isId) {
+                "Sedang menimbang apa? Pilih barang atau simpan sebagai wadah."
+            } else {
+                "What are you weighing? Choose an item or save as a vessel."
+            }
+        }
+        val chips = buildList {
+            add(QuickActionChip("pick_item", if (isId) "Pilih Barang" else "Pick Item", "OPEN_ITEM_PICKER", isPrimary = true))
+            if (event.containerContext == null) {
+                add(QuickActionChip("pick_vessel", if (isId) "Pilih Wadah" else "Pick Vessel", "OPEN_VESSEL_PICKER"))
+                add(QuickActionChip("tare0", "Tare", "TARE_ZERO"))
+            }
+            add(QuickActionChip("dismiss", if (isId) "Tutup" else "Dismiss", "DISMISS"))
         }
 
         return ProactiveCard(
             id = idGen.getAndIncrement(),
             kind = "UNKNOWN_ITEM",
-            title = if (isId) "Terdeteksi %.1f g$tempStr".format(Locale.US, event.weightGrams) else "Detected %.1f g$tempStr".format(Locale.US, event.weightGrams),
-            body = if (isId) {
-                "Benda stabil$vesselNote. Mau ditimbang sebagai apa?"
-            } else {
-                "Object settled$vesselNote. What are you weighing?"
-            },
-            chips = listOf(
-                QuickActionChip("note", if (isId) "Catat" else "Save Note", "SAVE_NOTE", payloadJson = JSONObject().put("weight_g", event.weightGrams.toDouble()).put("temp_c", event.tempCelsius?.toDouble() ?: JSONObject.NULL).toString(), isPrimary = true),
-                QuickActionChip("vessel", if (isId) "Jadi Wadah" else "Save Vessel", "SAVE_CONTAINER", payloadJson = JSONObject().put("weight_g", event.weightGrams.toDouble()).toString()),
-                QuickActionChip("tare0", "Tare", "TARE_ZERO"),
-                QuickActionChip("dismiss", if (isId) "Tutup" else "Dismiss", "DISMISS"),
-            ),
+            title = if (isId) "Menimbang $weightFmt" else "Weighing $weightFmt",
+            body = body,
+            chips = chips,
             weightGrams = event.weightGrams,
             tempCelsius = event.tempCelsius,
-            speakText = if (isId) "Terdeteksi %.1f gram stabil. Mau ditimbang sebagai apa?".format(Locale.US, event.weightGrams) else "Detected %.1f grams. What are you weighing?".format(Locale.US, event.weightGrams),
+            speakText = if (isId) {
+                "Terdeteksi $weightFmt. Sedang menimbang apa?"
+            } else {
+                "Detected $weightFmt. What are you weighing?"
+            },
         )
     }
 

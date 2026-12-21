@@ -335,6 +335,8 @@ class ScaleProactiveEngine(
             tempCelsius = tempCelsius,
             priceMatches = priceMatches,
             containerContext = activeContainer,
+            hasExplicitItemHint = !activeItemHint.isNullOrBlank(),
+            hasSavedContainers = containers.isNotEmpty(),
         )
     }
 

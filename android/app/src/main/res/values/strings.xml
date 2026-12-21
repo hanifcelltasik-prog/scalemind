@@ -193,4 +193,18 @@
     <string name="snap_ask_ai">Ask AI</string>
     <string name="snap_detail_copied">Snapshot detail copied.</string>
     <string name="snap_tap_hint">Tap row for detail</string>
+    <string name="com_picker_item_title">What are you weighing?</string>
+    <string name="com_picker_item_net">Net weight: %1$s</string>
+    <string name="com_picker_item_recent">Last used</string>
+    <string name="com_picker_vessel_title">Choose Vessel / Tare</string>
+    <string name="com_picker_vessel_gross">Scale reading: %1$s</string>
+    <string name="com_picker_vessel_deduct">Deduct (-%1$s → %2$s net)</string>
+    <string name="com_picker_vessel_tare_empty">Tare Empty</string>
+    <string name="com_picker_vessel_save_live">Save %1$s as New Vessel</string>
+    <string name="com_picker_vessel_manual_tare">Tare to 0.0 g</string>
+    <string name="com_picker_vessel_clear_virtual">Clear Vessel Deduction</string>
+    <string name="com_virtual_vessel_badge">Deducted: %1$s (-%2$s) · Gross %3$s</string>
+    <string name="com_btn_vessel">Vessel</string>
+    <string name="com_btn_it_is_item">It\'s an Item</string>
+    <string name="com_unselected_prompt">What are you weighing? Pick an item below.</string>
 </resources>

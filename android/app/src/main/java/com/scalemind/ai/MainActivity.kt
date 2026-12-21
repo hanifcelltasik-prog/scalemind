@@ -249,6 +249,11 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
     var flowSamples by remember { mutableStateOf<List<Float>>(emptyList()) }
     var cartItems by remember { mutableStateOf<List<CommerceCartItem>>(emptyList()) }
     var cartIdGen by rememberSaveable { mutableLongStateOf(1L) }
+    var commerceSelectedItemId by rememberSaveable { mutableLongStateOf(0L) }
+    var lastUsedCommerceItemName by rememberSaveable { mutableStateOf<String?>(null) }
+    var virtualVessel by remember { mutableStateOf<ContainerProfileInfo?>(null) }
+    var showCommerceItemPicker by rememberSaveable { mutableStateOf(false) }
+    var showCommerceVesselPicker by rememberSaveable { mutableStateOf(false) }
     val flowEstimator = remember { FlowRateEstimator(0.05f) }
 
     LaunchedEffect(snapshotFeedback) {
@@ -265,9 +270,40 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
     val displayWeight = if (isHeld) heldWeight else liveWeight
     val isThermalAlert = liveTemp != null && liveTemp >= settings.thermalAlertThresholdC
 
+    // Effective Commerce net weight: physical tare takes priority; virtual vessel deducts only when activeContainer == null.
+    val commerceNetWeightGrams = remember(isConnected, liveWeight, activeContainer, virtualVessel) {
+        val vv = virtualVessel
+        if (isConnected && activeContainer == null && vv != null) {
+            (liveWeight - vv.tareWeightGrams).coerceAtLeast(0f)
+        } else {
+            liveWeight
+        }
+    }
+
+    // Keep hoisted commerce selection & virtual vessel valid against deletions, physical tare, and empty pan.
+    LaunchedEffect(itemPrices) {
+        if (commerceSelectedItemId != 0L && itemPrices.none { it.id == commerceSelectedItemId }) {
+            commerceSelectedItemId = 0L
+            app.proactiveEngine.activeItemHint = null
+        }
+    }
+    LaunchedEffect(activeContainer) {
+        if (activeContainer != null) {
+            virtualVessel = null
+        }
+    }
+    LaunchedEffect(isConnected, isStable, liveWeight) {
+        val vv = virtualVessel
+        if (!isConnected) {
+            virtualVessel = null
+        } else if (vv != null && isStable && (liveWeight < 5.0f || liveWeight < vv.tareWeightGrams - 5.0f)) {
+            virtualVessel = null
+        }
+    }
+
     // Detect if a saved vessel is sitting UN-TARED on the scale (real-time live weight!)
-    val unlockedContainerHint = remember(isConnected, liveWeight, activeContainer, containers) {
-        if (isConnected && activeContainer == null) {
+    val unlockedContainerHint = remember(isConnected, liveWeight, activeContainer, virtualVessel, containers) {
+        if (isConnected && activeContainer == null && virtualVessel == null) {
             app.proactiveEngine.detectUnLockedContainerHint(liveWeight)
         } else {
             null
@@ -388,6 +424,7 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
             if (ok) {
                 flowEstimator.reset()
                 flowRateGs = 0f
+                virtualVessel = null
                 app.beepEngine.reset()
                 emitBeep(ScaleBeepEvent.TARE_OK)
                 if (container != null) {
@@ -421,6 +458,16 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
         val payload = runCatching { JSONObject(chip.payloadJson) }.getOrDefault(JSONObject())
         when (chip.actionType) {
             "DISMISS" -> app.agentController.dismissProactiveCard()
+            "OPEN_ITEM_PICKER" -> {
+                app.agentController.dismissProactiveCard()
+                activeTab = MainTab.COMMERCE
+                showCommerceItemPicker = true
+            }
+            "OPEN_VESSEL_PICKER" -> {
+                app.agentController.dismissProactiveCard()
+                activeTab = MainTab.COMMERCE
+                showCommerceVesselPicker = true
+            }
             "TARE_ZERO" -> {
                 app.agentController.dismissProactiveCard()
                 performTareVerified(null, 0f)
@@ -448,7 +495,9 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
                 val weightG = payload.optDouble("weight_g", liveWeight.toDouble()).toFloat()
                 val tempC = if (payload.has("temp_c") && !payload.isNull("temp_c")) payload.optDouble("temp_c").toFloat() else null
                 val fmt = ContainerAndPriceMatcher.formatCurrency(total, currency)
-                app.proactiveEngine.activeItemHint = name
+                lastUsedCommerceItemName = name
+                commerceSelectedItemId = 0L
+                app.proactiveEngine.activeItemHint = null
                 if (activeTab == MainTab.COMMERCE) {
                     cartItems = cartItems + CommerceCartItem(cartIdGen++, name, weightG, total, currency)
                 }
@@ -809,9 +858,14 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
                         nowMs = now,
                     )
                     events.forEach { ev ->
-                        // Always clear activeContainer lock if vessel was physically lifted off the scale
-                        if (ev is ProactiveEvent.ObjectRemoved && ev.containerRemoved) {
-                            app.agentController.setActiveContainer(null)
+                        // Always clear container lock & reset explicit selection when load is removed
+                        if (ev is ProactiveEvent.ObjectRemoved) {
+                            if (ev.containerRemoved) {
+                                app.agentController.setActiveContainer(null)
+                            }
+                            virtualVessel = null
+                            commerceSelectedItemId = 0L
+                            app.proactiveEngine.activeItemHint = null
                         }
                         // Safety-critical thermal alerts ALWAYS cross clusters
                         if (ev is ProactiveEvent.ThermalChange && ev.level == ThermalLevel.CRITICAL) {
@@ -861,6 +915,9 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
             flowEstimator.reset()
             app.proactiveEngine.reset()
             app.beepEngine.reset()
+            virtualVessel = null
+            commerceSelectedItemId = 0L
+            app.proactiveEngine.activeItemHint = null
             app.agentController.setActiveContainer(null)
             flowRateGs = 0f
             flowSamples = emptyList()
@@ -1370,19 +1427,56 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
 
                     MainTab.COMMERCE -> CommerceScreen(
                         isScaleConnected = isConnected,
-                        liveNetWeightGrams = liveWeight,
+                        liveNetWeightGrams = commerceNetWeightGrams,
                         liveRawWeightGrams = liveWeight,
                         unitSymbol = "g",
                         activeContainer = activeContainer,
+                        virtualVessel = virtualVessel,
                         unlockedContainerHint = unlockedContainerHint,
+                        selectedItemId = commerceSelectedItemId,
+                        lastUsedItemName = lastUsedCommerceItemName,
+                        showItemPickerSheet = showCommerceItemPicker,
+                        showVesselPickerSheet = showCommerceVesselPicker,
                         itemPrices = itemPrices,
                         containers = containers,
                         cartItems = cartItems,
                         priceLogs = priceLogs,
                         priceLogTotalCount = priceTotalCount,
-                        onSelectItemHint = { item ->
-                            app.proactiveEngine.activeItemHint = item.displayName
+                        onSelectItem = { item ->
+                            commerceSelectedItemId = item?.id ?: 0L
+                            app.proactiveEngine.activeItemHint = item?.displayName
+                            if (item != null) {
+                                lastUsedCommerceItemName = item.displayName
+                                if (isConnected && isStable) {
+                                    app.proactiveEngine.forceEvaluateCurrent(
+                                        weightGrams = commerceNetWeightGrams,
+                                        tempCelsius = liveTemp,
+                                        isStable = true,
+                                        flowRateGs = flowRateGs,
+                                    )?.let { ev ->
+                                        if (ClusterEventPolicy.isEventAllowed(AppCluster.COMMERCE, ev)) {
+                                            ProactiveCardBuilder.build(ev, DynamicLocaleManager.isIndonesian())?.let { card ->
+                                                app.agentController.presentProactiveCard(card)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         },
+                        onSelectVirtualVessel = { vessel ->
+                            virtualVessel = vessel
+                            if (vessel != null && isConnected) {
+                                val netG = (liveWeight - vessel.tareWeightGrams).coerceAtLeast(0f)
+                                val msg = if (DynamicLocaleManager.isIndonesian()) {
+                                    "Potong wadah '${vessel.name}' (-${ScaleFormatting.formatCommerceWeight(vessel.tareWeightGrams)}) → Neto ${ScaleFormatting.formatCommerceWeight(netG)}"
+                                } else {
+                                    "Deducted '${vessel.name}' (-${ScaleFormatting.formatCommerceWeight(vessel.tareWeightGrams)}) → Net ${ScaleFormatting.formatCommerceWeight(netG)}"
+                                }
+                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        onSetItemPickerVisible = { showCommerceItemPicker = it },
+                        onSetVesselPickerVisible = { showCommerceVesselPicker = it },
                         onCopyPriceHistory = {
                             val isId = DynamicLocaleManager.isIndonesian()
                             val effTotal = maxOf(priceTotalCount, priceLogs.size)
@@ -1410,7 +1504,10 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
                         },
                         onAddCartItem = { name, w, total, curr ->
                             cartItems = cartItems + CommerceCartItem(cartIdGen++, name, w, total, curr)
-                            app.proactiveEngine.activeItemHint = name
+                            lastUsedCommerceItemName = name
+                            commerceSelectedItemId = 0L
+                            app.proactiveEngine.activeItemHint = null
+                            app.agentController.dismissProactiveCard()
                         },
                         onRemoveCartItem = { id ->
                             cartItems = cartItems.filterNot { it.id == id }

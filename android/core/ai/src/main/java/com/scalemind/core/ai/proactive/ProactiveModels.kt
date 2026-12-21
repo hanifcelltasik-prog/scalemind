@@ -119,6 +119,8 @@ sealed interface ProactiveEvent {
         val tempCelsius: Float?,
         val priceMatches: List<PriceEstimate>,
         val containerContext: ContainerProfileInfo?,
+        val hasExplicitItemHint: Boolean = false,
+        val hasSavedContainers: Boolean = false,
     ) : ProactiveEvent
 
     data class ObjectRemoved(

@@ -78,13 +78,21 @@ fun CommerceScreen(
     liveRawWeightGrams: Float = liveNetWeightGrams,
     unitSymbol: String,
     activeContainer: ContainerProfileInfo?,
+    virtualVessel: ContainerProfileInfo? = null,
     unlockedContainerHint: ContainerProfileInfo? = null,
+    selectedItemId: Long = 0L,
+    lastUsedItemName: String? = null,
+    showItemPickerSheet: Boolean = false,
+    showVesselPickerSheet: Boolean = false,
     itemPrices: List<ItemPriceInfo>,
     containers: List<ContainerProfileInfo>,
     cartItems: List<CommerceCartItem>,
     priceLogs: List<MeasurementLogEntity> = emptyList(),
     priceLogTotalCount: Int = priceLogs.size,
-    onSelectItemHint: (ItemPriceInfo) -> Unit = {},
+    onSelectItem: (ItemPriceInfo?) -> Unit = {},
+    onSelectVirtualVessel: (ContainerProfileInfo?) -> Unit = {},
+    onSetItemPickerVisible: (Boolean) -> Unit = {},
+    onSetVesselPickerVisible: (Boolean) -> Unit = {},
     onAddCartItem: (itemName: String, weightGrams: Float, totalAmount: Long, currency: String) -> Unit,
     onRemoveCartItem: (Long) -> Unit,
     onClearCart: () -> Unit,
@@ -130,12 +138,18 @@ fun CommerceScreen(
             0 -> LivePosView(
                 isScaleConnected = isScaleConnected,
                 liveNetWeightGrams = liveNetWeightGrams,
-                unitSymbol = unitSymbol,
+                liveRawWeightGrams = liveRawWeightGrams,
                 activeContainer = activeContainer,
+                virtualVessel = virtualVessel,
                 unlockedContainerHint = unlockedContainerHint,
+                selectedItemId = selectedItemId,
+                lastUsedItemName = lastUsedItemName,
                 itemPrices = itemPrices,
                 cartItems = cartItems,
-                onSelectItemHint = onSelectItemHint,
+                onSelectItem = onSelectItem,
+                onClearVirtualVessel = { onSelectVirtualVessel(null) },
+                onOpenVesselPicker = { onSetVesselPickerVisible(true) },
+                onOpenItemPicker = { onSetItemPickerVisible(true) },
                 onManualTare = onManualTare,
                 onTareWithContainer = onTareWithContainer,
                 onAddCartItem = onAddCartItem,
@@ -337,6 +351,44 @@ fun CommerceScreen(
             }
         }
     }
+
+    if (showItemPickerSheet) {
+        CommerceItemPickerSheet(
+            netWeightGrams = liveNetWeightGrams,
+            vesselLabel = activeContainer?.name ?: virtualVessel?.name,
+            itemPrices = itemPrices,
+            lastUsedItemName = lastUsedItemName,
+            onPickItem = { picked -> onSelectItem(picked) },
+            onAddNewPrice = {
+                editingPrice = null
+                showPriceSheet = true
+            },
+            onDismiss = { onSetItemPickerVisible(false) },
+        )
+    }
+
+    if (showVesselPickerSheet) {
+        CommerceVesselPickerSheet(
+            isScaleConnected = isScaleConnected,
+            liveRawWeightGrams = liveRawWeightGrams,
+            containers = containers,
+            virtualVessel = virtualVessel,
+            onApplyVirtualVessel = { vessel ->
+                onSelectVirtualVessel(vessel)
+                if (selectedItemId <= 0L) {
+                    onSetItemPickerVisible(true)
+                }
+            },
+            onClearVirtualVessel = { onSelectVirtualVessel(null) },
+            onTarePhysicalVessel = onTareWithContainer,
+            onManualTareZero = onManualTare,
+            onSaveLiveAsVessel = {
+                editingVessel = null
+                showVesselSheet = true
+            },
+            onDismiss = { onSetVesselPickerVisible(false) },
+        )
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -344,12 +396,18 @@ fun CommerceScreen(
 private fun LivePosView(
     isScaleConnected: Boolean,
     liveNetWeightGrams: Float,
-    unitSymbol: String,
+    liveRawWeightGrams: Float,
     activeContainer: ContainerProfileInfo?,
+    virtualVessel: ContainerProfileInfo?,
     unlockedContainerHint: ContainerProfileInfo?,
+    selectedItemId: Long,
+    lastUsedItemName: String?,
     itemPrices: List<ItemPriceInfo>,
     cartItems: List<CommerceCartItem>,
-    onSelectItemHint: (ItemPriceInfo) -> Unit,
+    onSelectItem: (ItemPriceInfo?) -> Unit,
+    onClearVirtualVessel: () -> Unit,
+    onOpenVesselPicker: () -> Unit,
+    onOpenItemPicker: () -> Unit,
     onManualTare: () -> Unit,
     onTareWithContainer: (ContainerProfileInfo) -> Unit,
     onAddCartItem: (String, Float, Long, String) -> Unit,
@@ -363,7 +421,6 @@ private fun LivePosView(
 ) {
     val colors = LocalSkeuoColors.current
     var search by rememberSaveable { mutableStateOf("") }
-    var selectedItemId by rememberSaveable { mutableLongStateOf(0L) }
     var armedCartDeleteId by remember { mutableLongStateOf(-1L) }
 
     LaunchedEffect(armedCartDeleteId) {
@@ -373,22 +430,18 @@ private fun LivePosView(
         }
     }
 
-    // Keep selectedItemId valid when items are deleted
-    LaunchedEffect(itemPrices) {
-        if (selectedItemId != 0L && itemPrices.none { it.id == selectedItemId }) {
-            selectedItemId = itemPrices.firstOrNull()?.id ?: 0L
-        }
-    }
-
+    // Never silently auto-select the first item (e.g., Jeruk)! Wait for explicit user selection.
     val selectedItem = remember(itemPrices, selectedItemId) {
-        itemPrices.firstOrNull { it.id == selectedItemId } ?: itemPrices.firstOrNull()
+        if (selectedItemId <= 0L) null else itemPrices.firstOrNull { it.id == selectedItemId }
     }
     val estimate = remember(selectedItem, liveNetWeightGrams) {
         selectedItem?.let { ContainerAndPriceMatcher.estimatePrice(liveNetWeightGrams.coerceAtLeast(0f), it) }
     }
-    val filteredItems = remember(itemPrices, search) {
+    val filteredItems = remember(itemPrices, search, lastUsedItemName) {
         val q = search.trim().lowercase(Locale.US)
-        if (q.isEmpty()) itemPrices else itemPrices.filter { it.displayName.lowercase(Locale.US).contains(q) }
+        val list = if (q.isEmpty()) itemPrices else itemPrices.filter { it.displayName.lowercase(Locale.US).contains(q) }
+        val lastNorm = lastUsedItemName?.trim()?.lowercase(Locale.US).orEmpty()
+        if (lastNorm.isEmpty()) list else list.sortedByDescending { it.displayName.lowercase(Locale.US) == lastNorm }
     }
     val cartSubtotal = remember(cartItems) { cartItems.sumOf { it.totalAmount } }
 
@@ -397,7 +450,7 @@ private fun LivePosView(
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         // Inline smart warning if a saved vessel is sitting UN-TARED on the scale!
-        if (isScaleConnected && activeContainer == null && unlockedContainerHint != null) {
+        if (isScaleConnected && activeContainer == null && virtualVessel == null && unlockedContainerHint != null) {
             item {
                 Column(
                     modifier = Modifier
@@ -417,15 +470,30 @@ private fun LivePosView(
                             modifier = Modifier.weight(1f),
                         )
                     }
-                    SkeuoTactileButton(
-                        label = "${stringResource(R.string.com_tare_now)} ${unlockedContainerHint.name}",
-                        icon = SkeuoIcons.Tare,
-                        selected = true,
-                        accentColor = colors.ledAmberThermal,
-                        height = 36.dp,
-                        onClick = { onTareWithContainer(unlockedContainerHint) },
+                    Row(
                         modifier = Modifier.fillMaxWidth(),
-                    )
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        SkeuoTactileButton(
+                            label = "${stringResource(R.string.com_tare_now)} ${unlockedContainerHint.name}",
+                            icon = SkeuoIcons.Tare,
+                            selected = true,
+                            accentColor = colors.ledAmberThermal,
+                            height = 36.dp,
+                            horizontalPadding = 8.dp,
+                            onClick = { onTareWithContainer(unlockedContainerHint) },
+                            modifier = Modifier.weight(1.2f),
+                        )
+                        SkeuoTactileButton(
+                            label = stringResource(R.string.com_btn_it_is_item),
+                            icon = SkeuoIcons.Tag,
+                            accentColor = colors.accentCyan,
+                            height = 36.dp,
+                            horizontalPadding = 8.dp,
+                            onClick = onOpenItemPicker,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
                 }
             }
         }
@@ -440,7 +508,7 @@ private fun LivePosView(
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                         modifier = Modifier.weight(1f),
                     ) {
                         Column {
@@ -458,6 +526,19 @@ private fun LivePosView(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
+                            } else if (virtualVessel != null) {
+                                Text(
+                                    text = stringResource(
+                                        R.string.com_virtual_vessel_badge,
+                                        virtualVessel.name,
+                                        ScaleFormatting.formatCommerceWeight(virtualVessel.tareWeightGrams),
+                                        ScaleFormatting.formatCommerceWeight(liveRawWeightGrams),
+                                    ),
+                                    style = SkeuoTypography.microLabel,
+                                    color = colors.cyanText,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
                             }
                         }
                         if (isScaleConnected) {
@@ -468,12 +549,20 @@ private fun LivePosView(
                                 accentColor = colors.ledEmeraldActive,
                                 size = 34.dp,
                             )
+                            SkeuoIconButton(
+                                icon = SkeuoIcons.Vessel,
+                                contentDescription = stringResource(R.string.com_btn_vessel),
+                                onClick = onOpenVesselPicker,
+                                selected = virtualVessel != null || activeContainer != null,
+                                accentColor = colors.accentCyan,
+                                size = 34.dp,
+                            )
                         }
                     }
                     Text(
                         text = estimate?.let { ContainerAndPriceMatcher.formatCurrency(it.estimatedTotal, it.item.currency) } ?: "Rp 0",
                         style = SkeuoTypography.readoutSecondary.copy(fontSize = 24.sp, fontWeight = FontWeight.Bold),
-                        color = colors.emeraldText,
+                        color = if (selectedItem != null) colors.emeraldText else colors.labelEngraved,
                         maxLines = 1,
                     )
                 }
@@ -482,10 +571,10 @@ private fun LivePosView(
                     text = if (selectedItem != null) {
                         "${selectedItem.displayName} · ${ContainerAndPriceMatcher.formatCurrency(selectedItem.pricePerBaseUnit, selectedItem.currency)}/${selectedItem.baseUnitLabel}"
                     } else {
-                        stringResource(R.string.com_select_item_hint)
+                        stringResource(R.string.com_unselected_prompt)
                     },
                     style = SkeuoTypography.body.copy(fontSize = 13.sp),
-                    color = colors.labelEngraved,
+                    color = if (selectedItem != null) colors.labelEngraved else colors.amberText,
                 )
                 Spacer(Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -496,16 +585,29 @@ private fun LivePosView(
                             onClick = onClearActiveContainer,
                             size = 44.dp,
                         )
+                    } else if (virtualVessel != null) {
+                        SkeuoIconButton(
+                            icon = SkeuoIcons.Close,
+                            contentDescription = stringResource(R.string.com_picker_vessel_clear_virtual),
+                            onClick = onClearVirtualVessel,
+                            size = 44.dp,
+                        )
                     }
                     SkeuoTactileButton(
-                        label = stringResource(R.string.com_add_to_cart),
-                        icon = SkeuoIcons.Plus,
+                        label = if (selectedItem != null) stringResource(R.string.com_add_to_cart) else stringResource(R.string.com_btn_it_is_item),
+                        icon = if (selectedItem != null) SkeuoIcons.Plus else SkeuoIcons.Tag,
                         selected = true,
-                        enabled = isScaleConnected && selectedItem != null && liveNetWeightGrams > 0.5f && estimate != null,
-                        accentColor = colors.ledEmeraldActive,
+                        enabled = if (selectedItem != null) {
+                            isScaleConnected && liveNetWeightGrams > 0.5f && estimate != null
+                        } else {
+                            true
+                        },
+                        accentColor = if (selectedItem != null) colors.ledEmeraldActive else colors.accentCyan,
                         onClick = {
                             if (selectedItem != null && estimate != null) {
                                 onAddCartItem(selectedItem.displayName, liveNetWeightGrams, estimate.estimatedTotal, selectedItem.currency)
+                            } else {
+                                onOpenItemPicker()
                             }
                         },
                         modifier = Modifier.weight(1f),
@@ -548,14 +650,14 @@ private fun LivePosView(
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     filteredItems.forEach { item ->
+                        val isSelected = selectedItem?.id == item.id
                         SkeuoChip(
                             label = item.displayName,
                             icon = SkeuoIcons.Tag,
-                            selected = selectedItem?.id == item.id,
+                            selected = isSelected,
                             accentColor = colors.ledEmeraldActive,
                             onClick = {
-                                selectedItemId = item.id
-                                onSelectItemHint(item)
+                                if (isSelected) onSelectItem(null) else onSelectItem(item)
                             },
                         )
                     }
