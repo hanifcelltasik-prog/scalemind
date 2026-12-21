@@ -508,9 +508,9 @@ internal fun MemoryPanel(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "${if (m.pinned) "★ " else ""}${m.key}  [${m.source}]",
+                                text = "${m.key}  [${m.source}]",
                                 style = SkeuoTypography.microLabel,
-                                color = if (m.pinned) colors.ledAmberThermal else colors.accentCyan,
+                                color = if (m.pinned) colors.amberText else colors.cyanText,
                             )
                             Spacer(Modifier.height(2.dp))
                             Text(
@@ -727,7 +727,7 @@ internal fun NotesPanel(
                         n.tempCelsius?.let { add(String.format(Locale.US, "%.1f°C", it)) }
                     }.joinToString(" • ")
                     Text(
-                        text = "${if (n.pinned) "★ " else ""}${n.title}",
+                        text = n.title,
                         style = SkeuoTypography.body.copy(fontWeight = FontWeight.Bold),
                         color = colors.lcdDigitPrimary,
                     )

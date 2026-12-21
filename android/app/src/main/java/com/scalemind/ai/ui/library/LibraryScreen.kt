@@ -1,0 +1,687 @@
+package com.scalemind.ai.ui.library
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.scalemind.ai.R
+import com.scalemind.core.ai.memory.MemoryItem
+import com.scalemind.core.ai.memory.NoteItem
+import com.scalemind.core.ai.memory.PatternItem
+import com.scalemind.core.ai.offline.OfflineIntentTrainer
+import com.scalemind.core.ai.offline.TrainerStats
+import com.scalemind.core.data.entity.MeasurementLogEntity
+import com.scalemind.core.ui.components.SkeuoChip
+import com.scalemind.core.ui.components.SkeuoIconButton
+import com.scalemind.core.ui.components.SkeuoSectionCard
+import com.scalemind.core.ui.components.SkeuoSectionHeader
+import com.scalemind.core.ui.components.SkeuoSegmentedBar
+import com.scalemind.core.ui.components.SkeuoTactileButton
+import com.scalemind.core.ui.icons.SkeuoIcons
+import com.scalemind.core.ui.theme.LocalSkeuoColors
+import com.scalemind.core.ui.theme.SkeuoTypography
+import java.util.Locale
+
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
+@Composable
+fun LibraryScreen(
+    notes: List<NoteItem>,
+    memories: List<MemoryItem>,
+    patterns: List<PatternItem>,
+    logs: List<MeasurementLogEntity>,
+    isScaleConnected: Boolean,
+    liveWeightLabel: String,
+    liveTempLabel: String?,
+    trainerStats: TrainerStats,
+    availableIntents: List<String>,
+    onSaveNote: (editId: Long?, title: String, body: String, category: String, attachLive: Boolean) -> Unit,
+    onTogglePinNote: (Long, Boolean) -> Unit,
+    onDeleteNote: (Long) -> Unit,
+    onStartRecipe: (NoteItem) -> Unit,
+    onAskAiAboutNote: (NoteItem) -> Unit,
+    onAddMemory: (key: String, content: String, category: String) -> Unit,
+    onTogglePinMemory: (Long, Boolean) -> Unit,
+    onDeleteMemory: (Long) -> Unit,
+    onDeleteLog: (Long) -> Unit,
+    onTeachOfflineAi: (phrase: String, intentName: String) -> Unit,
+    onExportOfflineAi: () -> Unit,
+    onImportOfflineAi: () -> Unit,
+    onResetOfflineAi: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalSkeuoColors.current
+    var subTab by rememberSaveable { mutableIntStateOf(0) }
+    var editingNote by remember { mutableStateOf<NoteItem?>(null) }
+    var showNoteSheet by rememberSaveable { mutableStateOf(false) }
+    var showMemorySheet by rememberSaveable { mutableStateOf(false) }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        SkeuoSegmentedBar(
+            items = listOf(
+                stringResource(R.string.lib_tab_notes),
+                stringResource(R.string.lib_tab_memory),
+                stringResource(R.string.lib_tab_history),
+                stringResource(R.string.lib_tab_brain),
+            ),
+            selectedIndex = subTab,
+            onSelect = { subTab = it },
+        )
+
+        when (subTab) {
+            0 -> NotesClusterView(
+                notes = notes,
+                onCreate = {
+                    editingNote = null
+                    showNoteSheet = true
+                },
+                onEdit = {
+                    editingNote = it
+                    showNoteSheet = true
+                },
+                onTogglePin = onTogglePinNote,
+                onDelete = onDeleteNote,
+                onRunRecipe = onStartRecipe,
+                onAskAi = onAskAiAboutNote,
+                modifier = Modifier.weight(1f),
+            )
+            1 -> MemoryClusterView(
+                memories = memories,
+                patterns = patterns,
+                onOpenAdd = { showMemorySheet = true },
+                onTogglePin = onTogglePinMemory,
+                onDelete = onDeleteMemory,
+                modifier = Modifier.weight(1f),
+            )
+            2 -> HistoryClusterView(
+                logs = logs,
+                onDelete = onDeleteLog,
+                modifier = Modifier.weight(1f),
+            )
+            3 -> BrainClusterView(
+                stats = trainerStats,
+                availableIntents = availableIntents,
+                onTeach = onTeachOfflineAi,
+                onExport = onExportOfflineAi,
+                onImport = onImportOfflineAi,
+                onReset = onResetOfflineAi,
+                modifier = Modifier.weight(1f),
+            )
+        }
+    }
+
+    if (showNoteSheet) {
+        val initial = editingNote
+        var title by rememberSaveable(initial?.id) { mutableStateOf(initial?.title.orEmpty()) }
+        var body by rememberSaveable(initial?.id) { mutableStateOf(initial?.body.orEmpty()) }
+        var cat by rememberSaveable(initial?.id) { mutableStateOf(initial?.category ?: "GENERAL") }
+        var attachLive by rememberSaveable { mutableStateOf(true) }
+
+        ModalBottomSheet(
+            onDismissRequest = { showNoteSheet = false },
+            containerColor = colors.chassisBackground,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    text = if (initial == null) stringResource(R.string.lib_new_note) else stringResource(com.scalemind.feature.assistant.R.string.note_edit_title),
+                    style = SkeuoTypography.cardTitle,
+                    color = colors.lcdDigitPrimary,
+                )
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { title = it },
+                    label = { Text(stringResource(com.scalemind.feature.assistant.R.string.note_title_hint)) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = body,
+                    onValueChange = { body = it },
+                    label = { Text(stringResource(com.scalemind.feature.assistant.R.string.note_body_hint)) },
+                    minLines = 3,
+                    maxLines = 6,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf("GENERAL", "BARISTA", "CULINARY", "RESIN").forEach { c ->
+                        SkeuoChip(label = c, selected = cat == c, onClick = { cat = c })
+                    }
+                }
+                if (initial == null) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = if (isScaleConnected) {
+                                "${stringResource(com.scalemind.feature.assistant.R.string.note_attach_live)} ($liveWeightLabel${liveTempLabel?.let { ", $it" } ?: ""})"
+                            } else {
+                                stringResource(com.scalemind.feature.assistant.R.string.note_attach_live)
+                            },
+                            style = SkeuoTypography.chipLabel,
+                            color = colors.labelEngraved,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Switch(checked = attachLive, onCheckedChange = { attachLive = it })
+                    }
+                }
+                SkeuoTactileButton(
+                    label = stringResource(com.scalemind.feature.assistant.R.string.note_btn_save),
+                    icon = SkeuoIcons.Check,
+                    selected = true,
+                    accentColor = colors.ledEmeraldActive,
+                    onClick = {
+                        if (title.isNotBlank() || body.isNotBlank()) {
+                            onSaveNote(
+                                initial?.id,
+                                title.trim().ifEmpty { body.trim().take(36) },
+                                body.trim().ifEmpty { title.trim() },
+                                cat,
+                                attachLive,
+                            )
+                            showNoteSheet = false
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(16.dp))
+            }
+        }
+    }
+
+    if (showMemorySheet) {
+        var key by rememberSaveable { mutableStateOf("") }
+        var content by rememberSaveable { mutableStateOf("") }
+        var cat by rememberSaveable { mutableStateOf("PREFERENCE") }
+
+        ModalBottomSheet(
+            onDismissRequest = { showMemorySheet = false },
+            containerColor = colors.chassisBackground,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(stringResource(R.string.lib_new_memory), style = SkeuoTypography.cardTitle, color = colors.lcdDigitPrimary)
+                OutlinedTextField(
+                    value = key,
+                    onValueChange = { key = it },
+                    label = { Text(stringResource(com.scalemind.feature.assistant.R.string.mem_key_hint)) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = content,
+                    onValueChange = { content = it },
+                    label = { Text(stringResource(com.scalemind.feature.assistant.R.string.mem_content_hint)) },
+                    maxLines = 3,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf("PREFERENCE", "RECIPE", "HABIT", "CONTEXT").forEach { c ->
+                        SkeuoChip(label = c, selected = cat == c, accentColor = colors.ledAmberThermal, onClick = { cat = c })
+                    }
+                }
+                SkeuoTactileButton(
+                    label = stringResource(com.scalemind.feature.assistant.R.string.mem_btn_save),
+                    icon = SkeuoIcons.Check,
+                    selected = true,
+                    accentColor = colors.ledEmeraldActive,
+                    onClick = {
+                        if (key.isNotBlank() && content.isNotBlank()) {
+                            onAddMemory(key.trim(), content.trim(), cat)
+                            showMemorySheet = false
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(16.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun NotesClusterView(
+    notes: List<NoteItem>,
+    onCreate: () -> Unit,
+    onEdit: (NoteItem) -> Unit,
+    onTogglePin: (Long, Boolean) -> Unit,
+    onDelete: (Long) -> Unit,
+    onRunRecipe: (NoteItem) -> Unit,
+    onAskAi: (NoteItem) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalSkeuoColors.current
+    var search by rememberSaveable { mutableStateOf("") }
+    var filterCat by rememberSaveable { mutableStateOf("ALL") }
+
+    val filtered = remember(notes, search, filterCat) {
+        val q = search.trim().lowercase(Locale.US)
+        notes.filter { n ->
+            (filterCat == "ALL" || n.category.equals(filterCat, ignoreCase = true)) &&
+                (q.isEmpty() || n.title.lowercase(Locale.US).contains(q) || n.body.lowercase(Locale.US).contains(q))
+        }
+    }
+
+    LazyColumn(modifier = modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        item {
+            SkeuoTactileButton(
+                label = stringResource(R.string.lib_new_note),
+                icon = SkeuoIcons.Plus,
+                selected = true,
+                accentColor = colors.ledEmeraldActive,
+                onClick = onCreate,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        item {
+            OutlinedTextField(
+                value = search,
+                onValueChange = { search = it },
+                placeholder = { Text(stringResource(com.scalemind.feature.assistant.R.string.note_search_hint)) },
+                leadingIcon = { Icon(SkeuoIcons.Search, contentDescription = null, tint = colors.labelEngraved, modifier = Modifier.size(18.dp)) },
+                singleLine = true,
+                shape = RoundedCornerShape(12.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = colors.accentCyan,
+                    unfocusedBorderColor = colors.dividerHairline,
+                    focusedContainerColor = colors.surfaceElevated,
+                    unfocusedContainerColor = colors.surfaceElevated,
+                ),
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        item {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                items(listOf("ALL", "GENERAL", "BARISTA", "CULINARY", "RESIN")) { cat ->
+                    SkeuoChip(
+                        label = if (cat == "ALL") stringResource(com.scalemind.feature.assistant.R.string.note_filter_all) else cat,
+                        selected = filterCat == cat,
+                        accentColor = colors.ledAmberThermal,
+                        onClick = { filterCat = cat },
+                    )
+                }
+            }
+        }
+        if (filtered.isEmpty()) {
+            item {
+                SkeuoSectionCard {
+                    Text(stringResource(com.scalemind.feature.assistant.R.string.note_empty), style = SkeuoTypography.body, color = colors.labelEngraved)
+                }
+            }
+        } else {
+            items(filtered, key = { it.id }) { n ->
+                SkeuoSectionCard {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        if (n.pinned) {
+                            Icon(SkeuoIcons.Pin, contentDescription = null, tint = colors.amberText, modifier = Modifier.size(14.dp))
+                        }
+                        Text(
+                            text = n.title,
+                            style = SkeuoTypography.cardTitle,
+                            color = colors.lcdDigitPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    val meta = buildList {
+                        add(n.category)
+                        n.weightGrams?.let { add(String.format(Locale.US, "%.1fg", it)) }
+                        n.tempCelsius?.let { add(String.format(Locale.US, "%.1f°C", it)) }
+                    }.joinToString(" · ")
+                    Text(meta, style = SkeuoTypography.microLabel, color = if (n.pinned) colors.amberText else colors.cyanText)
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = n.body,
+                        style = SkeuoTypography.body,
+                        color = colors.lcdDigitPrimary,
+                        maxLines = 4,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        SkeuoTactileButton(
+                            label = stringResource(R.string.lib_run_recipe),
+                            icon = SkeuoIcons.Play,
+                            selected = true,
+                            accentColor = colors.ledEmeraldActive,
+                            height = 36.dp,
+                            horizontalPadding = 10.dp,
+                            onClick = { onRunRecipe(n) },
+                        )
+                        Spacer(Modifier.weight(1f))
+                        SkeuoIconButton(SkeuoIcons.Assistant, stringResource(com.scalemind.feature.assistant.R.string.note_btn_ask_ai), { onAskAi(n) }, size = 36.dp)
+                        SkeuoIconButton(SkeuoIcons.Edit, stringResource(com.scalemind.feature.assistant.R.string.common_edit), { onEdit(n) }, size = 36.dp)
+                        SkeuoIconButton(
+                            SkeuoIcons.Pin,
+                            stringResource(com.scalemind.feature.assistant.R.string.common_pin),
+                            { onTogglePin(n.id, !n.pinned) },
+                            selected = n.pinned,
+                            accentColor = colors.ledAmberThermal,
+                            size = 36.dp,
+                        )
+                        SkeuoIconButton(
+                            SkeuoIcons.Trash,
+                            stringResource(com.scalemind.feature.assistant.R.string.common_delete),
+                            { onDelete(n.id) },
+                            isDestructive = true,
+                            size = 36.dp,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MemoryClusterView(
+    memories: List<MemoryItem>,
+    patterns: List<PatternItem>,
+    onOpenAdd: () -> Unit,
+    onTogglePin: (Long, Boolean) -> Unit,
+    onDelete: (Long) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalSkeuoColors.current
+    LazyColumn(modifier = modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        item {
+            SkeuoTactileButton(
+                label = stringResource(R.string.lib_new_memory),
+                icon = SkeuoIcons.Plus,
+                selected = true,
+                accentColor = colors.accentCyan,
+                onClick = onOpenAdd,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        item {
+            SkeuoSectionHeader("${stringResource(com.scalemind.feature.assistant.R.string.mem_section_title)} (${memories.size})")
+        }
+        if (memories.isEmpty()) {
+            item {
+                SkeuoSectionCard {
+                    Text(stringResource(com.scalemind.feature.assistant.R.string.mem_empty), style = SkeuoTypography.body, color = colors.labelEngraved)
+                }
+            }
+        } else {
+            items(memories, key = { "m-${it.id}" }) { m ->
+                SkeuoSectionCard {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                if (m.pinned) Icon(SkeuoIcons.Pin, contentDescription = null, tint = colors.amberText, modifier = Modifier.size(13.dp))
+                                Text(
+                                    text = "${m.key} · ${m.source}",
+                                    style = SkeuoTypography.microLabel,
+                                    color = if (m.pinned) colors.amberText else colors.cyanText,
+                                )
+                            }
+                            Spacer(Modifier.height(2.dp))
+                            Text(m.content, style = SkeuoTypography.body, color = colors.lcdDigitPrimary)
+                        }
+                        SkeuoIconButton(
+                            SkeuoIcons.Pin,
+                            stringResource(com.scalemind.feature.assistant.R.string.common_pin),
+                            { onTogglePin(m.id, !m.pinned) },
+                            selected = m.pinned,
+                            accentColor = colors.ledAmberThermal,
+                            size = 36.dp,
+                        )
+                        SkeuoIconButton(
+                            SkeuoIcons.Trash,
+                            stringResource(com.scalemind.feature.assistant.R.string.common_delete),
+                            { onDelete(m.id) },
+                            isDestructive = true,
+                            size = 36.dp,
+                        )
+                    }
+                }
+            }
+        }
+
+        if (patterns.isNotEmpty()) {
+            item {
+                SkeuoSectionHeader("${stringResource(com.scalemind.feature.assistant.R.string.pat_section_title)} (${patterns.size})")
+            }
+            items(patterns, key = { "p-${it.id}" }) { p ->
+                SkeuoSectionCard {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(p.label, style = SkeuoTypography.cardTitle.copy(fontSize = 14.sp), color = colors.lcdDigitPrimary)
+                            val stats = buildList {
+                                add(p.domain)
+                                p.typicalWeightGrams?.let { add(String.format(Locale.US, "~%.1fg", it)) }
+                                p.typicalTempC?.let { add(String.format(Locale.US, "~%.1f°C", it)) }
+                            }.joinToString(" · ")
+                            Text(stats, style = SkeuoTypography.microLabel, color = colors.labelEngraved)
+                        }
+                        Text("${p.sampleCount}x", style = SkeuoTypography.tactileLabel, color = colors.amberText)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HistoryClusterView(
+    logs: List<MeasurementLogEntity>,
+    onDelete: (Long) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalSkeuoColors.current
+    LazyColumn(modifier = modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (logs.isEmpty()) {
+            item {
+                SkeuoSectionCard {
+                    Text(stringResource(R.string.lib_no_history), style = SkeuoTypography.body, color = colors.labelEngraved)
+                }
+            }
+        } else {
+            items(logs, key = { it.id }) { log ->
+                SkeuoSectionCard {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(log.label, style = SkeuoTypography.cardTitle.copy(fontSize = 14.sp), color = colors.lcdDigitPrimary)
+                            Text(
+                                text = buildString {
+                                    append(log.category)
+                                    log.tempCelsius?.let { append(String.format(Locale.US, " · %.1f°C", it)) }
+                                    if (log.note.isNotBlank()) append(" · ${log.note.take(40)}")
+                                },
+                                style = SkeuoTypography.microLabel,
+                                color = colors.labelEngraved,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Text(
+                            text = String.format(Locale.US, "%.2f g", log.weightGrams),
+                            style = SkeuoTypography.tactileLabel,
+                            color = colors.cyanText,
+                        )
+                        SkeuoIconButton(
+                            icon = SkeuoIcons.Trash,
+                            contentDescription = stringResource(com.scalemind.feature.assistant.R.string.common_delete),
+                            onClick = { onDelete(log.id) },
+                            isDestructive = true,
+                            size = 36.dp,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun BrainClusterView(
+    stats: TrainerStats,
+    availableIntents: List<String>,
+    onTeach: (String, String) -> Unit,
+    onExport: () -> Unit,
+    onImport: () -> Unit,
+    onReset: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalSkeuoColors.current
+    var phrase by rememberSaveable { mutableStateOf("") }
+    var chosenIntent by rememberSaveable { mutableStateOf("scale_tare") }
+    val isId = Locale.getDefault().language in listOf("id", "in")
+
+    LazyColumn(modifier = modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        item {
+            SkeuoSectionCard {
+                Text(stringResource(com.scalemind.feature.assistant.R.string.brain_title), style = SkeuoTypography.cardTitle, color = colors.lcdDigitPrimary)
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = stringResource(
+                        com.scalemind.feature.assistant.R.string.brain_stats_fmt,
+                        stats.seedCount,
+                        stats.userCount,
+                        stats.estimatedAccuracyPct,
+                    ),
+                    style = SkeuoTypography.chipLabel,
+                    color = colors.amberText,
+                )
+                Spacer(Modifier.height(8.dp))
+                val track = colors.surfaceMuted
+                val fill = if (stats.estimatedAccuracyPct >= 75f) colors.ledEmeraldActive else colors.ledAmberThermal
+                Canvas(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(10.dp),
+                ) {
+                    drawRoundRect(color = track, cornerRadius = CornerRadius(5.dp.toPx(), 5.dp.toPx()))
+                    val r = (stats.estimatedAccuracyPct / 100f).coerceIn(0f, 1f)
+                    if (r > 0f) {
+                        drawRoundRect(
+                            color = fill,
+                            size = Size(size.width * r, size.height),
+                            cornerRadius = CornerRadius(5.dp.toPx(), 5.dp.toPx()),
+                        )
+                    }
+                }
+            }
+        }
+        item {
+            SkeuoSectionCard {
+                OutlinedTextField(
+                    value = phrase,
+                    onValueChange = { phrase = it },
+                    label = { Text(stringResource(com.scalemind.feature.assistant.R.string.brain_phrase_hint)) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(8.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    availableIntents.forEach { intent ->
+                        SkeuoChip(
+                            label = OfflineIntentTrainer.friendlyIntentLabel(intent, isId),
+                            selected = chosenIntent == intent,
+                            accentColor = colors.ledAmberThermal,
+                            onClick = { chosenIntent = intent },
+                        )
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                SkeuoTactileButton(
+                    label = stringResource(com.scalemind.feature.assistant.R.string.brain_btn_teach),
+                    icon = SkeuoIcons.Brain,
+                    selected = true,
+                    accentColor = colors.ledEmeraldActive,
+                    onClick = {
+                        if (phrase.isNotBlank()) {
+                            onTeach(phrase.trim(), chosenIntent)
+                            phrase = ""
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
+        item {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                SkeuoTactileButton(stringResource(com.scalemind.feature.assistant.R.string.brain_btn_export), icon = SkeuoIcons.Copy, accentColor = colors.accentCyan, onClick = onExport, height = 40.dp)
+                SkeuoTactileButton(stringResource(com.scalemind.feature.assistant.R.string.brain_btn_import), icon = SkeuoIcons.Note, onClick = onImport, height = 40.dp)
+                SkeuoTactileButton(stringResource(com.scalemind.feature.assistant.R.string.brain_btn_reset), icon = SkeuoIcons.Reset, isDestructive = true, onClick = onReset, height = 40.dp)
+            }
+        }
+    }
+}

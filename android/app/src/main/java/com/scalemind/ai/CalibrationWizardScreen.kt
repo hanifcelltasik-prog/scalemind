@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -52,6 +53,7 @@ import com.scalemind.core.ui.components.RecessedBezelBox
 import com.scalemind.core.ui.components.SkeuoLedDot
 import com.scalemind.core.ui.components.SkeuoSectionCard
 import com.scalemind.core.ui.components.SkeuoTactileButton
+import com.scalemind.core.ui.icons.SkeuoIcons
 import com.scalemind.core.ui.settings.ScaleSettingsStore
 import com.scalemind.core.ui.theme.LocalSkeuoColors
 import com.scalemind.core.ui.theme.SkeuoTypography
@@ -1080,18 +1082,30 @@ private fun StatusTabContent(
 @Composable
 private fun StatusBadge(label: String, ok: Boolean, modifier: Modifier = Modifier) {
     val colors = LocalSkeuoColors.current
-    val fg = if (ok) colors.ledEmeraldActive else colors.labelEngraved
+    val tint = if (ok) colors.ledEmeraldActive else colors.labelEngraved
+    val fg = if (ok) colors.emeraldText else colors.labelEngraved
     Box(
         modifier = modifier
-            .background(fg.copy(alpha = 0.14f))
-            .padding(vertical = 4.dp),
+            .background(tint.copy(alpha = 0.14f))
+            .padding(vertical = 4.dp, horizontal = 4.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Text(
-            text = if (ok) "$label ✓" else "$label —",
-            style = SkeuoTypography.microLabel.copy(fontWeight = FontWeight.Bold),
-            color = fg,
-        )
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(
+                text = if (ok) label else "$label —",
+                style = SkeuoTypography.microLabel.copy(fontWeight = FontWeight.Bold),
+                color = fg,
+                maxLines = 1,
+            )
+            if (ok) {
+                Icon(
+                    imageVector = SkeuoIcons.Check,
+                    contentDescription = null,
+                    tint = fg,
+                    modifier = Modifier.height(11.dp).width(11.dp),
+                )
+            }
+        }
     }
 }
 
@@ -1117,12 +1131,13 @@ private fun DiagRow(label: String, value: String, valueColor: Color? = null) {
 private fun ChecklistItem(label: String, checked: Boolean, onToggle: () -> Unit) {
     val colors = LocalSkeuoColors.current
     SkeuoTactileButton(
-        label = if (checked) "✓ $label" else label,
+        label = label,
+        icon = if (checked) SkeuoIcons.Check else null,
         onClick = onToggle,
         selected = checked,
         accentColor = colors.ledEmeraldActive,
         modifier = Modifier.fillMaxWidth(),
-        height = 40.dp,
+        height = 42.dp,
     )
 }
 

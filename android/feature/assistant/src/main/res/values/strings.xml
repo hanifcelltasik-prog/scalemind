@@ -82,4 +82,17 @@
     <string name="brain_btn_export">Copy JSON</string>
     <string name="brain_btn_import">Paste JSON</string>
     <string name="brain_btn_reset">Reset Seed</string>
+    <string name="cmd_sheet_title">Quick Agent Commands</string>
+    <string name="cmd_group_scale">Scale</string>
+    <string name="cmd_group_calc">Formulas</string>
+    <string name="cmd_group_data">Commerce &amp; Library</string>
+    <string name="cmd_list_prices">Saved Prices</string>
+    <string name="cmd_list_vessels">Saved Vessels</string>
+    <string name="cmd_list_notes">List Notes</string>
+    <string name="cmd_list_memories">List Memories</string>
+    <string name="cmd_save_log">Save Log</string>
+    <string name="cmd_bakers">Baker\'s 68%</string>
+    <string name="cmd_resin">Resin 2:1</string>
+    <string name="chat_copy">Copy</string>
+    <string name="chat_copied">Copied</string>
 </resources>

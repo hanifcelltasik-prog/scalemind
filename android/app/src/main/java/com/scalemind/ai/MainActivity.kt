@@ -2,7 +2,9 @@ package com.scalemind.ai
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.os.Bundle
+import androidx.compose.ui.platform.LocalConfiguration
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
@@ -15,11 +17,25 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
+import com.scalemind.ai.ui.commerce.CommerceCartItem
+import com.scalemind.ai.ui.commerce.CommerceScreen
+import com.scalemind.ai.ui.library.LibraryScreen
+import com.scalemind.core.ui.components.BottomNavItem
+import com.scalemind.core.ui.components.SkeuoBottomNavBar
+import com.scalemind.core.ui.components.SkeuoIconButton
+import com.scalemind.core.ui.components.SkeuoLedDot
+import com.scalemind.core.ui.icons.SkeuoIcons
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -74,6 +90,7 @@ import com.scalemind.core.ui.i18n.DynamicLocaleManager
 import com.scalemind.core.ui.i18n.ScaleFormatting
 import com.scalemind.core.ui.theme.LocalSkeuoColors
 import com.scalemind.core.ui.theme.ScaleMindSkeuoTheme
+import com.scalemind.core.ui.theme.SkeuoTypography
 import com.scalemind.feature.assistant.AssistantScreen
 import com.scalemind.feature.assistant.FloatingAgentMiniDock
 import com.scalemind.feature.cockpit.CockpitScreen
@@ -84,7 +101,7 @@ import kotlinx.coroutines.launch
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicReference
 
-private enum class MainTab { ASSISTANT, COCKPIT }
+private enum class MainTab { ASSISTANT, COCKPIT, COMMERCE, LIBRARY }
 
 class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -173,6 +190,9 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
     var timerRunning by rememberSaveable { mutableStateOf(false) }
     var timerElapsedMs by rememberSaveable { mutableLongStateOf(0L) }
     var flowRateGs by remember { mutableFloatStateOf(0f) }
+    var flowSamples by remember { mutableStateOf<List<Float>>(emptyList()) }
+    var cartItems by remember { mutableStateOf<List<CommerceCartItem>>(emptyList()) }
+    var cartIdGen by rememberSaveable { mutableLongStateOf(1L) }
     val flowEstimator = remember { FlowRateEstimator(0.05f) }
 
     val isConnected = connState is ScaleConnectionState.Connected
@@ -424,10 +444,12 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
                     lastUiPushMs = now
                     latestFrame = frame
                     flowRateGs = computedFlow
+                    flowSamples = (flowSamples + computedFlow).takeLast(60)
                 } else if (now - lastUiPushMs >= 250L) {
                     lastUiPushMs = now
                     latestFrame = frame
                     flowRateGs = computedFlow
+                    flowSamples = (flowSamples + computedFlow).takeLast(60)
                 }
             }
         } else {
@@ -435,6 +457,7 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
             app.proactiveEngine.reset()
             app.agentController.setActiveContainer(null)
             flowRateGs = 0f
+            flowSamples = emptyList()
             latestFrame = null
             liveSnapshotRef.updateAndGet {
                 it.copy(connected = false, weightGrams = 0f, tempCelsius = null, isStable = false, flowRateGs = 0f)
@@ -524,49 +547,65 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
             .background(colors.chassisBackground)
             .safeDrawingPadding(),
     ) {
+        val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
         Column(modifier = Modifier.fillMaxSize()) {
-            // Top Instrument Bar
+            // Minimal Top Instrument Bar (compact height in landscape)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    .height(if (isLandscape) 44.dp else 52.dp)
+                    .padding(horizontal = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                SkeuoTactileButton(
-                    label = stringResource(R.string.tab_assistant),
-                    onClick = { activeTab = MainTab.ASSISTANT },
-                    selected = activeTab == MainTab.ASSISTANT,
-                    accentColor = colors.accentCyan,
-                    height = 36.dp,
-                )
-                SkeuoTactileButton(
-                    label = stringResource(R.string.tab_cockpit),
-                    onClick = { activeTab = MainTab.COCKPIT },
-                    selected = activeTab == MainTab.COCKPIT,
-                    accentColor = colors.ledEmeraldActive,
-                    height = 36.dp,
-                )
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { activeTab = MainTab.COCKPIT }
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    SkeuoLedDot(
+                        color = if (isConnected) colors.ledEmeraldActive else colors.ledAmberThermal,
+                        active = true,
+                        size = 8.dp,
+                    )
+                    Text(
+                        text = if (activeTab != MainTab.COCKPIT && isConnected) {
+                            "$formattedWeight ${unit.symbol}"
+                        } else {
+                            "ScaleMind AI"
+                        },
+                        style = SkeuoTypography.cardTitle.copy(fontWeight = FontWeight.Bold),
+                        color = colors.lcdDigitPrimary,
+                    )
+                }
                 Spacer(Modifier.weight(1f))
-                SkeuoTactileButton(
-                    label = stringResource(R.string.bt_label),
+                SkeuoIconButton(
+                    icon = SkeuoIcons.Bluetooth,
+                    contentDescription = stringResource(R.string.bt_label),
                     onClick = {
                         app.transport.refreshBondedDevices()
                         showBt = true
                     },
                     selected = isConnected,
                     accentColor = if (isConnected) colors.ledEmeraldActive else colors.ledAmberThermal,
-                    height = 36.dp,
+                    showBadgeDot = true,
+                    badgeColor = if (isConnected) colors.ledEmeraldActive else colors.ledAmberThermal,
+                    size = 42.dp,
                 )
-                SkeuoTactileButton(
-                    label = stringResource(R.string.cal_label),
+                SkeuoIconButton(
+                    icon = SkeuoIcons.Calibration,
+                    contentDescription = stringResource(R.string.cal_label),
                     onClick = { showCal = true },
-                    height = 36.dp,
+                    size = 42.dp,
                 )
-                SkeuoTactileButton(
-                    label = stringResource(R.string.set_label),
+                SkeuoIconButton(
+                    icon = SkeuoIcons.Settings,
+                    contentDescription = stringResource(R.string.set_label),
                     onClick = { showSettings = true },
-                    height = 36.dp,
+                    size = 42.dp,
                 )
             }
 
@@ -1005,11 +1044,17 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
                             formattedTemp = formattedTemp,
                             isThermalAlert = isThermalAlert,
                             flowRateGs = flowRateGs,
+                            flowSamples = flowSamples,
                             isStable = isStable,
                             isConnected = isConnected,
                             isHeld = isHeld,
                             timerFormatted = timerFormatted,
                             timerRunning = timerRunning,
+                            activeContainerLabel = activeContainer?.let { "${it.name} (${String.format(Locale.US, "%.1fg", it.tareWeightGrams)})" },
+                            onClearActiveContainer = {
+                                app.proactiveEngine.clearActiveContainer()
+                                app.agentController.setActiveContainer(null)
+                            },
                             recentLogs = recentLogs,
                             onTare = {
                                 val prevW = liveSnapshotRef.get().weightGrams
@@ -1069,8 +1114,269 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
                             )
                         }
                     }
+
+                    MainTab.COMMERCE -> CommerceScreen(
+                        isScaleConnected = isConnected,
+                        liveNetWeightGrams = displayWeight,
+                        unitSymbol = unit.symbol,
+                        activeContainer = activeContainer,
+                        itemPrices = itemPrices,
+                        containers = containers,
+                        cartItems = cartItems,
+                        onAddCartItem = { name, w, total, curr ->
+                            cartItems = cartItems + CommerceCartItem(cartIdGen++, name, w, total, curr)
+                        },
+                        onRemoveCartItem = { id ->
+                            cartItems = cartItems.filterNot { it.id == id }
+                        },
+                        onClearCart = { cartItems = emptyList() },
+                        onCommitCartToLog = {
+                            val itemsToSave = cartItems
+                            cartItems = emptyList()
+                            scope.launch(Dispatchers.IO) {
+                                val now = System.currentTimeMillis()
+                                itemsToSave.forEach { row ->
+                                    val fmt = ContainerAndPriceMatcher.formatCurrency(row.totalAmount, row.currency)
+                                    app.database.measurementLogDao().insert(
+                                        MeasurementLogEntity(
+                                            category = "PRICE",
+                                            label = "${row.itemName} ($fmt)",
+                                            weightGrams = row.weightGrams,
+                                            tempCelsius = liveSnapshotRef.get().tempCelsius,
+                                            note = "Niaga session: $fmt",
+                                            loggedAtMs = now,
+                                        ),
+                                    )
+                                }
+                            }
+                            Toast.makeText(
+                                context,
+                                if (DynamicLocaleManager.isIndonesian()) "${itemsToSave.size} item disimpan ke Riwayat." else "${itemsToSave.size} items saved to History.",
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        },
+                        onSaveItemPrice = { name, amount, baseLabel ->
+                            val baseG = when (baseLabel) {
+                                "ons", "100g" -> ContainerAndPriceMatcher.GRAMS_PER_ONS_ID
+                                "g" -> 1f
+                                else -> ContainerAndPriceMatcher.GRAMS_PER_KG
+                            }
+                            val key = PatternLearnerEngine.normalizeKey(name)
+                            val now = System.currentTimeMillis()
+                            scope.launch(Dispatchers.IO) {
+                                val existing = app.database.itemPriceDao().getByKey(key)
+                                app.database.itemPriceDao().upsert(
+                                    ItemPriceEntity(
+                                        id = existing?.id ?: 0,
+                                        itemKey = key,
+                                        displayName = name,
+                                        aliasesCsv = existing?.aliasesCsv.orEmpty(),
+                                        pricePerBaseUnit = amount,
+                                        baseUnitGrams = baseG,
+                                        baseUnitLabel = baseLabel,
+                                        currency = "IDR",
+                                        typicalUnitWeightG = existing?.typicalUnitWeightG,
+                                        useCount = (existing?.useCount ?: 0) + 1,
+                                        updatedAtMs = now,
+                                    ),
+                                )
+                            }
+                        },
+                        onDeleteItemPrice = { id ->
+                            scope.launch(Dispatchers.IO) { app.database.itemPriceDao().deleteById(id) }
+                        },
+                        onSaveContainer = { name ->
+                            val snap = liveSnapshotRef.get()
+                            if (snap.connected && snap.weightGrams >= 5.0f) {
+                                val key = PatternLearnerEngine.normalizeKey(name)
+                                val tol = ContainerAndPriceMatcher.computeToleranceGrams(snap.weightGrams)
+                                val now = System.currentTimeMillis()
+                                scope.launch(Dispatchers.IO) {
+                                    val existing = app.database.containerProfileDao().getByKey(key)
+                                    app.database.containerProfileDao().upsert(
+                                        ContainerProfileEntity(
+                                            id = existing?.id ?: 0,
+                                            containerKey = key,
+                                            name = name,
+                                            tareWeightGrams = snap.weightGrams,
+                                            toleranceGrams = tol,
+                                            autoTareEnabled = existing?.autoTareEnabled ?: false,
+                                            useCount = (existing?.useCount ?: 0) + 1,
+                                            lastUsedMs = now,
+                                            source = "USER",
+                                        ),
+                                    )
+                                }
+                            }
+                        },
+                        onTareWithContainer = { vessel ->
+                            scope.launch { app.transport.sendCommand(ScaleCommand.Tare) }
+                            app.proactiveEngine.onContainerApplied(vessel, liveSnapshotRef.get().weightGrams)
+                            app.agentController.setActiveContainer(vessel)
+                            scope.launch(Dispatchers.IO) {
+                                app.database.containerProfileDao().incrementUse(vessel.id, System.currentTimeMillis())
+                            }
+                        },
+                        onClearActiveContainer = {
+                            app.proactiveEngine.clearActiveContainer()
+                            app.agentController.setActiveContainer(null)
+                        },
+                        onToggleContainerAutoTare = { id, enabled ->
+                            scope.launch(Dispatchers.IO) { app.database.containerProfileDao().updateAutoTare(id, enabled) }
+                        },
+                        onDeleteContainer = { id ->
+                            scope.launch(Dispatchers.IO) { app.database.containerProfileDao().deleteById(id) }
+                        },
+                    )
+
+                    MainTab.LIBRARY -> LibraryScreen(
+                        notes = notes,
+                        memories = memories,
+                        patterns = patterns,
+                        logs = recentLogs,
+                        isScaleConnected = isConnected,
+                        liveWeightLabel = "$formattedWeight ${unit.symbol}",
+                        liveTempLabel = formattedTemp,
+                        trainerStats = trainerStats,
+                        availableIntents = availableIntents,
+                        onSaveNote = { editId, title, body, category, attachLive ->
+                            scope.launch(Dispatchers.IO) {
+                                val now = System.currentTimeMillis()
+                                if (editId != null) {
+                                    app.database.agentNoteDao().update(editId, title, body, category, now)
+                                } else {
+                                    val snap = liveSnapshotRef.get()
+                                    val w = if (attachLive && snap.connected) snap.weightGrams else null
+                                    val t = if (attachLive && snap.connected) snap.tempCelsius else null
+                                    app.database.agentNoteDao().insert(
+                                        AgentNoteEntity(
+                                            title = title,
+                                            body = body,
+                                            category = category,
+                                            weightGrams = w,
+                                            tempCelsius = t,
+                                            pinned = false,
+                                            createdAtMs = now,
+                                            updatedAtMs = now,
+                                        ),
+                                    )
+                                }
+                            }
+                        },
+                        onTogglePinNote = { id, pinned ->
+                            scope.launch(Dispatchers.IO) { app.database.agentNoteDao().updatePin(id, pinned, System.currentTimeMillis()) }
+                        },
+                        onDeleteNote = { id ->
+                            scope.launch(Dispatchers.IO) { app.database.agentNoteDao().deleteById(id) }
+                        },
+                        onStartRecipe = { note ->
+                            val steps = NoteRecipeParser.parseFromNote(note.title, note.body)
+                            val snap = liveSnapshotRef.get()
+                            app.recipeRunner.start(
+                                title = note.title,
+                                steps = steps,
+                                noteId = note.id,
+                                currentWeightG = snap.weightGrams,
+                                isId = DynamicLocaleManager.isIndonesian(),
+                            )
+                            scope.launch(Dispatchers.IO) { app.persistActiveRecipeSession() }
+                            activeTab = MainTab.ASSISTANT
+                        },
+                        onAskAiAboutNote = { note ->
+                            activeTab = MainTab.ASSISTANT
+                            app.agentController.sendText("Berdasarkan catatan '${note.title}': ${note.body}")
+                        },
+                        onAddMemory = { rawKey, content, category ->
+                            scope.launch(Dispatchers.IO) {
+                                val normKey = PatternLearnerEngine.normalizeKey(rawKey)
+                                val existing = app.database.agentMemoryDao().getByKey(normKey)
+                                app.database.agentMemoryDao().upsert(
+                                    AgentMemoryEntity(
+                                        id = existing?.id ?: 0,
+                                        key = normKey,
+                                        category = category,
+                                        content = content,
+                                        confidence = 1.0f,
+                                        source = "USER",
+                                        hitCount = (existing?.hitCount ?: 0) + 1,
+                                        pinned = existing?.pinned ?: true,
+                                        updatedAtMs = System.currentTimeMillis(),
+                                    ),
+                                )
+                                app.agentController.notifyMemoryContextUpdated("$normKey: $content")
+                            }
+                        },
+                        onTogglePinMemory = { id, pinned ->
+                            scope.launch(Dispatchers.IO) { app.database.agentMemoryDao().updatePin(id, pinned, System.currentTimeMillis()) }
+                        },
+                        onDeleteMemory = { id ->
+                            scope.launch(Dispatchers.IO) { app.database.agentMemoryDao().deleteById(id) }
+                        },
+                        onDeleteLog = { id ->
+                            scope.launch(Dispatchers.IO) { app.database.measurementLogDao().deleteById(id) }
+                        },
+                        onTeachOfflineAi = { phrase, intentName ->
+                            scope.launch {
+                                val ok = app.teachOfflineIntent(phrase, intentName)
+                                Toast.makeText(
+                                    context,
+                                    if (ok) {
+                                        if (DynamicLocaleManager.isIndonesian()) "Frasa disimpan & model offline dilatih." else "Phrase saved & model retrained."
+                                    } else {
+                                        if (DynamicLocaleManager.isIndonesian()) "Ditolak kebijakan keamanan." else "Rejected by safety policy."
+                                    },
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                            }
+                        },
+                        onExportOfflineAi = {
+                            val json = app.offlineTrainer.exportUserExamplesJson()
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            cm.setPrimaryClip(ClipData.newPlainText("scalemind_offline_training.json", json))
+                            Toast.makeText(
+                                context,
+                                if (DynamicLocaleManager.isIndonesian()) "Dataset JSON disalin." else "JSON copied.",
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        },
+                        onImportOfflineAi = {
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            val json = cm.primaryClip?.getItemAt(0)?.text?.toString().orEmpty()
+                            scope.launch {
+                                val count = app.importOfflineTrainingJson(json)
+                                Toast.makeText(
+                                    context,
+                                    if (DynamicLocaleManager.isIndonesian()) "$count sampel diimpor." else "$count examples imported.",
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                            }
+                        },
+                        onResetOfflineAi = {
+                            scope.launch {
+                                app.resetOfflineTrainerToSeed()
+                                Toast.makeText(
+                                    context,
+                                    if (DynamicLocaleManager.isIndonesian()) "Model direset ke seed." else "Model reset to seed.",
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                            }
+                        },
+                    )
                 }
             }
+
+            // 4-Cluster Bottom Navigation Bar
+            SkeuoBottomNavBar(
+                items = listOf(
+                    BottomNavItem("assistant", stringResource(R.string.nav_assistant), SkeuoIcons.Assistant),
+                    BottomNavItem("cockpit", stringResource(R.string.nav_cockpit), SkeuoIcons.Gauge),
+                    BottomNavItem("commerce", stringResource(R.string.nav_commerce), SkeuoIcons.Store),
+                    BottomNavItem("library", stringResource(R.string.nav_library), SkeuoIcons.Library),
+                ),
+                selectedIndex = activeTab.ordinal,
+                onSelect = { idx -> activeTab = MainTab.entries[idx] },
+                compact = isLandscape,
+            )
         }
 
         if (showBt) {

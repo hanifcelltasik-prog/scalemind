@@ -16,8 +16,10 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -31,8 +33,11 @@ import com.scalemind.core.scalelink.protocol.ScaleCommand
 import com.scalemind.core.scalelink.transport.DiscoveredScaleDevice
 import com.scalemind.core.scalelink.transport.ScaleConnectionState
 import com.scalemind.core.scalelink.transport.SimulationScenario
+import com.scalemind.core.ui.components.SkeuoIconButton
 import com.scalemind.core.ui.components.SkeuoSectionCard
+import com.scalemind.core.ui.components.SkeuoSegmentedBar
 import com.scalemind.core.ui.components.SkeuoTactileButton
+import com.scalemind.core.ui.icons.SkeuoIcons
 import com.scalemind.core.ui.i18n.DynamicLocaleManager
 import com.scalemind.core.ui.settings.ScaleMindSettings
 import com.scalemind.core.ui.settings.ScaleSettingsStore
@@ -152,222 +157,268 @@ fun SettingsOverlayScreen(
     val selectedBackend = AgentBackendType.fromName(settings.aiBackendName)
     val hasGeminiKey = geminiKey.trim().isNotEmpty()
     val secureStorageOk = credentialStore.isPersistentSecureStorageAvailable
+    var settingsTab by rememberSaveable { mutableIntStateOf(0) }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(colors.chassisBackground)
-            .verticalScroll(rememberScrollState())
             .padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Text(stringResource(R.string.settings_title), style = SkeuoTypography.tactileLabel, color = colors.lcdDigitPrimary)
-            SkeuoTactileButton(stringResource(R.string.settings_close), onClick = onClose, height = 34.dp)
-        }
-
-        SkeuoSectionCard {
-            Text(stringResource(R.string.settings_theme), style = SkeuoTypography.microLabel, color = colors.labelEngraved)
-            Spacer(Modifier.height(6.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                SkeuoTactileButton(
-                    "Silver",
-                    onClick = { settingsStore.setThemeMode(InstrumentThemeMode.DAYLIGHT_SILVER) },
-                    selected = settings.themeMode == InstrumentThemeMode.DAYLIGHT_SILVER,
-                    modifier = Modifier.weight(1f),
-                    height = 36.dp,
-                )
-                SkeuoTactileButton(
-                    "Carbon",
-                    onClick = { settingsStore.setThemeMode(InstrumentThemeMode.DARKROOM_CARBON) },
-                    selected = settings.themeMode == InstrumentThemeMode.DARKROOM_CARBON,
-                    modifier = Modifier.weight(1f),
-                    height = 36.dp,
-                )
-            }
-        }
-
-        SkeuoSectionCard {
-            Text(stringResource(R.string.settings_lang), style = SkeuoTypography.microLabel, color = colors.labelEngraved)
-            Spacer(Modifier.height(6.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                SkeuoTactileButton(
-                    "Indonesia",
-                    onClick = {
-                        DynamicLocaleManager.setLanguage("in")
-                        onLanguageChanged()
-                    },
-                    selected = DynamicLocaleManager.isIndonesian(),
-                    modifier = Modifier.weight(1f),
-                    height = 36.dp,
-                )
-                SkeuoTactileButton(
-                    "English",
-                    onClick = {
-                        DynamicLocaleManager.setLanguage("en")
-                        onLanguageChanged()
-                    },
-                    selected = !DynamicLocaleManager.isIndonesian(),
-                    modifier = Modifier.weight(1f),
-                    height = 36.dp,
-                )
-            }
-        }
-
-        SkeuoSectionCard {
-            Text(stringResource(R.string.settings_ai_section), style = SkeuoTypography.microLabel, color = colors.accentCyan)
-            Spacer(Modifier.height(6.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                listOf(
-                    AgentBackendType.OFFLINE_LOCAL to "OFFLINE",
-                    AgentBackendType.XIAOZHI_WS to "XIAOZHI",
-                    AgentBackendType.GEMINI_LIVE to "GEMINI",
-                ).forEach { (type, lbl) ->
-                    SkeuoTactileButton(
-                        lbl,
-                        onClick = { settingsStore.setAiBackendName(type.name) },
-                        selected = selectedBackend == type,
-                        accentColor = colors.accentCyan,
-                        modifier = Modifier.weight(1f),
-                        height = 36.dp,
-                    )
-                }
-            }
-            Spacer(Modifier.height(8.dp))
-            OutlinedTextField(
-                value = xzUrl,
-                onValueChange = { xzUrl = it },
-                label = { Text(stringResource(R.string.settings_xz_url)) },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            OutlinedTextField(
-                value = xzToken,
-                onValueChange = { xzToken = it },
-                label = { Text(stringResource(R.string.settings_xz_token)) },
-                visualTransformation = PasswordVisualTransformation(),
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            OutlinedTextField(
-                value = geminiKey,
-                onValueChange = { geminiKey = it },
-                label = { Text(stringResource(R.string.settings_gemini_key)) },
-                visualTransformation = PasswordVisualTransformation(),
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            OutlinedTextField(
-                value = geminiModel,
-                onValueChange = { geminiModel = it },
-                label = { Text(stringResource(R.string.settings_gemini_model)) },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Spacer(Modifier.height(4.dp))
-            Text(
-                text = if (hasGeminiKey) {
-                    if (secureStorageOk) stringResource(R.string.settings_key_status_saved)
-                    else stringResource(R.string.settings_key_status_memory)
-                } else {
-                    stringResource(R.string.settings_key_status_empty)
-                },
-                style = SkeuoTypography.microLabel,
-                color = if (hasGeminiKey) colors.ledEmeraldActive else colors.ledAmberThermal,
-            )
-            Spacer(Modifier.height(8.dp))
-            SkeuoTactileButton(
-                label = stringResource(R.string.settings_save_connect),
-                onClick = {
-                    settingsStore.setXiaozhiServerUrl(xzUrl)
-                    settingsStore.setGeminiModel(geminiModel)
-                    credentialStore.setXiaozhiBearerToken(xzToken)
-                    credentialStore.setGeminiApiKey(geminiKey)
-                    onReconnectAgent()
-                    onClose()
-                },
-                selected = true,
-                accentColor = colors.ledEmeraldActive,
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
-
-        SkeuoSectionCard {
-            Text(stringResource(R.string.settings_proactive_section), style = SkeuoTypography.microLabel, color = colors.ledEmeraldActive)
-            Spacer(Modifier.height(4.dp))
-            ToggleRow(stringResource(R.string.settings_proactive_auto), settings.proactiveAutoRespondEnabled) {
-                settingsStore.setProactiveAutoRespondEnabled(it)
-            }
-            ToggleRow(stringResource(R.string.settings_quiet_mode), settings.quietModeEnabled) {
-                settingsStore.setQuietModeEnabled(it)
-            }
-            Spacer(Modifier.height(6.dp))
-            Text(stringResource(R.string.settings_proactive_tts), style = SkeuoTypography.microLabel, color = colors.labelEngraved)
-            Spacer(Modifier.height(4.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                listOf(
-                    "MANUAL" to stringResource(R.string.settings_tts_manual),
-                    "AUTO" to stringResource(R.string.settings_tts_auto),
-                ).forEach { (mode, lbl) ->
-                    SkeuoTactileButton(
-                        lbl,
-                        onClick = { settingsStore.setProactiveTtsMode(mode) },
-                        selected = settings.proactiveTtsMode.equals(mode, ignoreCase = true),
-                        accentColor = colors.accentCyan,
-                        modifier = Modifier.weight(1f),
-                        height = 34.dp,
-                    )
-                }
-            }
-            Spacer(Modifier.height(6.dp))
-            Text(stringResource(R.string.settings_auto_tare_mode), style = SkeuoTypography.microLabel, color = colors.labelEngraved)
-            Spacer(Modifier.height(4.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                listOf(
-                    "OFF" to stringResource(R.string.settings_tare_off),
-                    "CONFIRM" to stringResource(R.string.settings_tare_confirm),
-                    "AUTO" to stringResource(R.string.settings_tare_auto),
-                ).forEach { (mode, lbl) ->
-                    SkeuoTactileButton(
-                        lbl,
-                        onClick = { settingsStore.setAutoTareMode(mode) },
-                        selected = settings.autoTareMode.equals(mode, ignoreCase = true),
-                        accentColor = colors.ledAmberThermal,
-                        modifier = Modifier.weight(1f),
-                        height = 34.dp,
-                    )
-                }
-            }
-        }
-
-        SkeuoSectionCard {
-            ToggleRow(stringResource(R.string.settings_tts), settings.aiTtsReadoutEnabled) { settingsStore.setAiTtsReadoutEnabled(it) }
-            ToggleRow(stringResource(R.string.settings_barge_in), settings.aiBargeInEnabled) { settingsStore.setAiBargeInEnabled(it) }
-            ToggleRow(stringResource(R.string.settings_overlay), settings.aiOverlayEnabled) { settingsStore.setAiOverlayEnabled(it) }
-            ToggleRow(stringResource(R.string.settings_led_sync), settings.ledPulseSyncEnabled) { settingsStore.setLedPulseSyncEnabled(it) }
-            ToggleRow(stringResource(R.string.settings_keep_on), settings.keepScreenOn) { settingsStore.setKeepScreenOn(it) }
-            Spacer(Modifier.height(6.dp))
-            Text(stringResource(R.string.settings_stream_rate), style = SkeuoTypography.microLabel, color = colors.labelEngraved)
-            Spacer(Modifier.height(4.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                listOf(5, 10, 20).forEach { hz ->
-                    SkeuoTactileButton(
-                        "$hz Hz",
-                        onClick = { onSendScaleCommand(ScaleCommand.StreamRate(hz)) },
-                        accentColor = colors.accentCyan,
-                        modifier = Modifier.weight(1f),
-                        height = 34.dp,
-                    )
-                }
-            }
-        }
-
-        SkeuoTactileButton(
-            label = stringResource(R.string.settings_clear_chat),
-            onClick = onClearChat,
-            accentColor = colors.ledCrimsonAlert,
+        Row(
             modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(stringResource(R.string.settings_title), style = SkeuoTypography.cardTitle, color = colors.lcdDigitPrimary)
+            SkeuoIconButton(
+                icon = SkeuoIcons.Close,
+                contentDescription = stringResource(R.string.settings_close),
+                onClick = onClose,
+                size = 40.dp,
+            )
+        }
+
+        SkeuoSegmentedBar(
+            items = listOf(
+                stringResource(R.string.set_tab_general),
+                stringResource(R.string.set_tab_ai),
+                stringResource(R.string.set_tab_proactive),
+            ),
+            selectedIndex = settingsTab,
+            onSelect = { settingsTab = it },
         )
+
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            when (settingsTab) {
+                0 -> {
+                    SkeuoSectionCard {
+                        Text(stringResource(R.string.settings_theme), style = SkeuoTypography.microLabel, color = colors.labelEngraved)
+                        Spacer(Modifier.height(6.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            SkeuoTactileButton(
+                                "Silver",
+                                onClick = { settingsStore.setThemeMode(InstrumentThemeMode.DAYLIGHT_SILVER) },
+                                selected = settings.themeMode == InstrumentThemeMode.DAYLIGHT_SILVER,
+                                modifier = Modifier.weight(1f),
+                                height = 40.dp,
+                            )
+                            SkeuoTactileButton(
+                                "Carbon",
+                                onClick = { settingsStore.setThemeMode(InstrumentThemeMode.DARKROOM_CARBON) },
+                                selected = settings.themeMode == InstrumentThemeMode.DARKROOM_CARBON,
+                                modifier = Modifier.weight(1f),
+                                height = 40.dp,
+                            )
+                        }
+                    }
+
+                    SkeuoSectionCard {
+                        Text(stringResource(R.string.settings_lang), style = SkeuoTypography.microLabel, color = colors.labelEngraved)
+                        Spacer(Modifier.height(6.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            SkeuoTactileButton(
+                                "Indonesia",
+                                onClick = {
+                                    DynamicLocaleManager.setLanguage("in")
+                                    onLanguageChanged()
+                                },
+                                selected = DynamicLocaleManager.isIndonesian(),
+                                modifier = Modifier.weight(1f),
+                                height = 40.dp,
+                            )
+                            SkeuoTactileButton(
+                                "English",
+                                onClick = {
+                                    DynamicLocaleManager.setLanguage("en")
+                                    onLanguageChanged()
+                                },
+                                selected = !DynamicLocaleManager.isIndonesian(),
+                                modifier = Modifier.weight(1f),
+                                height = 40.dp,
+                            )
+                        }
+                    }
+
+                    SkeuoSectionCard {
+                        ToggleRow(stringResource(R.string.settings_overlay), settings.aiOverlayEnabled) { settingsStore.setAiOverlayEnabled(it) }
+                        ToggleRow(stringResource(R.string.settings_keep_on), settings.keepScreenOn) { settingsStore.setKeepScreenOn(it) }
+                        ToggleRow(stringResource(R.string.settings_led_sync), settings.ledPulseSyncEnabled) { settingsStore.setLedPulseSyncEnabled(it) }
+                    }
+                }
+
+                1 -> {
+                    SkeuoSectionCard {
+                        Text(stringResource(R.string.settings_ai_section), style = SkeuoTypography.microLabel, color = colors.cyanText)
+                        Spacer(Modifier.height(6.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                            listOf(
+                                AgentBackendType.OFFLINE_LOCAL to "Offline",
+                                AgentBackendType.XIAOZHI_WS to "XiaoZhi",
+                                AgentBackendType.GEMINI_LIVE to "Gemini",
+                            ).forEach { (type, lbl) ->
+                                SkeuoTactileButton(
+                                    lbl,
+                                    onClick = { settingsStore.setAiBackendName(type.name) },
+                                    selected = selectedBackend == type,
+                                    accentColor = colors.accentCyan,
+                                    modifier = Modifier.weight(1f),
+                                    height = 38.dp,
+                                    horizontalPadding = 6.dp,
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        OutlinedTextField(
+                            value = xzUrl,
+                            onValueChange = { xzUrl = it },
+                            label = { Text(stringResource(R.string.settings_xz_url)) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        OutlinedTextField(
+                            value = xzToken,
+                            onValueChange = { xzToken = it },
+                            label = { Text(stringResource(R.string.settings_xz_token)) },
+                            visualTransformation = PasswordVisualTransformation(),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        OutlinedTextField(
+                            value = geminiKey,
+                            onValueChange = { geminiKey = it },
+                            label = { Text(stringResource(R.string.settings_gemini_key)) },
+                            visualTransformation = PasswordVisualTransformation(),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        OutlinedTextField(
+                            value = geminiModel,
+                            onValueChange = { geminiModel = it },
+                            label = { Text(stringResource(R.string.settings_gemini_model)) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = if (hasGeminiKey) {
+                                if (secureStorageOk) stringResource(R.string.settings_key_status_saved)
+                                else stringResource(R.string.settings_key_status_memory)
+                            } else {
+                                stringResource(R.string.settings_key_status_empty)
+                            },
+                            style = SkeuoTypography.microLabel,
+                            color = if (hasGeminiKey) colors.emeraldText else colors.amberText,
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        SkeuoTactileButton(
+                            label = stringResource(R.string.settings_save_connect),
+                            icon = SkeuoIcons.Check,
+                            onClick = {
+                                settingsStore.setXiaozhiServerUrl(xzUrl)
+                                settingsStore.setGeminiModel(geminiModel)
+                                credentialStore.setXiaozhiBearerToken(xzToken)
+                                credentialStore.setGeminiApiKey(geminiKey)
+                                onReconnectAgent()
+                                onClose()
+                            },
+                            selected = true,
+                            accentColor = colors.ledEmeraldActive,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+
+                    SkeuoSectionCard {
+                        Text(stringResource(R.string.settings_stream_rate), style = SkeuoTypography.microLabel, color = colors.labelEngraved)
+                        Spacer(Modifier.height(6.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                            listOf(5, 10, 20).forEach { hz ->
+                                SkeuoTactileButton(
+                                    "$hz Hz",
+                                    onClick = { onSendScaleCommand(ScaleCommand.StreamRate(hz)) },
+                                    accentColor = colors.accentCyan,
+                                    modifier = Modifier.weight(1f),
+                                    height = 38.dp,
+                                )
+                            }
+                        }
+                    }
+
+                    SkeuoTactileButton(
+                        label = stringResource(R.string.settings_clear_chat),
+                        icon = SkeuoIcons.Trash,
+                        onClick = onClearChat,
+                        isDestructive = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+
+                2 -> {
+                    SkeuoSectionCard {
+                        Text(stringResource(R.string.settings_proactive_section), style = SkeuoTypography.microLabel, color = colors.emeraldText)
+                        Spacer(Modifier.height(4.dp))
+                        ToggleRow(stringResource(R.string.settings_proactive_auto), settings.proactiveAutoRespondEnabled) {
+                            settingsStore.setProactiveAutoRespondEnabled(it)
+                        }
+                        ToggleRow(stringResource(R.string.settings_quiet_mode), settings.quietModeEnabled) {
+                            settingsStore.setQuietModeEnabled(it)
+                        }
+                        ToggleRow(stringResource(R.string.settings_tts), settings.aiTtsReadoutEnabled) {
+                            settingsStore.setAiTtsReadoutEnabled(it)
+                        }
+                        ToggleRow(stringResource(R.string.settings_barge_in), settings.aiBargeInEnabled) {
+                            settingsStore.setAiBargeInEnabled(it)
+                        }
+                    }
+
+                    SkeuoSectionCard {
+                        Text(stringResource(R.string.settings_proactive_tts), style = SkeuoTypography.microLabel, color = colors.labelEngraved)
+                        Spacer(Modifier.height(6.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                            listOf(
+                                "MANUAL" to stringResource(R.string.settings_tts_manual),
+                                "AUTO" to stringResource(R.string.settings_tts_auto),
+                            ).forEach { (mode, lbl) ->
+                                SkeuoTactileButton(
+                                    lbl,
+                                    onClick = { settingsStore.setProactiveTtsMode(mode) },
+                                    selected = settings.proactiveTtsMode.equals(mode, ignoreCase = true),
+                                    accentColor = colors.accentCyan,
+                                    modifier = Modifier.weight(1f),
+                                    height = 38.dp,
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        Text(stringResource(R.string.settings_auto_tare_mode), style = SkeuoTypography.microLabel, color = colors.labelEngraved)
+                        Spacer(Modifier.height(6.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                            listOf(
+                                "OFF" to stringResource(R.string.settings_tare_off),
+                                "CONFIRM" to stringResource(R.string.settings_tare_confirm),
+                                "AUTO" to stringResource(R.string.settings_tare_auto),
+                            ).forEach { (mode, lbl) ->
+                                SkeuoTactileButton(
+                                    lbl,
+                                    onClick = { settingsStore.setAutoTareMode(mode) },
+                                    selected = settings.autoTareMode.equals(mode, ignoreCase = true),
+                                    accentColor = colors.ledAmberThermal,
+                                    modifier = Modifier.weight(1f),
+                                    height = 38.dp,
+                                    horizontalPadding = 6.dp,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

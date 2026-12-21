@@ -82,4 +82,17 @@
     <string name="brain_btn_export">Salin JSON</string>
     <string name="brain_btn_import">Tempel JSON</string>
     <string name="brain_btn_reset">Reset Seed</string>
+    <string name="cmd_sheet_title">Perintah Cepat Agen</string>
+    <string name="cmd_group_scale">Timbangan</string>
+    <string name="cmd_group_calc">Rumus</string>
+    <string name="cmd_group_data">Niaga &amp; Pustaka</string>
+    <string name="cmd_list_prices">Daftar Harga</string>
+    <string name="cmd_list_vessels">Daftar Wadah</string>
+    <string name="cmd_list_notes">Lihat Catatan</string>
+    <string name="cmd_list_memories">Lihat Memori</string>
+    <string name="cmd_save_log">Simpan Log</string>
+    <string name="cmd_bakers">Baker\'s 68%</string>
+    <string name="cmd_resin">Resin 2:1</string>
+    <string name="chat_copy">Salin</string>
+    <string name="chat_copied">Disalin</string>
 </resources>

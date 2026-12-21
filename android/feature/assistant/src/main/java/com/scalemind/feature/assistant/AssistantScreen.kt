@@ -1,24 +1,35 @@
 package com.scalemind.feature.assistant
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.widget.Toast
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
@@ -34,9 +45,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.scalemind.core.ai.contract.AgentBackendType
@@ -54,14 +69,24 @@ import com.scalemind.core.ai.proactive.ProactiveCard
 import com.scalemind.core.ai.proactive.QuickActionChip
 import com.scalemind.core.ai.recipe.RecipeSessionStatus
 import com.scalemind.core.ai.recipe.RecipeUiState
+import com.scalemind.core.ui.components.SkeuoChip
+import com.scalemind.core.ui.components.SkeuoIconButton
+import com.scalemind.core.ui.components.SkeuoLedDot
 import com.scalemind.core.ui.components.SkeuoSectionCard
 import com.scalemind.core.ui.components.SkeuoTactileButton
+import com.scalemind.core.ui.icons.SkeuoIcons
 import com.scalemind.core.ui.theme.LocalSkeuoColors
 import com.scalemind.core.ui.theme.SkeuoTypography
 import kotlinx.coroutines.launch
+import java.util.Locale
 
-private enum class AssistantSubTab { CHAT, MEMORY, NOTES }
-
+/**
+ * Pure Agent Interaction Hub:
+ * Spacious chat feed, adaptive OLED-style Avatar header, FlowRow proactive cards,
+ * docked Recipe HUD (when running), and a slim composer with a [+] Command Sheet
+ * so the agent can still control every domain without cluttering this screen.
+ */
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun AssistantScreen(
     state: AgentState,
@@ -76,35 +101,25 @@ fun AssistantScreen(
     unitSymbol: String,
     formattedTemp: String?,
     isScaleConnected: Boolean,
-    memories: List<MemoryItem> = emptyList(),
-    notes: List<NoteItem> = emptyList(),
-    patterns: List<PatternItem> = emptyList(),
-    itemPrices: List<ItemPriceInfo> = emptyList(),
-    containers: List<ContainerProfileInfo> = emptyList(),
     proactiveCard: ProactiveCard? = null,
     activeContainer: ContainerProfileInfo? = null,
+    recipeState: RecipeUiState = RecipeUiState(),
     onProactiveAction: (QuickActionChip) -> Unit = {},
     onClearActiveContainer: () -> Unit = {},
-    onSaveItemPrice: (displayName: String, price: Long, baseUnitLabel: String) -> Unit = { _, _, _ -> },
-    onDeleteItemPrice: (Long) -> Unit = {},
-    onSaveContainer: (name: String) -> Unit = {},
-    onToggleContainerAutoTare: (Long, Boolean) -> Unit = { _, _ -> },
-    onDeleteContainer: (Long) -> Unit = {},
-    recipeState: RecipeUiState = RecipeUiState(),
-    onStartRecipeFromNote: (NoteItem) -> Unit = {},
     onRecipeControl: (action: String, scaleFactor: Float?) -> Unit = { _, _ -> },
-    trainerStats: TrainerStats = TrainerStats(0, 0, 0, 0, 0f),
-    availableIntents: List<String> = emptyList(),
-    onTeachOfflineAi: (phrase: String, intentName: String) -> Unit = { _, _ -> },
-    onExportOfflineAi: () -> Unit = {},
-    onImportOfflineAi: () -> Unit = {},
-    onResetOfflineAi: () -> Unit = {},
+    onSaveReplyAsNote: (String) -> Unit = {},
     onToggleMic: () -> Unit,
     onAbort: () -> Unit,
     onSendText: (String) -> Unit,
     onResolveConfirmation: (Boolean) -> Unit,
     onReconnectBackend: () -> Unit,
     onDismissError: () -> Unit,
+    // Kept optional for backwards-compatible call sites during transition
+    memories: List<MemoryItem> = emptyList(),
+    notes: List<NoteItem> = emptyList(),
+    patterns: List<PatternItem> = emptyList(),
+    itemPrices: List<ItemPriceInfo> = emptyList(),
+    containers: List<ContainerProfileInfo> = emptyList(),
     onAddMemory: (key: String, content: String, category: String) -> Unit = { _, _, _ -> },
     onTogglePinMemory: (Long, Boolean) -> Unit = { _, _ -> },
     onDeleteMemory: (Long) -> Unit = {},
@@ -112,171 +127,27 @@ fun AssistantScreen(
     onSaveNote: (editId: Long?, title: String, body: String, category: String, attachLive: Boolean) -> Unit = { _, _, _, _, _ -> },
     onTogglePinNote: (Long, Boolean) -> Unit = { _, _ -> },
     onDeleteNote: (Long) -> Unit = {},
+    onSaveItemPrice: (displayName: String, price: Long, baseUnitLabel: String) -> Unit = { _, _, _ -> },
+    onDeleteItemPrice: (Long) -> Unit = {},
+    onSaveContainer: (name: String) -> Unit = {},
+    onToggleContainerAutoTare: (Long, Boolean) -> Unit = { _, _ -> },
+    onDeleteContainer: (Long) -> Unit = {},
+    onStartRecipeFromNote: (NoteItem) -> Unit = {},
+    trainerStats: TrainerStats = TrainerStats(0, 0, 0, 0, 0f),
+    availableIntents: List<String> = emptyList(),
+    onTeachOfflineAi: (phrase: String, intentName: String) -> Unit = { _, _ -> },
+    onExportOfflineAi: () -> Unit = {},
+    onImportOfflineAi: () -> Unit = {},
+    onResetOfflineAi: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalSkeuoColors.current
-    var subTab by rememberSaveable { mutableStateOf(AssistantSubTab.CHAT) }
-
-    Column(modifier = modifier.fillMaxSize()) {
-        // Segmented Sub-Navigation: CHAT | MEMORI | CATATAN
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            SkeuoTactileButton(
-                label = stringResource(R.string.subtab_chat),
-                onClick = { subTab = AssistantSubTab.CHAT },
-                selected = subTab == AssistantSubTab.CHAT,
-                accentColor = colors.accentCyan,
-                height = 32.dp,
-                modifier = Modifier.weight(1f),
-            )
-            SkeuoTactileButton(
-                label = "${stringResource(R.string.subtab_memory)} (${memories.size})",
-                onClick = { subTab = AssistantSubTab.MEMORY },
-                selected = subTab == AssistantSubTab.MEMORY,
-                accentColor = colors.ledAmberThermal,
-                height = 32.dp,
-                modifier = Modifier.weight(1f),
-            )
-            SkeuoTactileButton(
-                label = "${stringResource(R.string.subtab_notes)} (${notes.size})",
-                onClick = { subTab = AssistantSubTab.NOTES },
-                selected = subTab == AssistantSubTab.NOTES,
-                accentColor = colors.ledEmeraldActive,
-                height = 32.dp,
-                modifier = Modifier.weight(1f),
-            )
-        }
-
-        when (subTab) {
-            AssistantSubTab.CHAT -> ChatPanel(
-                state = state,
-                emotion = emotion,
-                backendType = backendType,
-                audioLevel = audioLevel,
-                isMicCapturing = isMicCapturing,
-                transcript = transcript,
-                pendingConfirmation = pendingConfirmation,
-                lastError = lastError,
-                formattedWeight = formattedWeight,
-                unitSymbol = unitSymbol,
-                formattedTemp = formattedTemp,
-                isScaleConnected = isScaleConnected,
-                proactiveCard = proactiveCard,
-                activeContainer = activeContainer,
-                recipeState = recipeState,
-                onRecipeControl = onRecipeControl,
-                onProactiveAction = onProactiveAction,
-                onClearActiveContainer = onClearActiveContainer,
-                onToggleMic = onToggleMic,
-                onAbort = onAbort,
-                onSendText = onSendText,
-                onResolveConfirmation = onResolveConfirmation,
-                onReconnectBackend = onReconnectBackend,
-                onDismissError = onDismissError,
-                onSaveReplyAsNote = { reply ->
-                    val title = reply.trim().split(Regex("\\s+")).take(5).joinToString(" ").take(42)
-                    onSaveNote(null, title.ifEmpty { "AI Note" }, reply.trim(), "GENERAL", true)
-                    subTab = AssistantSubTab.NOTES
-                },
-                onQuickNote = { subTab = AssistantSubTab.NOTES },
-                modifier = Modifier.weight(1f),
-            )
-            AssistantSubTab.MEMORY -> MemoryPanel(
-                memories = memories,
-                patterns = patterns,
-                itemPrices = itemPrices,
-                containers = containers,
-                isScaleConnected = isScaleConnected,
-                liveWeightLabel = "$formattedWeight $unitSymbol",
-                onAddMemory = onAddMemory,
-                onTogglePinMemory = onTogglePinMemory,
-                onDeleteMemory = onDeleteMemory,
-                onRefreshContext = onRefreshContext,
-                onSaveItemPrice = onSaveItemPrice,
-                onDeleteItemPrice = onDeleteItemPrice,
-                onSaveContainer = onSaveContainer,
-                onToggleContainerAutoTare = onToggleContainerAutoTare,
-                onDeleteContainer = onDeleteContainer,
-                trainerStats = trainerStats,
-                availableIntents = availableIntents,
-                onTeachOfflineAi = onTeachOfflineAi,
-                onExportOfflineAi = onExportOfflineAi,
-                onImportOfflineAi = onImportOfflineAi,
-                onResetOfflineAi = onResetOfflineAi,
-                modifier = Modifier.weight(1f),
-            )
-            AssistantSubTab.NOTES -> NotesPanel(
-                notes = notes,
-                isScaleConnected = isScaleConnected,
-                liveWeightLabel = "$formattedWeight $unitSymbol",
-                liveTempLabel = formattedTemp,
-                onSaveNote = onSaveNote,
-                onTogglePinNote = onTogglePinNote,
-                onDeleteNote = onDeleteNote,
-                onStartRecipe = { note ->
-                    onStartRecipeFromNote(note)
-                    subTab = AssistantSubTab.CHAT
-                },
-                onAskAiAboutNote = { note ->
-                    val meta = buildList {
-                        note.weightGrams?.let { add("%.2fg".format(it)) }
-                        note.tempCelsius?.let { add("%.1f°C".format(it)) }
-                    }.joinToString(", ")
-                    val prompt = if (meta.isNotEmpty()) {
-                        "Berdasarkan catatan '${note.title}' ($meta): ${note.body}"
-                    } else {
-                        "Berdasarkan catatan '${note.title}': ${note.body}"
-                    }
-                    subTab = AssistantSubTab.CHAT
-                    onSendText(prompt)
-                },
-                modifier = Modifier.weight(1f),
-            )
-        }
-    }
-}
-
-@Composable
-private fun ChatPanel(
-    state: AgentState,
-    emotion: AgentEmotion,
-    backendType: AgentBackendType,
-    audioLevel: Float,
-    isMicCapturing: Boolean,
-    transcript: List<TranscriptEntry>,
-    pendingConfirmation: PendingToolConfirmation?,
-    lastError: String?,
-    formattedWeight: String,
-    unitSymbol: String,
-    formattedTemp: String?,
-    isScaleConnected: Boolean,
-    proactiveCard: ProactiveCard?,
-    activeContainer: ContainerProfileInfo?,
-    recipeState: RecipeUiState,
-    onRecipeControl: (action: String, scaleFactor: Float?) -> Unit,
-    onProactiveAction: (QuickActionChip) -> Unit,
-    onClearActiveContainer: () -> Unit,
-    onToggleMic: () -> Unit,
-    onAbort: () -> Unit,
-    onSendText: (String) -> Unit,
-    onResolveConfirmation: (Boolean) -> Unit,
-    onReconnectBackend: () -> Unit,
-    onDismissError: () -> Unit,
-    onSaveReplyAsNote: (String) -> Unit,
-    onQuickNote: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val colors = LocalSkeuoColors.current
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var inputText by rememberSaveable { mutableStateOf("") }
+    var showCommandSheet by rememberSaveable { mutableStateOf(false) }
     val listState = rememberLazyListState()
 
-    // Smart auto-scroll: tracks BOTH message count and streaming text growth of the last item,
-    // while respecting the user if they scrolled up to inspect earlier messages.
     val lastTextLen = transcript.lastOrNull()?.text?.length ?: 0
     val isNearBottom by remember {
         derivedStateOf {
@@ -305,460 +176,589 @@ private fun ChatPanel(
         AgentBackendType.XIAOZHI_WS -> stringResource(R.string.backend_xiaozhi)
         AgentBackendType.GEMINI_LIVE -> stringResource(R.string.backend_gemini)
     }
+    val isBusyAudio = isMicCapturing || state == AgentState.SPEAKING || state == AgentState.LISTENING
+    val weightStr = if (isScaleConnected) "$formattedWeight $unitSymbol" else "--.-- $unitSymbol"
 
-    Column(
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
-            .padding(horizontal = 12.dp, vertical = 4.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+            .padding(horizontal = 12.dp, vertical = 6.dp),
     ) {
-        AgentAvatarLcd(
-            state = state,
-            emotion = emotion,
-            audioLevel = audioLevel,
-            statusText = stateLabel,
-            backendLabel = backendLabel,
-            faceHeight = 124.dp,
-        )
+        val isLandscapeSplit = maxWidth >= 560.dp && maxWidth > maxHeight
+        val avatarBlock: @Composable (Boolean, Dp) -> Unit = { vertical, heightDp ->
+            AgentAvatarLcd(
+                state = state,
+                emotion = emotion,
+                audioLevel = audioLevel,
+                statusText = stateLabel,
+                backendLabel = backendLabel,
+                faceHeight = heightDp,
+                formattedWeight = weightStr,
+                formattedTemp = formattedTemp,
+                activeContainerName = activeContainer?.name,
+                verticalMode = vertical,
+                onClearContainer = onClearActiveContainer,
+            )
+        }
 
-        // Compact live sensor strip
-        SkeuoSectionCard {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
+        val chatRightPane: @Composable (Modifier) -> Unit = { paneMod ->
+            Column(
+                modifier = paneMod,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text(
-                    text = if (isScaleConnected) "$formattedWeight $unitSymbol" else "--.-- $unitSymbol",
-                    style = SkeuoTypography.readoutSecondary.copy(fontSize = 20.sp, fontWeight = FontWeight.Bold),
-                    color = if (isScaleConnected) colors.lcdDigitPrimary else colors.labelEngraved,
-                )
-                Text(
-                    text = formattedTemp ?: "--.- °C",
-                    style = SkeuoTypography.tactileLabel.copy(fontSize = 13.sp),
-                    color = if (formattedTemp != null) colors.ledAmberThermal else colors.labelEngraved,
-                )
-            }
-            if (activeContainer != null) {
-                Spacer(Modifier.height(4.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = "${stringResource(R.string.active_container_prefix)} ${activeContainer.name} (%.1fg)".format(activeContainer.tareWeightGrams),
-                        style = SkeuoTypography.microLabel,
-                        color = colors.accentCyan,
-                        modifier = Modifier.weight(1f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = "[x]",
-                        style = SkeuoTypography.microLabel,
-                        color = colors.ledAmberThermal,
-                        modifier = Modifier
-                            .clickable { onClearActiveContainer() }
-                            .padding(horizontal = 4.dp),
-                    )
-                }
-            }
-        }
-
-        if (recipeState.status != RecipeSessionStatus.IDLE && recipeState.steps.isNotEmpty()) {
-            SkeuoSectionCard {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = "${recipeState.title} (${recipeState.currentStepIndex + 1}/${recipeState.steps.size}) • ${recipeState.scaleFactor}x",
-                        style = SkeuoTypography.microLabel,
-                        color = colors.ledEmeraldActive,
-                        modifier = Modifier.weight(1f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = "${(recipeState.progressRatio * 100f).toInt()}%",
-                        style = SkeuoTypography.microLabel,
-                        color = if (recipeState.targetMet) colors.ledEmeraldActive else colors.ledAmberThermal,
-                    )
-                }
-                Spacer(Modifier.height(4.dp))
-                val trackColor = colors.shadowBottomEdge
-                val fillColor = if (recipeState.targetMet) colors.ledEmeraldActive else colors.accentCyan
-                Canvas(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(8.dp),
-                ) {
-                    drawRoundRect(
-                        color = trackColor,
-                        cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx()),
-                    )
-                    val ratio = recipeState.progressRatio.coerceIn(0f, 1f)
-                    if (ratio > 0f) {
-                        drawRoundRect(
-                            color = fillColor,
-                            size = Size(size.width * ratio, size.height),
-                            cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx()),
-                        )
-                    }
-                }
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    text = recipeState.feedbackText,
-                    style = SkeuoTypography.body.copy(fontSize = 13.sp),
-                    color = colors.lcdDigitPrimary,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Spacer(Modifier.height(6.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
-                    SkeuoTactileButton(
-                        label = stringResource(R.string.recipe_prev),
-                        onClick = { onRecipeControl("prev", null) },
-                        height = 30.dp,
-                        modifier = Modifier.weight(1f),
-                    )
-                    if (recipeState.status != RecipeSessionStatus.COMPLETED) {
-                        SkeuoTactileButton(
-                            label = if (recipeState.status == RecipeSessionStatus.PAUSED) stringResource(R.string.recipe_resume) else stringResource(R.string.recipe_pause),
-                            onClick = { onRecipeControl("toggle", null) },
-                            accentColor = colors.ledAmberThermal,
-                            height = 30.dp,
-                            modifier = Modifier.weight(1f),
-                        )
-                        SkeuoTactileButton(
-                            label = if (recipeState.currentStepIndex >= recipeState.steps.lastIndex) stringResource(R.string.recipe_done) else stringResource(R.string.recipe_next),
-                            onClick = { onRecipeControl("next", null) },
-                            selected = recipeState.targetMet,
-                            accentColor = colors.ledEmeraldActive,
-                            height = 30.dp,
-                            modifier = Modifier.weight(1f),
-                        )
-                    } else {
-                        SkeuoTactileButton(
-                            label = stringResource(R.string.recipe_update_note),
-                            onClick = { onRecipeControl("complete", null) },
-                            selected = true,
-                            accentColor = colors.ledEmeraldActive,
-                            height = 30.dp,
-                            modifier = Modifier.weight(2f),
-                        )
-                    }
-                    SkeuoTactileButton(
-                        label = stringResource(R.string.recipe_stop),
-                        onClick = { onRecipeControl("cancel", null) },
-                        accentColor = colors.ledCrimsonAlert,
-                        height = 30.dp,
-                    )
-                }
-                Spacer(Modifier.height(4.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
-                    listOf(0.5f, 1.0f, 1.5f, 2.0f).forEach { sf ->
-                        SkeuoTactileButton(
-                            label = "${sf}x",
-                            onClick = { onRecipeControl("scale", sf) },
-                            selected = kotlin.math.abs(recipeState.scaleFactor - sf) < 0.05f,
-                            accentColor = colors.accentCyan,
-                            height = 24.dp,
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                }
-            }
-        }
-
-        if (proactiveCard != null) {
-            SkeuoSectionCard {
-                Text(
-                    text = proactiveCard.title,
-                    style = SkeuoTypography.tactileLabel,
-                    color = if (proactiveCard.isCritical) colors.ledCrimsonAlert else colors.accentCyan,
-                )
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    text = proactiveCard.body,
-                    style = SkeuoTypography.body.copy(fontSize = 13.sp),
-                    color = colors.lcdDigitPrimary,
-                )
-                if (proactiveCard.chips.isNotEmpty()) {
-                    Spacer(Modifier.height(6.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        proactiveCard.chips.take(4).forEach { chip ->
-                            SkeuoTactileButton(
-                                label = chip.label,
-                                onClick = { onProactiveAction(chip) },
-                                selected = chip.isPrimary,
-                                accentColor = when {
-                                    proactiveCard.isCritical -> colors.ledCrimsonAlert
-                                    chip.actionType == "DISMISS" -> colors.labelEngraved
-                                    chip.isPrimary -> colors.ledEmeraldActive
-                                    else -> colors.accentCyan
-                                },
-                                height = 34.dp,
+                // Error Banner
+                if (lastError != null) {
+                    SkeuoSectionCard {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = lastError,
+                                style = SkeuoTypography.body.copy(fontSize = 12.sp),
+                                color = colors.crimsonText,
                                 modifier = Modifier.weight(1f),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            SkeuoTactileButton(
+                                label = stringResource(R.string.agent_btn_retry),
+                                icon = SkeuoIcons.Reset,
+                                onClick = {
+                                    onDismissError()
+                                    onReconnectBackend()
+                                },
+                                height = 36.dp,
+                                accentColor = colors.ledAmberThermal,
                             )
                         }
                     }
                 }
-            }
-        }
 
-        if (lastError != null) {
-            SkeuoSectionCard {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = lastError,
-                        style = SkeuoTypography.body.copy(fontSize = 12.sp),
-                        color = colors.ledCrimsonAlert,
-                        modifier = Modifier.weight(1f),
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    SkeuoTactileButton(
-                        label = stringResource(R.string.agent_btn_retry),
-                        onClick = {
-                            onDismissError()
-                            onReconnectBackend()
-                        },
-                        height = 34.dp,
-                        accentColor = colors.ledAmberThermal,
-                    )
-                }
-            }
-        }
-
-        if (pendingConfirmation != null) {
-            SkeuoSectionCard {
-                Text(
-                    text = stringResource(R.string.agent_confirm_title),
-                    style = SkeuoTypography.tactileLabel,
-                    color = colors.ledAmberThermal,
-                )
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    text = pendingConfirmation.summary,
-                    style = SkeuoTypography.body,
-                    color = colors.lcdDigitPrimary,
-                )
-                Spacer(Modifier.height(8.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    SkeuoTactileButton(
-                        label = stringResource(com.scalemind.core.ui.R.string.common_cancel),
-                        onClick = { onResolveConfirmation(false) },
-                        modifier = Modifier.weight(1f),
-                        accentColor = colors.ledCrimsonAlert,
-                        height = 38.dp,
-                    )
-                    SkeuoTactileButton(
-                        label = stringResource(com.scalemind.core.ui.R.string.common_confirm),
-                        onClick = { onResolveConfirmation(true) },
-                        modifier = Modifier.weight(1f),
-                        accentColor = colors.ledEmeraldActive,
-                        selected = true,
-                        height = 38.dp,
-                    )
-                }
-            }
-        }
-
-        // Transcript feed + floating "↓ Latest" pill when scrolled up
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth(),
-        ) {
-            LazyColumn(
-                state = listState,
-                modifier = Modifier.fillMaxSize(),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                if (transcript.isEmpty()) {
-                    item {
+                // Tool Confirmation Card
+                if (pendingConfirmation != null) {
+                    SkeuoSectionCard {
                         Text(
-                            text = stringResource(R.string.agent_empty_hint),
-                            style = SkeuoTypography.body,
-                            color = colors.labelEngraved,
-                            modifier = Modifier.padding(12.dp),
+                            text = stringResource(R.string.agent_confirm_title),
+                            style = SkeuoTypography.tactileLabel,
+                            color = colors.amberText,
                         )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = pendingConfirmation.summary,
+                            style = SkeuoTypography.body,
+                            color = colors.lcdDigitPrimary,
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            SkeuoTactileButton(
+                                label = stringResource(com.scalemind.core.ui.R.string.common_cancel),
+                                icon = SkeuoIcons.Close,
+                                onClick = { onResolveConfirmation(false) },
+                                isDestructive = true,
+                                modifier = Modifier.weight(1f),
+                                height = 42.dp,
+                            )
+                            SkeuoTactileButton(
+                                label = stringResource(com.scalemind.core.ui.R.string.common_confirm),
+                                icon = SkeuoIcons.Check,
+                                onClick = { onResolveConfirmation(true) },
+                                accentColor = colors.ledEmeraldActive,
+                                selected = true,
+                                modifier = Modifier.weight(1f),
+                                height = 42.dp,
+                            )
+                        }
                     }
                 }
-                items(transcript, key = { it.id }) { entry ->
-                    val isUser = entry.role == TranscriptEntry.Role.USER
-                    val bg = when (entry.role) {
-                        TranscriptEntry.Role.USER -> colors.accentCyan.copy(alpha = if (colors.isDark) 0.22f else 0.14f)
-                        TranscriptEntry.Role.TOOL -> colors.ledAmberThermal.copy(alpha = 0.14f)
-                        TranscriptEntry.Role.SYSTEM -> colors.ledCrimsonAlert.copy(alpha = 0.18f)
-                        TranscriptEntry.Role.ASSISTANT -> colors.surfaceElevated
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start,
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth(0.86f)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(bg)
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
+
+                // Docked Recipe HUD (portrait only; in landscape it sits in left pane!)
+                if (!isLandscapeSplit && recipeState.status != RecipeSessionStatus.IDLE && recipeState.steps.isNotEmpty()) {
+                    RecipeHudCard(recipeState = recipeState, onRecipeControl = onRecipeControl)
+                }
+
+                // Proactive Action Card (FlowRow chips -> NEVER clipped!)
+                if (proactiveCard != null) {
+                    SkeuoSectionCard {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
+                            Text(
+                                text = proactiveCard.title,
+                                style = SkeuoTypography.cardTitle,
+                                color = if (proactiveCard.isCritical) colors.crimsonText else colors.cyanText,
+                                modifier = Modifier.weight(1f),
+                            )
+                            SkeuoIconButton(
+                                icon = SkeuoIcons.Close,
+                                contentDescription = stringResource(R.string.proactive_dismiss),
+                                onClick = { onProactiveAction(QuickActionChip("dismiss", "", "DISMISS")) },
+                                size = 32.dp,
+                            )
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = proactiveCard.body,
+                            style = SkeuoTypography.body.copy(fontSize = 13.sp),
+                            color = colors.lcdDigitPrimary,
+                        )
+                        val visibleChips = proactiveCard.chips.filter { it.actionType != "DISMISS" }
+                        if (visibleChips.isNotEmpty()) {
+                            Spacer(Modifier.height(8.dp))
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                Text(
-                                    text = entry.role.name,
-                                    style = SkeuoTypography.microLabel,
-                                    color = colors.labelEngraved,
-                                )
-                                if (entry.role == TranscriptEntry.Role.ASSISTANT && entry.text.length >= 6) {
-                                    Text(
-                                        text = "+ ${stringResource(R.string.chat_save_note)}",
-                                        style = SkeuoTypography.microLabel,
-                                        color = colors.accentCyan,
-                                        modifier = Modifier.clickable { onSaveReplyAsNote(entry.text) },
+                                visibleChips.forEach { chip ->
+                                    SkeuoChip(
+                                        label = chip.label,
+                                        selected = chip.isPrimary,
+                                        accentColor = if (proactiveCard.isCritical) colors.ledCrimsonAlert else colors.ledEmeraldActive,
+                                        onClick = { onProactiveAction(chip) },
                                     )
                                 }
                             }
-                            Text(
-                                text = entry.text,
-                                style = SkeuoTypography.body,
-                                color = colors.lcdDigitPrimary,
+                        }
+                    }
+                }
+
+                // Spacious Chat Transcript Feed
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                ) {
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier.fillMaxSize(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (transcript.isEmpty()) {
+                            item {
+                                SkeuoSectionCard(modifier = Modifier.padding(top = 8.dp)) {
+                                    Text(
+                                        text = stringResource(R.string.agent_empty_hint),
+                                        style = SkeuoTypography.body,
+                                        color = colors.labelEngraved,
+                                    )
+                                }
+                            }
+                        }
+                        items(transcript, key = { it.id }) { entry ->
+                            when (entry.role) {
+                                TranscriptEntry.Role.TOOL -> ToolPillRow(text = entry.text)
+                                TranscriptEntry.Role.SYSTEM -> SystemNoticeRow(text = entry.text)
+                                TranscriptEntry.Role.USER -> UserBubbleRow(text = entry.text)
+                                TranscriptEntry.Role.ASSISTANT -> AssistantBubbleRow(
+                                    text = entry.text,
+                                    onCopy = {
+                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                        cm.setPrimaryClip(ClipData.newPlainText("ScaleMind AI", entry.text))
+                                        Toast.makeText(context, context.getString(R.string.chat_copied), Toast.LENGTH_SHORT).show()
+                                    },
+                                    onSaveAsNote = {
+                                        onSaveReplyAsNote(entry.text)
+                                        val title = entry.text.trim().split(Regex("\\s+")).take(5).joinToString(" ").take(42)
+                                        onSaveNote(null, title.ifEmpty { "AI Note" }, entry.text.trim(), "GENERAL", true)
+                                    },
+                                )
+                            }
+                        }
+                    }
+
+                    if (transcript.isNotEmpty() && !isNearBottom) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(6.dp),
+                        ) {
+                            SkeuoChip(
+                                label = stringResource(R.string.chat_jump_latest),
+                                selected = state == AgentState.SPEAKING || state == AgentState.THINKING,
+                                accentColor = colors.accentCyan,
+                                onClick = { scope.launch { listState.animateScrollToItem(transcript.lastIndex) } },
                             )
                         }
                     }
                 }
-            }
 
-            if (transcript.isNotEmpty() && !isNearBottom) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(6.dp),
+                // Slim Contextual Composer Bar
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    SkeuoTactileButton(
-                        label = stringResource(R.string.chat_jump_latest),
-                        onClick = {
-                            scope.launch { listState.animateScrollToItem(transcript.lastIndex) }
-                        },
-                        selected = state == AgentState.SPEAKING || state == AgentState.THINKING,
+                    SkeuoIconButton(
+                        icon = SkeuoIcons.Plus,
+                        contentDescription = stringResource(R.string.cmd_sheet_title),
+                        onClick = { showCommandSheet = true },
                         accentColor = colors.accentCyan,
-                        height = 30.dp,
+                        size = 48.dp,
                     )
+                    OutlinedTextField(
+                        value = inputText,
+                        onValueChange = { inputText = it },
+                        placeholder = {
+                            Text(
+                                stringResource(R.string.agent_input_hint),
+                                style = SkeuoTypography.body,
+                                color = colors.labelEngraved,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        },
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = colors.accentCyan,
+                            unfocusedBorderColor = colors.dividerHairline,
+                            focusedTextColor = colors.lcdDigitPrimary,
+                            unfocusedTextColor = colors.lcdDigitPrimary,
+                            focusedContainerColor = colors.surfaceElevated,
+                            unfocusedContainerColor = colors.surfaceElevated,
+                        ),
+                        modifier = Modifier.weight(1f),
+                    )
+                    when {
+                        inputText.isNotBlank() -> SkeuoIconButton(
+                            icon = SkeuoIcons.Send,
+                            contentDescription = stringResource(R.string.agent_btn_send),
+                            onClick = {
+                                val t = inputText.trim()
+                                if (t.isNotEmpty()) {
+                                    onSendText(t)
+                                    inputText = ""
+                                }
+                            },
+                            selected = true,
+                            accentColor = colors.accentCyan,
+                            size = 48.dp,
+                        )
+                        isBusyAudio -> SkeuoIconButton(
+                            icon = SkeuoIcons.Stop,
+                            contentDescription = stringResource(R.string.agent_btn_stop),
+                            onClick = onAbort,
+                            isDestructive = true,
+                            size = 48.dp,
+                        )
+                        else -> SkeuoIconButton(
+                            icon = SkeuoIcons.Mic,
+                            contentDescription = stringResource(R.string.agent_btn_talk),
+                            onClick = onToggleMic,
+                            selected = true,
+                            accentColor = colors.ledEmeraldActive,
+                            size = 48.dp,
+                        )
+                    }
                 }
             }
         }
 
-        // Quick command chips
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        if (isLandscapeSplit) {
+            // Dual-pane Landscape / Tablet Layout
+            val leftWidth = (maxWidth * 0.36f).coerceIn(220.dp, 300.dp)
+            Row(
+                modifier = Modifier.fillMaxSize(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Column(
+                    modifier = Modifier.width(leftWidth),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    avatarBlock(true, 114.dp)
+                    if (recipeState.status != RecipeSessionStatus.IDLE && recipeState.steps.isNotEmpty()) {
+                        RecipeHudCard(recipeState = recipeState, onRecipeControl = onRecipeControl)
+                    }
+                }
+                chatRightPane(Modifier.weight(1f).fillMaxSize())
+            }
+        } else {
+            // Balanced Portrait Layout (enlarged avatar + side-by-side Weight | Temp)
+            val portraitVisorH = if (maxHeight < 580.dp) 74.dp else 88.dp
+            Column(
+                modifier = Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                avatarBlock(false, portraitVisorH)
+                chatRightPane(Modifier.weight(1f).fillMaxWidth())
+            }
+        }
+    }
+
+    // [+] Command Sheet — keeps full cross-domain control right inside Asisten!
+    if (showCommandSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showCommandSheet = false },
+            containerColor = colors.chassisBackground,
         ) {
             val weightCmd = stringResource(R.string.quick_weight_cmd)
             val tempCmd = stringResource(R.string.quick_temp_cmd)
-            SkeuoTactileButton(
-                label = stringResource(R.string.quick_tare),
-                onClick = { onSendText("tare") },
-                modifier = Modifier.weight(1f),
-                height = 32.dp,
-            )
-            SkeuoTactileButton(
-                label = stringResource(R.string.quick_weight),
-                onClick = { onSendText(weightCmd) },
-                modifier = Modifier.weight(1f),
-                height = 32.dp,
-            )
-            SkeuoTactileButton(
-                label = stringResource(R.string.quick_temp),
-                onClick = { onSendText(tempCmd) },
-                modifier = Modifier.weight(1f),
-                height = 32.dp,
-            )
-            SkeuoTactileButton(
-                label = stringResource(R.string.quick_note),
-                onClick = onQuickNote,
-                accentColor = colors.ledEmeraldActive,
-                modifier = Modifier.weight(1f),
-                height = 32.dp,
-            )
-        }
+            val sendCmd: (String) -> Unit = { cmd ->
+                showCommandSheet = false
+                onSendText(cmd)
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(
+                    text = stringResource(R.string.cmd_sheet_title),
+                    style = SkeuoTypography.cardTitle,
+                    color = colors.lcdDigitPrimary,
+                )
 
-        // Text composer
+                Text(stringResource(R.string.cmd_group_scale), style = SkeuoTypography.microLabel, color = colors.labelEngraved)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SkeuoChip(stringResource(R.string.quick_tare), icon = SkeuoIcons.Tare, accentColor = colors.ledEmeraldActive, onClick = { sendCmd("tare") })
+                    SkeuoChip(stringResource(R.string.quick_weight), icon = SkeuoIcons.Gauge, onClick = { sendCmd(weightCmd) })
+                    SkeuoChip(stringResource(R.string.quick_temp), icon = SkeuoIcons.Flame, accentColor = colors.ledAmberThermal, onClick = { sendCmd(tempCmd) })
+                }
+
+                Text(stringResource(R.string.cmd_group_calc), style = SkeuoTypography.microLabel, color = colors.labelEngraved)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SkeuoChip(stringResource(R.string.cmd_bakers), onClick = { sendCmd("roti 68") })
+                    SkeuoChip(stringResource(R.string.cmd_resin), onClick = { sendCmd("rasio resin 2:1") })
+                }
+
+                Text(stringResource(R.string.cmd_group_data), style = SkeuoTypography.microLabel, color = colors.labelEngraved)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SkeuoChip(stringResource(R.string.cmd_list_prices), icon = SkeuoIcons.Tag, onClick = { sendCmd("daftar harga") })
+                    SkeuoChip(stringResource(R.string.cmd_list_vessels), icon = SkeuoIcons.Vessel, onClick = { sendCmd("daftar wadah") })
+                    SkeuoChip(stringResource(R.string.cmd_list_notes), icon = SkeuoIcons.Note, onClick = { sendCmd("lihat catatan") })
+                    SkeuoChip(stringResource(R.string.cmd_list_memories), icon = SkeuoIcons.Brain, onClick = { sendCmd("lihat memori") })
+                    SkeuoChip(stringResource(R.string.cmd_save_log), icon = SkeuoIcons.Save, onClick = { sendCmd("simpan log") })
+                }
+
+                Spacer(Modifier.height(16.dp))
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun RecipeHudCard(
+    recipeState: RecipeUiState,
+    onRecipeControl: (action: String, scaleFactor: Float?) -> Unit,
+) {
+    val colors = LocalSkeuoColors.current
+    SkeuoSectionCard {
         Row(
             modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            OutlinedTextField(
-                value = inputText,
-                onValueChange = { inputText = it },
-                placeholder = {
-                    Text(
-                        stringResource(R.string.agent_input_hint),
-                        style = SkeuoTypography.body,
-                        color = colors.labelEngraved,
-                    )
-                },
-                singleLine = true,
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = colors.accentCyan,
-                    unfocusedBorderColor = colors.shadowBottomEdge,
-                    focusedTextColor = colors.lcdDigitPrimary,
-                    unfocusedTextColor = colors.lcdDigitPrimary,
-                ),
+            Text(
+                text = "${recipeState.title} (${recipeState.currentStepIndex + 1}/${recipeState.steps.size})",
+                style = SkeuoTypography.cardTitle.copy(fontSize = 14.sp),
+                color = colors.emeraldText,
                 modifier = Modifier.weight(1f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
-            SkeuoTactileButton(
-                label = stringResource(R.string.agent_btn_send),
-                onClick = {
-                    val t = inputText.trim()
-                    if (t.isNotEmpty()) {
-                        onSendText(t)
-                        inputText = ""
-                        if (transcript.isNotEmpty()) {
-                            scope.launch { listState.scrollToItem(transcript.lastIndex) }
-                        }
-                    }
-                },
-                accentColor = colors.accentCyan,
-                height = 48.dp,
+            Text(
+                text = "${(recipeState.progressRatio * 100f).toInt()}%",
+                style = SkeuoTypography.tactileLabel,
+                color = if (recipeState.targetMet) colors.emeraldText else colors.amberText,
+            )
+            Spacer(Modifier.width(4.dp))
+            SkeuoIconButton(
+                icon = SkeuoIcons.Close,
+                contentDescription = stringResource(R.string.recipe_stop),
+                onClick = { onRecipeControl("cancel", null) },
+                isDestructive = true,
+                size = 32.dp,
             )
         }
-
-        // Main tactile Voice Bar
+        Spacer(Modifier.height(6.dp))
+        val trackColor = colors.surfaceMuted
+        val fillColor = if (recipeState.targetMet) colors.ledEmeraldActive else colors.accentCyan
+        Canvas(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(8.dp),
+        ) {
+            drawRoundRect(color = trackColor, cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx()))
+            val ratio = recipeState.progressRatio.coerceIn(0f, 1f)
+            if (ratio > 0f) {
+                drawRoundRect(
+                    color = fillColor,
+                    size = Size(size.width * ratio, size.height),
+                    cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx()),
+                )
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = recipeState.feedbackText,
+            style = SkeuoTypography.body.copy(fontSize = 13.sp),
+            color = colors.lcdDigitPrimary,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Spacer(Modifier.height(8.dp))
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
             SkeuoTactileButton(
-                label = if (isMicCapturing) stringResource(R.string.agent_btn_listening) else stringResource(R.string.agent_btn_talk),
-                onClick = onToggleMic,
-                selected = isMicCapturing,
-                accentColor = if (isMicCapturing) colors.accentCyan else colors.ledEmeraldActive,
+                label = stringResource(R.string.recipe_prev),
+                icon = SkeuoIcons.Reset,
+                onClick = { onRecipeControl("prev", null) },
+                height = 38.dp,
+                horizontalPadding = 8.dp,
                 modifier = Modifier.weight(1f),
-                height = 46.dp,
             )
-            SkeuoTactileButton(
-                label = stringResource(R.string.agent_btn_stop),
-                onClick = onAbort,
-                accentColor = colors.ledCrimsonAlert,
-                height = 46.dp,
-            )
+            if (recipeState.status != RecipeSessionStatus.COMPLETED) {
+                SkeuoIconButton(
+                    icon = if (recipeState.status == RecipeSessionStatus.PAUSED) SkeuoIcons.Play else SkeuoIcons.Pause,
+                    contentDescription = stringResource(R.string.recipe_pause),
+                    onClick = { onRecipeControl("toggle", null) },
+                    accentColor = colors.ledAmberThermal,
+                    size = 38.dp,
+                )
+                SkeuoTactileButton(
+                    label = if (recipeState.currentStepIndex >= recipeState.steps.lastIndex) stringResource(R.string.recipe_done) else stringResource(R.string.recipe_next),
+                    icon = SkeuoIcons.Check,
+                    onClick = { onRecipeControl("next", null) },
+                    selected = recipeState.targetMet,
+                    accentColor = colors.ledEmeraldActive,
+                    height = 38.dp,
+                    horizontalPadding = 8.dp,
+                    modifier = Modifier.weight(1f),
+                )
+            } else {
+                SkeuoTactileButton(
+                    label = stringResource(R.string.recipe_update_note),
+                    icon = SkeuoIcons.Save,
+                    onClick = { onRecipeControl("complete", null) },
+                    selected = true,
+                    accentColor = colors.ledEmeraldActive,
+                    height = 38.dp,
+                    modifier = Modifier.weight(2f),
+                )
+            }
         }
+        Spacer(Modifier.height(6.dp))
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            listOf(0.5f, 1.0f, 1.5f, 2.0f).forEach { sf ->
+                val label = if (sf == sf.toInt().toFloat()) "${sf.toInt()}x" else String.format(Locale.US, "%.1fx", sf)
+                SkeuoChip(
+                    label = label,
+                    selected = kotlin.math.abs(recipeState.scaleFactor - sf) < 0.05f,
+                    onClick = { onRecipeControl("scale", sf) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun UserBubbleRow(text: String) {
+    val colors = LocalSkeuoColors.current
+    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+        Box(
+            modifier = Modifier
+                .widthIn(max = 290.dp)
+                .clip(RoundedCornerShape(topStart = 16.dp, topEnd = 4.dp, bottomStart = 16.dp, bottomEnd = 16.dp))
+                .background(colors.accentCyan.copy(alpha = if (colors.isDark) 0.22f else 0.14f))
+                .border(
+                    width = 1.dp,
+                    color = colors.accentCyan.copy(alpha = 0.4f),
+                    shape = RoundedCornerShape(topStart = 16.dp, topEnd = 4.dp, bottomStart = 16.dp, bottomEnd = 16.dp),
+                )
+                .padding(horizontal = 13.dp, vertical = 9.dp),
+        ) {
+            Text(text = text, style = SkeuoTypography.body, color = colors.lcdDigitPrimary)
+        }
+    }
+}
+
+@Composable
+private fun AssistantBubbleRow(
+    text: String,
+    onCopy: () -> Unit,
+    onSaveAsNote: () -> Unit,
+) {
+    val colors = LocalSkeuoColors.current
+    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Start) {
+        Column(
+            modifier = Modifier
+                .widthIn(max = 310.dp)
+                .clip(RoundedCornerShape(topStart = 4.dp, topEnd = 16.dp, bottomStart = 16.dp, bottomEnd = 16.dp))
+                .background(colors.surfaceElevated)
+                .border(
+                    width = 1.dp,
+                    color = colors.dividerHairline,
+                    shape = RoundedCornerShape(topStart = 4.dp, topEnd = 16.dp, bottomStart = 16.dp, bottomEnd = 16.dp),
+                )
+                .padding(horizontal = 13.dp, vertical = 9.dp),
+        ) {
+            Text(text = text, style = SkeuoTypography.body, color = colors.lcdDigitPrimary)
+            if (text.length >= 6) {
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        modifier = Modifier.clickable { onCopy() },
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(SkeuoIcons.Copy, contentDescription = null, tint = colors.labelEngraved, modifier = Modifier.size(13.dp))
+                        Text(stringResource(R.string.chat_copy), style = SkeuoTypography.microLabel, color = colors.labelEngraved)
+                    }
+                    Row(
+                        modifier = Modifier.clickable { onSaveAsNote() },
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(SkeuoIcons.Note, contentDescription = null, tint = colors.cyanText, modifier = Modifier.size(13.dp))
+                        Text(stringResource(R.string.chat_save_note), style = SkeuoTypography.microLabel, color = colors.cyanText)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ToolPillRow(text: String) {
+    val colors = LocalSkeuoColors.current
+    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
+        Text(
+            text = text,
+            style = SkeuoTypography.microLabel,
+            color = colors.amberText,
+            modifier = Modifier
+                .clip(RoundedCornerShape(999.dp))
+                .background(colors.ledAmberThermal.copy(alpha = if (colors.isDark) 0.14f else 0.10f))
+                .padding(horizontal = 10.dp, vertical = 3.dp),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun SystemNoticeRow(text: String) {
+    val colors = LocalSkeuoColors.current
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 2.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = text,
+            style = SkeuoTypography.microLabel,
+            color = colors.labelEngraved,
+            modifier = Modifier.padding(horizontal = 12.dp),
+        )
     }
 }
 
@@ -785,7 +785,7 @@ fun FloatingAgentMiniDock(
                 Text(
                     text = "SCALEMIND AI",
                     style = SkeuoTypography.microLabel,
-                    color = colors.accentCyan,
+                    color = colors.cyanText,
                 )
                 Text(
                     text = lastSnippet ?: stringResource(R.string.agent_dock_hint),
@@ -795,12 +795,13 @@ fun FloatingAgentMiniDock(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            SkeuoTactileButton(
-                label = if (isMicCapturing) "ON" else "MIC",
+            SkeuoIconButton(
+                icon = SkeuoIcons.Mic,
+                contentDescription = stringResource(R.string.agent_btn_talk),
                 onClick = onToggleMic,
                 selected = isMicCapturing,
                 accentColor = if (isMicCapturing) colors.accentCyan else colors.ledEmeraldActive,
-                height = 36.dp,
+                size = 40.dp,
             )
         }
     }
