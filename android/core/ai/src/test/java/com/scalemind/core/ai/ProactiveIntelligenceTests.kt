@@ -240,4 +240,42 @@ class ProactiveIntelligenceTests {
         assertTrue(ctx.contains("[HARGA BARANG]"))
         assertTrue(ctx.contains("[RESEP AKTIF]"))
     }
+
+    @Test
+    fun chatPriceExtractorAndOfflineLastReplyCommandsWorkEndToEnd() {
+        val chatReply = """
+            Berikut perkiraan harga bahan hari ini:
+            - Apel Fuji: Rp 45.000/kg
+            - Bawang Merah = 4.500 per ons
+            - Gula Pasir — 17rb/kg
+            Catatan: seduh 15g kopi dengan 250ml air.
+        """.trimIndent()
+
+        val extracted = ContainerAndPriceMatcher.extractPriceEntriesFromText(chatReply)
+        assertEquals(3, extracted.size)
+        assertEquals("Apel Fuji", extracted[0].displayName)
+        assertEquals(45000L, extracted[0].pricePerBaseUnit)
+        assertEquals("kg", extracted[0].baseUnitLabel)
+        assertEquals("Bawang Merah", extracted[1].displayName)
+        assertEquals(4500L, extracted[1].pricePerBaseUnit)
+        assertEquals("ons", extracted[1].baseUnitLabel)
+        assertEquals(100f, extracted[1].baseUnitGrams)
+        assertEquals("Gula Pasir", extracted[2].displayName)
+        assertEquals(17000L, extracted[2].pricePerBaseUnit)
+
+        val savePricesCmd = OfflineCommandBackend.parseIntent(
+            input = "masukkan harga tadi ke list harga niaga",
+            lang = "id",
+            lastAssistantText = chatReply,
+        )
+        assertEquals("price_save_batch", savePricesCmd?.toolName)
+
+        val saveNoteCmd = OfflineCommandBackend.parseIntent(
+            input = "tulis hasil tadi ke catatan",
+            lang = "id",
+            lastAssistantText = chatReply,
+        )
+        assertEquals("note_save", saveNoteCmd?.toolName)
+        assertTrue(saveNoteCmd!!.argsJson.contains("Apel Fuji"))
+    }
 }

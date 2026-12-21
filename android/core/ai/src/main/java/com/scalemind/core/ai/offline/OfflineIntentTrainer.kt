@@ -40,23 +40,31 @@ data class TrainerStats(
     val estimatedAccuracyPct: Float,
 )
 
+data class IntentDiagnostic(
+    val input: String,
+    val normalizedText: String,
+    val blocked: Boolean,
+    val prediction: IntentPrediction?,
+)
+
 /**
  * Pure-Kotlin, 100% offline on-device intent classifier & trainer (minSdk 23, $0 cost, < 15ms retrain).
- * Features: word unigrams + word bigrams + character 3-grams (typo resilient) with smoothed
- * Multinomial Naive Bayes log-likelihood scoring + softmax probability calibration.
+ * Features: slang/stem-normalized word unigrams + word bigrams + character 3-grams (typo resilient)
+ * with language-aware smoothed Multinomial Naive Bayes scoring + softmax probability calibration.
  *
  * Security invariant: ALWAYS refuses to train or predict blocked calibration/reset/OTA commands.
  */
 class OfflineIntentTrainer(
-    private val executeThreshold: Float = 0.68f,
+    private val executeThreshold: Float = 0.62f,
     private val disambiguateThreshold: Float = 0.30f,
-    private val smoothingAlpha: Double = 0.6,
+    private val smoothingAlpha: Double = 0.55,
 ) {
     private val seedExamples = mutableListOf<TrainingExample>()
     private val userExamples = mutableListOf<TrainingExample>()
 
     // Compiled model state (swapped atomically after train())
     @Volatile private var classDocCounts: Map<String, Int> = emptyMap()
+    @Volatile private var classLangDocCounts: Map<String, Map<String, Int>> = emptyMap()
     @Volatile private var classTokenCounts: Map<String, Map<String, Double>> = emptyMap()
     @Volatile private var classTotalTokens: Map<String, Double> = emptyMap()
     @Volatile private var vocab: Set<String> = emptySet()
@@ -80,10 +88,33 @@ class OfflineIntentTrainer(
         if (!isSafeExample(example)) return false
         val norm = normalizeText(example.text)
         if (norm.isEmpty()) return false
-        userExamples.removeAll { normalizeText(it.text) == norm && it.languageTag == example.languageTag }
-        userExamples.add(example)
+        val langNorm = normalizeLang(example.languageTag)
+        userExamples.removeAll { normalizeText(it.text) == norm && normalizeLang(it.languageTag) == langNorm }
+        userExamples.add(example.copy(languageTag = langNorm))
         retrainLocked()
         return true
+    }
+
+    @Synchronized
+    fun removeUserExample(text: String, languageTag: String = "id"): Boolean {
+        val norm = normalizeText(text)
+        val langNorm = normalizeLang(languageTag)
+        val removed = userExamples.removeAll {
+            normalizeText(it.text) == norm && normalizeLang(it.languageTag) == langNorm
+        }
+        if (removed) retrainLocked()
+        return removed
+    }
+
+    @Synchronized
+    fun getUserExamples(): List<TrainingExample> = userExamples.toList()
+
+    @Synchronized
+    fun perIntentCounts(): Map<String, Pair<Int, Int>> {
+        val seedMap = seedExamples.groupingBy { it.intentName }.eachCount()
+        val userMap = userExamples.groupingBy { it.intentName }.eachCount()
+        val allKeys = (TEACHABLE_INTENTS + seedMap.keys + userMap.keys).toSortedSet()
+        return allKeys.associateWith { (seedMap[it] ?: 0) to (userMap[it] ?: 0) }
     }
 
     @Synchronized
@@ -94,17 +125,30 @@ class OfflineIntentTrainer(
 
     fun getStats(): TrainerStats = lastStats
 
-    fun supportedIntents(): List<String> = classDocCounts.keys.sorted()
+    fun supportedIntents(): List<String> = (classDocCounts.keys + TEACHABLE_INTENTS).sorted()
 
-    fun predict(input: String): IntentPrediction? {
-        val norm = normalizeText(input)
+    fun diagnose(input: String, languageTag: String = "id"): IntentDiagnostic {
+        val norm = normalizeForMatching(input)
+        val blocked = isBlockedPhrase(input)
+        val pred = if (blocked || norm.isEmpty()) null else predict(input, languageTag)
+        return IntentDiagnostic(
+            input = input.trim(),
+            normalizedText = norm,
+            blocked = blocked,
+            prediction = pred,
+        )
+    }
+
+    fun predict(input: String, languageTag: String = "id"): IntentPrediction? {
+        val norm = normalizeForMatching(input)
         if (norm.isEmpty()) return null
-        // Hard safety gate: never predict if input mentions blocked calibration/OTA/reset words.
-        if (ScaleToolRegistry.isBlockedName(norm) || BLOCKED_PHRASE_REGEX.containsMatchIn(norm)) {
+        // Hard safety gate: strict word-boundary phrase check (avoids false positives like "flashcard").
+        if (isBlockedPhrase(input)) {
             return null
         }
 
         val docCounts = classDocCounts
+        val langDocs = classLangDocCounts
         val total = totalDocs
         val vocabulary = vocab
         if (docCounts.isEmpty() || total == 0 || vocabulary.isEmpty()) return null
@@ -112,14 +156,17 @@ class OfflineIntentTrainer(
         val features = extractFeatures(norm)
         if (features.isEmpty()) return null
         val vocabSize = vocabulary.size.toDouble()
+        val activeLang = normalizeLang(languageTag)
 
         val logScores = LinkedHashMap<String, Double>()
         for ((intent, count) in docCounts) {
             var score = ln((count + 1.0) / (total + docCounts.size))
+            // Mild language-aware boost so short overlapping EN/ID tokens stay grounded in active locale.
+            val langCount = langDocs[intent]?.get(activeLang) ?: 0
+            if (langCount > 0) score += 0.32
             val tokenMap = classTokenCounts[intent].orEmpty()
             val denom = (classTotalTokens[intent] ?: 0.0) + smoothingAlpha * vocabSize
             for ((feat, tf) in features) {
-                // Only weight features seen in training vocabulary so unknown words stay neutral
                 if (feat in vocabulary) {
                     val fCount = tokenMap[feat] ?: 0.0
                     score += tf * ln((fCount + smoothingAlpha) / denom)
@@ -185,20 +232,29 @@ class OfflineIntentTrainer(
 
     private fun retrainLocked() {
         val all = ArrayList<Pair<TrainingExample, Double>>(seedExamples.size + userExamples.size)
-        seedExamples.forEach { all.add(it to 1.0) }
+        // Deduplicate seeds overridden by user corrections for the same normalized phrase & language.
+        val userOverrideKeys = userExamples.map { normalizeText(it.text) to normalizeLang(it.languageTag) }.toSet()
+        seedExamples.forEach { ex ->
+            val key = normalizeText(ex.text) to normalizeLang(ex.languageTag)
+            if (key !in userOverrideKeys) all.add(ex to 1.0)
+        }
         // User corrections carry 2.2x weight so personal phrasing overrides generic seed phrases smoothly.
         userExamples.forEach { all.add(it to 2.2) }
 
         val docCounts = HashMap<String, Int>()
+        val langDocCounts = HashMap<String, HashMap<String, Int>>()
         val tokenCounts = HashMap<String, HashMap<String, Double>>()
         val totalTokens = HashMap<String, Double>()
         val newVocab = HashSet<String>()
 
         for ((ex, weight) in all) {
-            val norm = normalizeText(ex.text)
+            val norm = normalizeForMatching(ex.text)
             if (norm.isEmpty()) continue
             val intent = ex.intentName
+            val langNorm = normalizeLang(ex.languageTag)
             docCounts[intent] = (docCounts[intent] ?: 0) + 1
+            val lMap = langDocCounts.getOrPut(intent) { HashMap() }
+            lMap[langNorm] = (lMap[langNorm] ?: 0) + 1
             val map = tokenCounts.getOrPut(intent) { HashMap() }
             val feats = extractFeatures(norm)
             var sum = totalTokens[intent] ?: 0.0
@@ -212,6 +268,7 @@ class OfflineIntentTrainer(
         }
 
         classDocCounts = docCounts
+        classLangDocCounts = langDocCounts
         classTokenCounts = tokenCounts
         classTotalTokens = totalTokens
         vocab = newVocab
@@ -229,28 +286,36 @@ class OfflineIntentTrainer(
 
     private fun computeLeaveOneOutAccuracy(weightedDocs: List<Pair<TrainingExample, Double>>): Float {
         if (weightedDocs.size < 4 || classDocCounts.size < 2) return 0f
-        val docList = weightedDocs.take(160) // bound CPU time (< 10ms on low-end ARM)
+        // Always include ALL user examples in LOO evaluation (cap only excess seeds for < 12ms runtime).
+        val userPart = weightedDocs.filter { it.second > 1.5 }
+        val seedCap = (220 - userPart.size).coerceAtLeast(60)
+        val seedPart = weightedDocs.filter { it.second <= 1.5 }.take(seedCap)
+        val docList = userPart + seedPart
         val vocabSize = vocab.size.toDouble().coerceAtLeast(1.0)
         var correct = 0
         var total = 0
 
         for ((ex, w) in docList) {
-            val norm = normalizeText(ex.text)
+            val norm = normalizeForMatching(ex.text)
             if (norm.isEmpty()) continue
             val feats = extractFeatures(norm)
             if (feats.isEmpty()) continue
             val trueIntent = ex.intentName
+            val activeLang = normalizeLang(ex.languageTag)
+            val removedTokenSum = feats.values.sum() * w
 
             var bestIntent = ""
             var bestScore = Double.NEGATIVE_INFINITY
             for ((intent, docCount) in classDocCounts) {
                 val adjDocs = if (intent == trueIntent) (docCount - 1) else docCount
                 if (adjDocs <= 0) continue
-                var score = ln((adjDocs + 1.0) / (totalDocs + classDocCounts.size))
+                var score = ln((adjDocs + 1.0) / ((totalDocs - 1).coerceAtLeast(1) + classDocCounts.size))
+                val langCount = (classLangDocCounts[intent]?.get(activeLang) ?: 0) - if (intent == trueIntent) 1 else 0
+                if (langCount > 0) score += 0.32
                 val map = classTokenCounts[intent].orEmpty()
                 val baseDenom = (classTotalTokens[intent] ?: 0.0) + smoothingAlpha * vocabSize
                 val denom = if (intent == trueIntent) {
-                    (baseDenom - feats.values.sum() * w).coerceAtLeast(1.0)
+                    (baseDenom - removedTokenSum).coerceAtLeast(1.0)
                 } else {
                     baseDenom
                 }
@@ -273,21 +338,100 @@ class OfflineIntentTrainer(
     private fun isSafeExample(ex: TrainingExample): Boolean {
         if (ex.text.isBlank() || ex.intentName.isBlank()) return false
         if (ScaleToolRegistry.isBlockedName(ex.intentName)) return false
-        val norm = normalizeText(ex.text)
-        if (BLOCKED_PHRASE_REGEX.containsMatchIn(norm)) {
-            return false
-        }
+        if (isBlockedPhrase(ex.text)) return false
         return true
     }
 
     companion object {
-        private val BLOCKED_PHRASE_REGEX = Regex("\\b(?:kalibrasi|calibrate|calibration|factory\\s+reset|reset\\s+pabrik|ota|ota_begin|ota_confirm|wipe_nvs)\\b")
+        private val BLOCKED_PHRASE_REGEX = Regex(
+            "\\b(?:kalibrasi|calibrate|calibration|factory\\s+reset|reset\\s+pabrik|ota|ota_begin|ota_confirm|cal_zero|cal_temp|cal_status|set_loadcell|set_filter|nvs_status|wipe_nvs)\\b",
+        )
+
+        private val SLANG_MAP = mapOf(
+            "gak" to "tidak",
+            "ga" to "tidak",
+            "nggak" to "tidak",
+            "ngga" to "tidak",
+            "yg" to "yang",
+            "brp" to "berapa",
+            "dgn" to "dengan",
+            "utk" to "untuk",
+            "trs" to "terus",
+            "skrg" to "sekarang",
+            "skrng" to "sekarang",
+            "tlg" to "tolong",
+            "bgt" to "banget",
+            "trare" to "tare",
+            "mangkok" to "mangkuk",
+            "dinolkan" to "nol",
+            "nolkan" to "nol",
+            "nolin" to "nol",
+            "timbngan" to "timbangan",
+            "brt" to "berat",
+            "hrg" to "harga",
+            "cttn" to "catatan",
+            "smkn" to "semakin",
+            "blm" to "belum",
+            "udh" to "sudah",
+            "udah" to "sudah",
+            "gimana" to "bagaimana",
+            "gmn" to "bagaimana",
+        )
+
+        val TEACHABLE_INTENTS = listOf(
+            "scale_tare",
+            "scale_get_status",
+            "scale_set_unit",
+            "scale_hold_toggle",
+            "scale_timer_control",
+            "scale_ping",
+            "scale_get_device_health",
+            "maker_get_thermal_risk",
+            "maker_calc_resin_ratio",
+            "culinary_scale_bakers_formula",
+            "barista_get_brew_metrics",
+            "industrial_estimate_pieces",
+            "price_calculate_live",
+            "price_lookup",
+            "price_save",
+            "commerce_cart_add",
+            "commerce_cart_list",
+            "commerce_cart_checkout",
+            "container_list",
+            "note_list",
+            "note_save",
+            "memory_list",
+            "recipe_control",
+            "recipe_get_progress",
+            "app_navigate",
+        )
+
+        fun isBlockedPhrase(raw: String): Boolean {
+            val norm = normalizeText(raw)
+            return BLOCKED_PHRASE_REGEX.containsMatchIn(norm)
+        }
+
+        fun normalizeLang(raw: String): String {
+            val l = raw.trim().lowercase(Locale.US)
+            return if (l == "in" || l.startsWith("id")) "id" else "en"
+        }
+
         fun normalizeText(raw: String): String =
             raw.trim()
                 .lowercase(Locale.US)
                 .replace(Regex("[^a-z0-9\\s]"), " ")
                 .replace(Regex("\\s+"), " ")
                 .trim()
+
+        fun normalizeForMatching(raw: String): String {
+            val base = normalizeText(raw)
+            if (base.isEmpty()) return ""
+            return base.split(' ')
+                .filter { it.isNotEmpty() }
+                .joinToString(" ") { word ->
+                    SLANG_MAP[word] ?: word
+                }
+        }
 
         fun extractFeatures(normalized: String): Map<String, Double> {
             val map = HashMap<String, Double>()
@@ -340,16 +484,26 @@ class OfflineIntentTrainer(
             "scale_get_status" -> if (isId) "Cek Berat" else "Get Weight"
             "maker_get_thermal_risk" -> if (isId) "Cek Suhu" else "Check Temp"
             "scale_hold_toggle" -> "Hold"
+            "scale_set_unit" -> if (isId) "Ganti Satuan" else "Switch Unit"
             "scale_timer_control" -> "Timer"
+            "scale_get_device_health" -> if (isId) "Cek Perangkat" else "Device Health"
             "price_calculate_live" -> if (isId) "Hitung Harga" else "Calc Price"
             "price_lookup" -> if (isId) "Daftar Harga" else "List Prices"
+            "price_save" -> if (isId) "Simpan Harga" else "Save Price"
+            "commerce_cart_add" -> if (isId) "Masuk Keranjang" else "Add to Cart"
+            "commerce_cart_list" -> if (isId) "Cek Keranjang" else "List Cart"
+            "commerce_cart_checkout" -> if (isId) "Checkout Niaga" else "Checkout Cart"
             "container_list" -> if (isId) "Daftar Wadah" else "List Vessels"
             "memory_list" -> if (isId) "Lihat Memori" else "List Memory"
             "note_list" -> if (isId) "Lihat Catatan" else "List Notes"
+            "note_save" -> if (isId) "Simpan Catatan" else "Save Note"
             "recipe_control" -> if (isId) "Kontrol Resep" else "Recipe Control"
             "recipe_get_progress" -> if (isId) "Progres Resep" else "Recipe Status"
             "maker_calc_resin_ratio" -> if (isId) "Rasio Resin" else "Resin Ratio"
             "culinary_scale_bakers_formula" -> if (isId) "Rumus Roti" else "Baker Formula"
+            "barista_get_brew_metrics" -> if (isId) "Rasio Seduh" else "Brew Metrics"
+            "industrial_estimate_pieces" -> if (isId) "Hitung Pcs" else "Count Pieces"
+            "app_navigate" -> if (isId) "Buka Menu" else "Open Screen"
             "scale_ping" -> "Ping Link"
             else -> intentName
         }

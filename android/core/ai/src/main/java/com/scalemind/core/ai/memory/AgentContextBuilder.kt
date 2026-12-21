@@ -48,7 +48,7 @@ data class PatternItem(
  * Prioritizes: pinned memories -> learned patterns -> pinned/recent notes -> recent chat turns.
  */
 object AgentContextBuilder {
-    const val DEFAULT_MAX_CHARS = 900
+    const val DEFAULT_MAX_CHARS = 2400
 
     fun buildPromptBlock(
         languageTag: String,
@@ -71,12 +71,12 @@ object AgentContextBuilder {
 
         if (!activeRecipeSummary.isNullOrBlank()) {
             val header = if (isId) "[RESEP AKTIF]" else "[ACTIVE RECIPE]"
-            sections.add("$header ${activeRecipeSummary.trim().take(120)}")
+            sections.add("$header ${activeRecipeSummary.trim().take(160)}")
         }
 
         if (topPrices.isNotEmpty()) {
             val header = if (isId) "[HARGA BARANG]" else "[ITEM PRICES]"
-            val lines = topPrices.take(5).map { p ->
+            val lines = topPrices.take(15).map { p ->
                 "${p.displayName}: ${ContainerAndPriceMatcher.formatCurrency(p.pricePerBaseUnit, p.currency)}/${p.baseUnitLabel}"
             }
             sections.add("$header ${lines.joinToString(", ")}")
@@ -84,12 +84,12 @@ object AgentContextBuilder {
 
         val sortedMemories = memories
             .sortedWith(compareByDescending<MemoryItem> { it.pinned }.thenByDescending { it.confidence }.thenByDescending { it.updatedAtMs })
-            .take(10)
+            .take(12)
         if (sortedMemories.isNotEmpty()) {
             val header = if (isId) "[MEMORI PENGGUNA]" else "[USER MEMORY]"
             val lines = sortedMemories.map { m ->
                 val pin = if (m.pinned) "* " else "- "
-                "$pin${m.key}: ${m.content.trim().take(100)}"
+                "$pin${m.key}: ${m.content.trim().take(140)}"
             }
             sections.add((listOf(header) + lines).joinToString("\n"))
         }
@@ -97,7 +97,7 @@ object AgentContextBuilder {
         val strongPatterns = patterns
             .filter { it.sampleCount >= 2 }
             .sortedWith(compareByDescending<PatternItem> { it.sampleCount }.thenByDescending { it.lastSeenMs })
-            .take(5)
+            .take(6)
         if (strongPatterns.isNotEmpty()) {
             val header = if (isId) "[POLA KEBIASAAN]" else "[LEARNED PATTERNS]"
             val lines = strongPatterns.map { p -> formatPatternLine(p, isId) }
@@ -106,7 +106,7 @@ object AgentContextBuilder {
 
         val topNotes = notes
             .sortedWith(compareByDescending<NoteItem> { it.pinned }.thenByDescending { it.updatedAtMs })
-            .take(3)
+            .take(6)
         if (topNotes.isNotEmpty()) {
             val header = if (isId) "[CATATAN TERKAIT]" else "[KEY NOTES]"
             val lines = topNotes.map { n ->
@@ -115,19 +115,19 @@ object AgentContextBuilder {
                     n.tempCelsius?.let { add(String.format(Locale.US, "%.1f°C", it)) }
                 }.joinToString("/")
                 val suffix = if (meta.isNotEmpty()) " ($meta)" else ""
-                "- ${n.title.trim().take(36)}$suffix: ${n.body.trim().replace('\n', ' ').take(60)}"
+                "- #${n.id} ${n.title.trim().take(40)}$suffix: ${n.body.trim().replace('\n', ' ').take(120)}"
             }
             sections.add((listOf(header) + lines).joinToString("\n"))
         }
 
         val recentTurns = recentMessages
             .filter { it.role == TranscriptEntry.Role.USER || it.role == TranscriptEntry.Role.ASSISTANT }
-            .takeLast(6)
+            .takeLast(8)
         if (recentTurns.isNotEmpty()) {
             val header = if (isId) "[RINGKASAN PERCAKAPAN TERAKHIR]" else "[RECENT CONVERSATION]"
             val lines = recentTurns.map { t ->
                 val who = if (t.role == TranscriptEntry.Role.USER) "U" else "A"
-                "$who: ${t.text.trim().replace('\n', ' ').take(70)}"
+                "$who: ${t.text.trim().replace('\n', ' ').take(140)}"
             }
             sections.add((listOf(header) + lines).joinToString("\n"))
         }

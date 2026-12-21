@@ -3,6 +3,8 @@ package com.scalemind.ai
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
+import android.speech.tts.TextToSpeech
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.clickable
@@ -15,6 +17,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -39,6 +42,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.scalemind.core.ai.audio.GeminiNeuralTtsClient
+import com.scalemind.core.ai.audio.OfflineVoiceOption
+import com.scalemind.core.ai.audio.TtsAvailabilityStatus
 import com.scalemind.core.ai.backend.GeminiLiveProtocolCodec
 import com.scalemind.core.ai.contract.AgentBackendType
 import com.scalemind.core.ai.contract.AgentConfig
@@ -303,6 +308,9 @@ fun AiSettingsTab(
     onResetTokenUsage: () -> Unit,
     onReconnectAgent: () -> Unit,
     onClearChat: () -> Unit,
+    offlineTtsStatus: TtsAvailabilityStatus = TtsAvailabilityStatus(),
+    offlineVoices: List<OfflineVoiceOption> = emptyList(),
+    onTestOfflineVoice: () -> Unit = {},
 ) {
     val colors = LocalSkeuoColors.current
     val context = LocalContext.current
@@ -854,6 +862,108 @@ fun AiSettingsTab(
                         style = SkeuoTypography.microLabel,
                         color = colors.labelEngraved,
                     )
+                    Spacer(Modifier.height(6.dp))
+                    val isIdLang = DynamicLocaleManager.isIndonesian()
+                    val selectedVoiceName = if (isIdLang) settings.offlineTtsVoiceId else settings.offlineTtsVoiceEn
+                    if (offlineTtsStatus.missingLanguageData) {
+                        Text(
+                            text = stringResource(R.string.offline_tts_missing_data),
+                            style = SkeuoTypography.microLabel,
+                            color = colors.amberText,
+                        )
+                    } else if (offlineTtsStatus.activeVoiceName.isNotBlank()) {
+                        Text(
+                            text = stringResource(
+                                R.string.offline_tts_active_fmt,
+                                offlineTtsStatus.activeVoiceName,
+                                offlineTtsStatus.offlineVoiceCount,
+                            ),
+                            style = SkeuoTypography.microLabel,
+                            color = colors.emeraldText,
+                        )
+                    }
+                    if (offlineVoices.isNotEmpty()) {
+                        Spacer(Modifier.height(6.dp))
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            SkeuoChip(
+                                label = stringResource(R.string.offline_tts_voice_auto),
+                                selected = selectedVoiceName.isBlank(),
+                                accentColor = colors.ledEmeraldActive,
+                                onClick = {
+                                    if (isIdLang) settingsStore.setOfflineTtsVoiceId("") else settingsStore.setOfflineTtsVoiceEn("")
+                                },
+                            )
+                            offlineVoices.take(8).forEach { voice ->
+                                SkeuoChip(
+                                    label = voice.displayName,
+                                    selected = selectedVoiceName.equals(voice.name, ignoreCase = true),
+                                    accentColor = colors.accentCyan,
+                                    onClick = {
+                                        if (isIdLang) settingsStore.setOfflineTtsVoiceId(voice.name) else settingsStore.setOfflineTtsVoiceEn(voice.name)
+                                    },
+                                )
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = stringResource(R.string.offline_tts_rate_fmt, settings.offlineTtsRate),
+                        style = SkeuoTypography.microLabel,
+                        color = colors.labelEngraved,
+                    )
+                    Slider(
+                        value = settings.offlineTtsRate,
+                        onValueChange = { settingsStore.setOfflineTtsRate(it) },
+                        valueRange = 0.75f..1.35f,
+                    )
+                    Text(
+                        text = stringResource(R.string.offline_tts_pitch_fmt, settings.offlineTtsPitch),
+                        style = SkeuoTypography.microLabel,
+                        color = colors.labelEngraved,
+                    )
+                    Slider(
+                        value = settings.offlineTtsPitch,
+                        onValueChange = { settingsStore.setOfflineTtsPitch(it) },
+                        valueRange = 0.85f..1.25f,
+                    )
+                    AiToggleRow(stringResource(R.string.offline_tts_emotion_prosody), settings.offlineTtsEmotionProsody) {
+                        settingsStore.setOfflineTtsEmotionProsody(it)
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        SkeuoTactileButton(
+                            label = stringResource(R.string.offline_tts_btn_test),
+                            icon = SkeuoIcons.Play,
+                            selected = true,
+                            accentColor = colors.ledEmeraldActive,
+                            height = 38.dp,
+                            onClick = onTestOfflineVoice,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (offlineTtsStatus.missingLanguageData || offlineVoices.isEmpty()) {
+                            SkeuoTactileButton(
+                                label = stringResource(R.string.offline_tts_btn_download),
+                                icon = SkeuoIcons.Save,
+                                accentColor = colors.accentCyan,
+                                height = 38.dp,
+                                onClick = {
+                                    runCatching {
+                                        context.startActivity(
+                                            Intent(TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA)
+                                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                        )
+                                    }
+                                },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
                 }
 
                 AgentBackendType.GEMINI_LIVE -> {
@@ -1038,7 +1148,7 @@ fun AiSettingsTab(
                             stringResource(R.string.ai_scope_contextual),
                             stringResource(R.string.ai_scope_all),
                         ),
-                        selectedIndex = scopes.indexOf(draft.toolScope).coerceAtLeast(1),
+                        selectedIndex = scopes.indexOf(draft.toolScope).coerceAtLeast(0),
                         onSelect = { draft.toolScope = scopes[it] },
                     )
                     Spacer(Modifier.height(6.dp))

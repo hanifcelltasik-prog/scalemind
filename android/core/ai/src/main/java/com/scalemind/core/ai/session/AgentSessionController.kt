@@ -7,9 +7,14 @@ import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import android.util.Log
 import com.scalemind.core.ai.audio.AudioPipelineManager
 import com.scalemind.core.ai.audio.GeminiNeuralTtsClient
+import com.scalemind.core.ai.audio.OfflineSpeechNormalizer
+import com.scalemind.core.ai.audio.OfflineTtsVoiceSelector
+import com.scalemind.core.ai.audio.OfflineVoiceOption
+import com.scalemind.core.ai.audio.TtsAvailabilityStatus
 import com.scalemind.core.ai.backend.GeminiLiveBackend
 import com.scalemind.core.ai.backend.OfflineCommandBackend
 import com.scalemind.core.ai.backend.OpenAiCompatBackend
@@ -129,10 +134,18 @@ class AgentSessionController(
     private val _activeContainer = MutableStateFlow<ContainerProfileInfo?>(null)
     val activeContainer: StateFlow<ContainerProfileInfo?> = _activeContainer.asStateFlow()
 
+    private val _offlineTtsStatus = MutableStateFlow(TtsAvailabilityStatus())
+    val offlineTtsStatus: StateFlow<TtsAvailabilityStatus> = _offlineTtsStatus.asStateFlow()
+
     var ttsReadoutEnabled: Boolean = true
     var bargeInEnabled: Boolean = true
     var proactiveTtsMode: ProactiveTtsMode = ProactiveTtsMode.MANUAL
     var quietModeEnabled: Boolean = false
+    var offlineTtsRate: Float = 1.0f
+    var offlineTtsPitch: Float = 1.0f
+    var offlineTtsVoiceId: String = ""
+    var offlineTtsVoiceEn: String = ""
+    var offlineTtsEmotionProsody: Boolean = true
     var currentClusterProvider: () -> String = { "ASSISTANT" }
     var offlineFallbackMatcher: ((input: String, lang: String) -> OfflineCommandBackend.ParsedIntent?)? = null
     var offlineDisambiguateHandler: ((input: String, lang: String) -> Boolean)? = null
@@ -142,16 +155,74 @@ class AgentSessionController(
             tts = TextToSpeech(appContext) { status ->
                 if (status == TextToSpeech.SUCCESS) {
                     ttsReady = true
-                    DynamicLocaleManager.syncTextToSpeechLocale(tts)
+                    tts?.setOnUtteranceProgressListener(
+                        object : UtteranceProgressListener() {
+                            override fun onStart(utteranceId: String?) {
+                                scope.launch {
+                                    if (!_isMicCapturing.value && _state.value != AgentState.LISTENING) {
+                                        _state.value = AgentState.SPEAKING
+                                    }
+                                }
+                            }
+
+                            override fun onDone(utteranceId: String?) {
+                                scope.launch {
+                                    if (_state.value == AgentState.SPEAKING) {
+                                        _state.value = if (activeBackend?.isReady == true) AgentState.IDLE else AgentState.DISCONNECTED
+                                    }
+                                }
+                            }
+
+                            @Deprecated("Deprecated in Java")
+                            override fun onError(utteranceId: String?) {
+                                scope.launch {
+                                    if (_state.value == AgentState.SPEAKING) {
+                                        _state.value = if (activeBackend?.isReady == true) AgentState.IDLE else AgentState.DISCONNECTED
+                                    }
+                                }
+                            }
+                        },
+                    )
+                    syncLanguage()
                 }
             }
         }
     }
 
     fun syncLanguage() {
-        if (ttsReady) {
-            DynamicLocaleManager.syncTextToSpeechLocale(tts)
+        if (!ttsReady) return
+        val lang = DynamicLocaleManager.activeLanguageTag()
+        val preferred = if (DynamicLocaleManager.isIndonesian(lang)) offlineTtsVoiceId else offlineTtsVoiceEn
+        _offlineTtsStatus.value = OfflineTtsVoiceSelector.applyBestOfflineVoice(tts, lang, preferred)
+    }
+
+    fun listOfflineVoices(languageTag: String = DynamicLocaleManager.activeLanguageTag()): List<OfflineVoiceOption> =
+        if (ttsReady) OfflineTtsVoiceSelector.listOfflineVoices(tts, languageTag) else emptyList()
+
+    fun updateOfflineTtsPreferences(
+        rate: Float,
+        pitch: Float,
+        voiceId: String,
+        voiceEn: String,
+        emotionProsody: Boolean,
+    ) {
+        offlineTtsRate = rate.coerceIn(0.75f, 1.35f)
+        offlineTtsPitch = pitch.coerceIn(0.85f, 1.25f)
+        offlineTtsVoiceId = voiceId.trim()
+        offlineTtsVoiceEn = voiceEn.trim()
+        offlineTtsEmotionProsody = emotionProsody
+        syncLanguage()
+    }
+
+    fun previewOfflineTts(sampleText: String? = null) {
+        if (!ttsReady) return
+        val isId = DynamicLocaleManager.isIndonesian()
+        val text = sampleText?.takeIf { it.isNotBlank() } ?: if (isId) {
+            "Halo, saya ScaleMind. Berat sekarang 125.42 g, suhu 92.5 °C, harga Rp 45.000/kg."
+        } else {
+            "Hello, I am ScaleMind. Current weight is 125.42 g, temperature 92.5 °C, ratio 1:15."
         }
+        speakLocally(text, useAddQueue = false, forceSpeak = true, emotion = AgentEmotion.HAPPY)
     }
 
     fun updateTtsReadoutEnabled(enabled: Boolean) {
@@ -177,12 +248,27 @@ class AgentSessionController(
         val cleaned = summary.trim()
         if (cleaned.isEmpty()) return
         val now = System.currentTimeMillis()
-        if (now - lastContextPushMs < 3_000L) return
+        if (now - lastContextPushMs < 1_500L) return
         lastContextPushMs = now
         val backend = activeBackend ?: return
         if (!backend.isReady) return
         scope.launch {
+            if (backend.backendType == AgentBackendType.OPENAI_COMPAT && contextProvider != null) {
+                val fullCtx = runCatching { contextProvider.invoke() }.getOrDefault("")
+                if (fullCtx.isNotBlank()) {
+                    backend.injectSystemContext("[FULL_CONTEXT]\n$fullCtx")
+                    return@launch
+                }
+            }
             backend.injectSystemContext("[MEMORY_UPDATED]\n$cleaned")
+        }
+    }
+
+    fun updateActiveCluster(clusterName: String) {
+        val backend = activeBackend ?: return
+        if (!backend.isReady || backend.backendType != AgentBackendType.OPENAI_COMPAT) return
+        scope.launch {
+            backend.injectSystemContext("[CLUSTER]$clusterName")
         }
     }
 
@@ -285,6 +371,9 @@ class AgentSessionController(
         AgentBackendType.OFFLINE_LOCAL -> OfflineCommandBackend().apply {
             fallbackIntentMatcher = offlineFallbackMatcher
             onLowConfidenceDisambiguate = offlineDisambiguateHandler
+            lastAssistantMessageProvider = {
+                _transcript.value.lastOrNull { it.role == TranscriptEntry.Role.ASSISTANT }?.text
+            }
         }
         AgentBackendType.OPENAI_COMPAT -> OpenAiCompatBackend()
         AgentBackendType.GEMINI_LIVE -> GeminiLiveBackend()
@@ -331,6 +420,15 @@ class AgentSessionController(
                 backend.sendTextMessage(cleaned)
                 return@launch
             }
+            if (current.backendType == AgentBackendType.OPENAI_COMPAT) {
+                current.injectSystemContext("[CLUSTER]${currentClusterProvider()}")
+                contextProvider?.let { cp ->
+                    val freshCtx = runCatching { cp.invoke() }.getOrDefault("")
+                    if (freshCtx.isNotBlank()) {
+                        current.injectSystemContext("[FULL_CONTEXT]\n$freshCtx")
+                    }
+                }
+            }
             current.sendTextMessage(cleaned)
         }
     }
@@ -338,7 +436,9 @@ class AgentSessionController(
     private suspend fun tryHandleOfflineFastPath(text: String, isFallback: Boolean): Boolean {
         val lang = DynamicLocaleManager.activeLanguageTag()
         val isId = lang == "id" || lang == "in"
-        val parsed = OfflineCommandBackend.parseIntent(text, lang) ?: return false
+        if (!isFallback && !OfflineCommandBackend.isStrictFastPathCommand(text)) return false
+        val lastAssistant = _transcript.value.lastOrNull { it.role == TranscriptEntry.Role.ASSISTANT }?.text
+        val parsed = OfflineCommandBackend.parseIntent(text, lang, lastAssistant) ?: return false
 
         // Always intercept safety-blocked calibration/reset requests locally.
         if (parsed.blockedReason != null) {
@@ -353,7 +453,11 @@ class AgentSessionController(
 
         val toolName = parsed.toolName ?: return false
         val fastPathTools = if (isFallback) {
-            setOf("scale_get_status", "scale_tare", "scale_set_unit", "scale_hold_toggle", "scale_timer_control", "scale_ping", "maker_get_thermal_risk")
+            setOf(
+                "scale_get_status", "scale_tare", "scale_set_unit", "scale_hold_toggle",
+                "scale_timer_control", "scale_ping", "maker_get_thermal_risk",
+                "note_save", "price_save", "price_save_batch",
+            )
         } else {
             setOf("scale_get_status", "scale_tare", "scale_set_unit", "scale_hold_toggle", "scale_timer_control", "scale_ping")
         }
@@ -441,6 +545,18 @@ class AgentSessionController(
             "maker_get_thermal_risk" -> {
                 val msg = obj?.optString("risk", "").orEmpty().ifBlank { resultJson.take(100) }
                 if (isId) "Status termal: $msg." else "Thermal status: $msg."
+            }
+            "note_save" -> {
+                val title = obj?.optString("title", "Catatan").orEmpty().ifBlank { "Catatan" }
+                if (isId) "Catatan '$title' tersimpan." else "Note '$title' saved."
+            }
+            "price_save" -> {
+                val name = obj?.optString("display_name", "").orEmpty()
+                if (isId) "Harga $name disimpan ke daftar Niaga." else "Saved $name price to Commerce."
+            }
+            "price_save_batch" -> {
+                val count = obj?.optInt("saved_count", 0) ?: 0
+                if (isId) "$count harga barang disimpan ke daftar Niaga." else "Saved $count item prices to Commerce."
             }
             else -> if (isId) "Perintah selesai." else "Command completed."
         }
@@ -941,11 +1057,32 @@ class AgentSessionController(
         }
     }
 
-    private fun speakLocally(text: String, useAddQueue: Boolean = false) {
-        if (!ttsReadoutEnabled || !ttsReady) return
-        DynamicLocaleManager.syncTextToSpeechLocale(tts)
+    private fun speakLocally(
+        text: String,
+        useAddQueue: Boolean = false,
+        forceSpeak: Boolean = false,
+        emotion: AgentEmotion = _emotion.value,
+    ) {
+        if ((!ttsReadoutEnabled && !forceSpeak) || !ttsReady) return
+        val engine = tts ?: return
+        val lang = DynamicLocaleManager.activeLanguageTag()
+        val isId = DynamicLocaleManager.isIndonesian(lang)
+        val preferred = if (isId) offlineTtsVoiceId else offlineTtsVoiceEn
+        _offlineTtsStatus.value = OfflineTtsVoiceSelector.applyBestOfflineVoice(engine, lang, preferred)
+        val (rate, pitch) = OfflineSpeechNormalizer.prosodyForEmotion(
+            emotion = emotion,
+            baseRate = offlineTtsRate,
+            basePitch = offlineTtsPitch,
+            enableEmotionProsody = offlineTtsEmotionProsody,
+        )
+        runCatching {
+            engine.setSpeechRate(rate)
+            engine.setPitch(pitch)
+        }
+        val spoken = OfflineSpeechNormalizer.normalize(text, isId)
+        if (spoken.isBlank()) return
         val queueMode = if (useAddQueue) TextToSpeech.QUEUE_ADD else TextToSpeech.QUEUE_FLUSH
-        runCatching { tts?.speak(text, queueMode, null, "sm_${System.currentTimeMillis()}") }
+        runCatching { engine.speak(spoken, queueMode, null, "sm_${System.currentTimeMillis()}") }
     }
 
     private fun appendEntry(role: TranscriptEntry.Role, text: String, emotion: AgentEmotion) {

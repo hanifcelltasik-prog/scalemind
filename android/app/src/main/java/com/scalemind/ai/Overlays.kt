@@ -33,6 +33,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.scalemind.core.ai.audio.OfflineVoiceOption
+import com.scalemind.core.ai.audio.TtsAvailabilityStatus
 import com.scalemind.core.ai.contract.AgentBackendType
 import com.scalemind.core.ai.contract.AgentConfig
 import com.scalemind.core.ai.contract.AgentState
@@ -72,6 +74,9 @@ fun SettingsOverlayScreen(
     onLanguageChanged: () -> Unit,
     onTestBeep: () -> Unit = {},
     onClearChat: () -> Unit,
+    offlineTtsStatus: TtsAvailabilityStatus = TtsAvailabilityStatus(),
+    offlineVoices: List<OfflineVoiceOption> = emptyList(),
+    onTestOfflineVoice: () -> Unit = {},
     onClose: () -> Unit,
 ) {
     val colors = LocalSkeuoColors.current
@@ -358,6 +363,9 @@ fun SettingsOverlayScreen(
                         onResetTokenUsage = onResetTokenUsage,
                         onReconnectAgent = onReconnectAgent,
                         onClearChat = onClearChat,
+                        offlineTtsStatus = offlineTtsStatus,
+                        offlineVoices = offlineVoices,
+                        onTestOfflineVoice = onTestOfflineVoice,
                     )
                 }
 

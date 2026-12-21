@@ -8,10 +8,12 @@ import com.scalemind.core.ai.contract.AgentEvent
 import com.scalemind.core.ai.contract.AgentState
 import com.scalemind.core.ai.contract.AgentTool
 import com.scalemind.core.ai.contract.ListenMode
+import com.scalemind.core.ai.offline.OfflineSlotExtractor
 import com.scalemind.core.ai.proactive.ContainerAndPriceMatcher
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
 import java.util.UUID
@@ -40,6 +42,12 @@ class OfflineCommandBackend : AgentBackend {
      * (active learning: prompts user with 1-tap intent chips instead of guessing blindly).
      */
     var onLowConfidenceDisambiguate: ((input: String, lang: String) -> Boolean)? = null
+
+    /**
+     * Provides the most recent assistant message text so offline commands like
+     * "catat hasil tadi" or "masukkan harga tadi ke niaga" work without cloud tokens.
+     */
+    var lastAssistantMessageProvider: (() -> String?)? = null
 
     override suspend fun connect(config: AgentConfig, tools: List<AgentTool>) {
         activeLang = config.languageTag
@@ -73,17 +81,25 @@ class OfflineCommandBackend : AgentBackend {
         _events.tryEmit(AgentEvent.StateChanged(AgentState.THINKING))
         _events.tryEmit(AgentEvent.EmotionChanged(AgentEmotion.THINKING))
 
-        val intent = parseIntent(cleaned, activeLang)
-            ?: fallbackIntentMatcher?.invoke(cleaned, activeLang)
+        val lastAssistant = lastAssistantMessageProvider?.invoke()
+        val rawIntent = parseIntent(cleaned, activeLang, lastAssistant)
+            ?: fallbackIntentMatcher?.invoke(cleaned, activeLang)?.let { learned ->
+                if (learned.blockedReason == null && learned.argsJson.isBlank() || learned.argsJson == "{}") {
+                    learned.copy(argsJson = OfflineSlotExtractor.extract(learned.toolName, cleaned, activeLang))
+                } else {
+                    learned
+                }
+            }
+        val intent = rawIntent
         pendingUserIntent = intent
         if (intent == null) {
             if (onLowConfidenceDisambiguate?.invoke(cleaned, activeLang) == true) {
                 return
             }
             val reply = if (isId()) {
-                "Maaf, perintah offline belum dikenali. Coba: tare, berat, suhu, ganti ke oz/gram/ml, mulai timer, atau rasio resin 2:1."
+                "Perintah offline belum dikenali. Coba: tare, berat, suhu, ganti ke oz/gram/ml, mulai timer, rasio resin 2:1, daftar harga, atau ketik 'bantuan'. Kamu juga bisa melatih frasa ini di Pustaka > Otak AI."
             } else {
-                "Offline command not recognized. Try: tare, weight, temperature, switch to oz/g/ml, start timer, or resin ratio 2:1."
+                "Offline command not recognized. Try: tare, weight, temperature, switch to oz/g/ml, start timer, resin ratio 2:1, list prices, or type 'help'. You can also teach this phrase in Library > AI Brain."
             }
             emitReply(reply, AgentEmotion.NEUTRAL)
             return
@@ -91,6 +107,17 @@ class OfflineCommandBackend : AgentBackend {
 
         if (intent.blockedReason != null) {
             emitReply(intent.blockedReason, AgentEmotion.ALERT)
+            pendingUserIntent = null
+            return
+        }
+
+        if (intent.toolName == "help") {
+            val helpText = if (isId()) {
+                "Mode offline siap membantu: tare, cek berat, cek suhu, ganti satuan (g, oz, lb, ml), hold, timer, rasio resin 2:1, rumus roti 68%, simpan atau lihat harga Niaga, kelola keranjang, simpan atau lihat catatan, memori, resep langkah demi langkah, dan cek koneksi. Latih frasa pribadimu di Pustaka menu Otak AI."
+            } else {
+                "Offline mode can run: tare, weight, temperature, switch unit (g, oz, lb, ml), hold, timer, resin ratio 2:1, baker's formula 68%, save or list Commerce prices, manage cart, save or list notes, memories, step-by-step recipes, and link ping. Teach custom phrases in Library > AI Brain."
+            }
+            emitReply(helpText, AgentEmotion.HAPPY)
             pendingUserIntent = null
             return
         }
@@ -270,6 +297,15 @@ class OfflineCommandBackend : AgentBackend {
                 val title = obj.optString("title", "Catatan")
                 if (isId()) "Catatan '$title' tersimpan." else "Note '$title' saved."
             }
+            "note_append" -> {
+                val title = obj.optString("title", "Catatan")
+                if (isId()) "Isi ditambahkan ke catatan '$title'." else "Appended to note '$title'."
+            }
+            "note_get" -> {
+                val title = obj.optString("title", "Catatan")
+                val body = obj.optString("body", "")
+                "$title: ${body.take(220)}"
+            }
             "note_update" -> {
                 val title = obj.optString("title", "Catatan")
                 if (isId()) "Catatan '$title' diperbarui." else "Note '$title' updated."
@@ -281,6 +317,55 @@ class OfflineCommandBackend : AgentBackend {
                 val curr = obj.optString("currency", "IDR")
                 val fmt = ContainerAndPriceMatcher.formatCurrency(price, curr)
                 if (isId()) "Siap, harga $name disimpan: $fmt/$unit." else "Saved price for $name: $fmt/$unit."
+            }
+            "price_save_batch" -> {
+                val count = obj.optInt("saved_count", 0)
+                val names = obj.optString("summary", "")
+                if (isId()) {
+                    "Siap, $count harga barang disimpan ke daftar Niaga${if (names.isNotBlank()) ": $names" else "."}"
+                } else {
+                    "Saved $count item prices to Commerce${if (names.isNotBlank()) ": $names" else "."}"
+                }
+            }
+            "commerce_select_item" -> {
+                val name = obj.optString("display_name", "")
+                if (isId()) "Barang Niaga aktif: $name." else "Active Commerce item: $name."
+            }
+            "commerce_cart_add" -> {
+                val name = obj.optString("item_name", "Item")
+                val total = obj.optLong("total_amount", 0L)
+                val curr = obj.optString("currency", "IDR")
+                val fmt = ContainerAndPriceMatcher.formatCurrency(total, curr)
+                if (isId()) "$name ($fmt) ditambahkan ke keranjang Niaga." else "Added $name ($fmt) to Commerce cart."
+            }
+            "commerce_cart_list" -> {
+                val count = obj.optInt("count", 0)
+                val sub = obj.optLong("subtotal", 0L)
+                val fmt = ContainerAndPriceMatcher.formatCurrency(sub, "IDR")
+                if (isId()) "Keranjang Niaga: $count item (Subtotal $fmt)." else "Commerce cart: $count items (Subtotal $fmt)."
+            }
+            "commerce_cart_checkout" -> {
+                val count = obj.optInt("committed_count", 0)
+                if (isId()) "$count transaksi keranjang disimpan ke Riwayat Niaga." else "Saved $count cart items to Commerce history."
+            }
+            "commerce_cart_clear" -> if (isId()) "Keranjang Niaga dikosongkan." else "Commerce cart cleared."
+            "barista_get_brew_metrics" -> {
+                val dose = obj.optDouble("dose_g", 0.0)
+                val target = obj.optDouble("target_water_g", 0.0)
+                val ratio = obj.optDouble("ratio", 15.0)
+                if (isId()) {
+                    "Dosis %.1f g (1:%.0f) -> target air %.0f g.".format(Locale.US, dose, ratio, target)
+                } else {
+                    "Dose %.1f g (1:%.0f) -> target water %.0f g.".format(Locale.US, dose, ratio, target)
+                }
+            }
+            "industrial_estimate_pieces" -> {
+                val pcs = obj.optInt("estimated_pieces", 0)
+                if (isId()) "Perkiraan jumlah: $pcs pcs." else "Estimated count: $pcs pieces."
+            }
+            "app_navigate" -> {
+                val tab = obj.optString("tab", "")
+                if (isId()) "Membuka menu $tab." else "Opened $tab."
             }
             "price_calculate_live" -> {
                 val name = obj.optString("display_name", "")
@@ -395,10 +480,48 @@ class OfflineCommandBackend : AgentBackend {
     companion object {
         private val RATIO_REGEX = Regex("(\\d+(?:\\.\\d+)?)\\s*[:/]\\s*(\\d+(?:\\.\\d+)?)")
         private val NUMBER_REGEX = Regex("(\\d+(?:\\.\\d+)?)")
+        private val NON_FAST_PATH_WORDS = setOf(
+            "catat", "simpan", "tulis", "harga", "niaga", "daftar", "list", "note", "notes",
+            "price", "prices", "jelaskan", "kenapa", "mengapa", "bagaimana", "apa", "siapa",
+            "explain", "why", "how", "buat", "buatkan", "create", "resep", "recipe", "hasil",
+            "tadi", "barusan", "protein", "kalori", "keranjang", "cart", "menu", "dari",
+            "yang", "lalu", "kemudian", "setelah", "sebelum", "bandingkan", "compare",
+            "analisis", "analisa", "analyze", "cari", "search", "edit", "ubah", "hapus", "delete",
+        )
 
-        fun parseIntent(input: String, lang: String = "id"): ParsedIntent? {
+        /**
+         * Returns true ONLY for short, unambiguous pure scale/hardware commands (or blocked safety
+         * phrases) so Hybrid Offline-First never hijacks Cloud AI general questions or multi-step tasks.
+         */
+        fun isStrictFastPathCommand(input: String): Boolean {
+            val q = input.trim().lowercase(Locale.US)
+            if (q.isEmpty()) return false
+            if (q.contains("kalibrasi") || q.contains("calibrate") ||
+                q.contains("factory reset") || q.contains("reset pabrik") ||
+                Regex("\\bota(?:_begin|_confirm)?\\b").containsMatchIn(q)
+            ) {
+                return true
+            }
+            val words = q.replace(Regex("[^a-z0-9\\s]"), " ").trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+            if (words.isEmpty() || words.size > 5) return false
+            if (words.any { it in NON_FAST_PATH_WORDS }) return false
+            return true
+        }
+
+        fun parseIntent(
+            input: String,
+            lang: String = "id",
+            lastAssistantText: String? = null,
+        ): ParsedIntent? {
             val q = input.trim().lowercase(Locale.US)
             val isId = lang == "id" || lang == "in"
+
+            // Help / capability guide
+            if (q == "bantuan" || q == "help" || q == "menu" ||
+                q.contains("apa yang bisa") || q.contains("daftar perintah") || q.contains("what can you do")
+            ) {
+                return ParsedIntent("help")
+            }
 
             // Safety policy: explain refusal immediately for calibration / factory reset / OTA
             if (q.contains("kalibrasi") || q.contains("calibrate") ||
@@ -413,6 +536,46 @@ class OfflineCommandBackend : AgentBackend {
                         "For safety, calibration, factory reset, and OTA cannot run by voice. Use the manual Calibration Wizard."
                     },
                 )
+            }
+
+            // Direct "save last chatbot reply to Commerce price list" command
+            val wantsSaveLastPrices = (q.contains("niaga") || q.contains("daftar harga") || q.contains("list harga") || q.contains("price list")) &&
+                (q.contains("tadi") || q.contains("barusan") || q.contains("di atas") || q.contains("tersebut") || q.contains("itu") || q.contains("hasil") || q.contains("those") || q.contains("last")) &&
+                (q.contains("tulis") || q.contains("masukkan") || q.contains("simpan") || q.contains("catat") || q.contains("tambah") || q.contains("save") || q.contains("add") || q.contains("write"))
+            if (wantsSaveLastPrices && !lastAssistantText.isNullOrBlank()) {
+                val extracted = ContainerAndPriceMatcher.extractPriceEntriesFromText(lastAssistantText)
+                if (extracted.isNotEmpty()) {
+                    return buildBatchPriceIntent(extracted)
+                }
+            }
+
+            // Direct "save last chatbot reply to Notes" command
+            val wantsSaveLastNote = (q.contains("catatan") || q.contains("note")) &&
+                (q.contains("tadi") || q.contains("barusan") || q.contains("di atas") || q.contains("tersebut") || q.contains("itu") || q.contains("hasil") || q.contains("jawaban") || q.contains("balasan") || q.contains("last") || q.contains("that")) &&
+                (q.contains("tulis") || q.contains("masukkan") || q.contains("simpan") || q.contains("catat") || q.contains("save") || q.contains("write"))
+            if (wantsSaveLastNote && !lastAssistantText.isNullOrBlank()) {
+                val title = lastAssistantText.trim()
+                    .lines().firstOrNull { it.isNotBlank() }.orEmpty()
+                    .replace(Regex("^[#*\\-•\\s]+"), "")
+                    .split(Regex("\\s+")).take(5).joinToString(" ").take(42)
+                    .ifBlank { if (isId) "Hasil Asisten AI" else "AI Assistant Note" }
+                return ParsedIntent(
+                    toolName = "note_save",
+                    argsJson = JSONObject()
+                        .put("title", title)
+                        .put("body", lastAssistantText.trim().take(4000))
+                        .put("category", "GENERAL")
+                        .put("attach_live_scale", false)
+                        .toString(),
+                )
+            }
+
+            // Multi-item inline price list command (e.g. "simpan harga apel 35rb/kg, jeruk 28rb/kg")
+            if (q.contains("harga") || q.contains("price") || q.contains("niaga")) {
+                val multi = ContainerAndPriceMatcher.extractPriceEntriesFromText(input)
+                if (multi.size >= 2) {
+                    return buildBatchPriceIntent(multi)
+                }
             }
 
             // Smart container & item price commands (checked BEFORE generic note/log rules)
@@ -516,11 +679,24 @@ class OfflineCommandBackend : AgentBackend {
                 return ParsedIntent("scale_hold_toggle")
             }
 
-            if (q.contains("ganti ke") || q.contains("ubah ke") || q.contains("unit") || q.contains("switch to") || q.contains("satuan")) {
+            if (q.contains("ganti ke") || q.contains("ubah ke") || q.contains("pindah ke") ||
+                q.contains("ubah jadi") || q.contains("pakai satuan") || q.contains("unit") ||
+                q.contains("switch to") || q.contains("satuan")
+            ) {
+                if (Regex("\\bons\\b").containsMatchIn(q) && !q.contains("oz") && !q.contains("ounce")) {
+                    return ParsedIntent(
+                        toolName = "blocked",
+                        blockedReason = if (isId) {
+                            "Di Indonesia 1 ons = 100 gram, berbeda dengan oz imperial (28,35 gram). Gunakan satuan gram untuk ons pasar, atau ucapkan 'ganti ke oz' untuk ounce imperial."
+                        } else {
+                            "Indonesian 'ons' (100 g) differs from imperial 'oz' (28.35 g). Use grams for 100 g increments, or say 'switch to oz' for imperial ounces."
+                        },
+                    )
+                }
                 val unit = when {
-                    q.contains("oz") || q.contains("ounce") || q.contains("ons") -> "oz"
-                    q.contains("lb") || q.contains("pound") || q.contains("pon") -> "lb"
-                    q.contains("ml") -> "ml"
+                    Regex("\\b(oz|ounce|ounces)\\b").containsMatchIn(q) -> "oz"
+                    Regex("\\b(lb|lbs|pound|pounds|pon)\\b").containsMatchIn(q) -> "lb"
+                    Regex("\\b(ml|mililiter|milliliter)\\b").containsMatchIn(q) -> "ml"
                     q.contains("gram") || q.contains(" g") || q.endsWith("g") -> "g"
                     else -> null
                 }
@@ -622,9 +798,15 @@ class OfflineCommandBackend : AgentBackend {
                 return ParsedIntent("note_list")
             }
 
-            if (q.startsWith("catat ") || q.startsWith("buat catatan ") || q.startsWith("take a note ") || q.startsWith("note ")) {
+            if (q.startsWith("catat ") || q.startsWith("buat catatan ") || q.startsWith("tulis catatan ") ||
+                q.startsWith("tulis ke catatan") || q.startsWith("simpan ke catatan") ||
+                q.startsWith("take a note ") || q.startsWith("note ") || q.startsWith("save to note")
+            ) {
                 val body = input.trim()
-                    .replaceFirst(Regex("^(buat\\s+catatan|catat|take\\s+a\\s+note|notes?)\\s*[:\\-]?\\s*", RegexOption.IGNORE_CASE), "")
+                    .replaceFirst(
+                        Regex("^(buat\\s+catatan|tulis\\s+ke\\s+catatan|simpan\\s+ke\\s+catatan|tulis\\s+catatan|catat|take\\s+a\\s+note|save\\s+to\\s+notes?|notes?)\\s*[:\\-]?\\s*", RegexOption.IGNORE_CASE),
+                        "",
+                    )
                     .trim()
                 if (body.isNotEmpty()) {
                     val title = body.split(Regex("\\s+")).take(4).joinToString(" ").take(36)
@@ -635,6 +817,19 @@ class OfflineCommandBackend : AgentBackend {
                 }
             }
 
+            if (q.contains("lihat keranjang") || q.contains("cek keranjang") || q.contains("show cart") || q.contains("list cart")) {
+                return ParsedIntent("commerce_cart_list")
+            }
+            if (q.contains("checkout") || q.contains("simpan keranjang")) {
+                return ParsedIntent("commerce_cart_checkout")
+            }
+            if (q.contains("kosongkan keranjang") || q.contains("clear cart")) {
+                return ParsedIntent("commerce_cart_clear")
+            }
+            if (q.contains("tambah ke keranjang") || q.contains("masukkan ke keranjang") || q.contains("add to cart")) {
+                return ParsedIntent("commerce_cart_add")
+            }
+
             if (q.contains("pola saya") || q.contains("kebiasaan") || q.contains("my pattern") || q.contains("my habit")) {
                 return ParsedIntent("pattern_get_summary")
             }
@@ -643,7 +838,14 @@ class OfflineCommandBackend : AgentBackend {
                 return ParsedIntent("scale_get_status")
             }
 
-            if (q.contains("simpan") || q.contains("catat") || q.contains("log")) {
+            if (q.contains("catat") || q.contains("catatan")) {
+                return ParsedIntent(
+                    "note_save",
+                    OfflineSlotExtractor.extract("note_save", input, lang),
+                )
+            }
+
+            if (q.contains("simpan") || q.contains("log")) {
                 return ParsedIntent(
                     "measurement_log_save",
                     JSONObject().put("label", input.take(40)).put("category", "GENERAL").toString(),
@@ -651,6 +853,22 @@ class OfflineCommandBackend : AgentBackend {
             }
 
             return null
+        }
+
+        private fun buildBatchPriceIntent(items: List<ContainerAndPriceMatcher.ParsedPriceInput>): ParsedIntent {
+            val arr = JSONArray()
+            items.forEach { p ->
+                arr.put(
+                    JSONObject()
+                        .put("display_name", p.displayName)
+                        .put("item_key", p.itemKey)
+                        .put("price_per_base_unit", p.pricePerBaseUnit)
+                        .put("base_unit_grams", p.baseUnitGrams.toDouble())
+                        .put("base_unit_label", p.baseUnitLabel)
+                        .put("currency", p.currency),
+                )
+            }
+            return ParsedIntent("price_save_batch", JSONObject().put("items", arr).toString())
         }
     }
 }

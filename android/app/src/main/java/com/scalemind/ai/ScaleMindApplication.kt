@@ -115,7 +115,8 @@ class ScaleMindApplication : Application() {
         lang: String = DynamicLocaleManager.activeLanguageTag(),
         source: String = "USER_CORRECTION",
     ): Boolean = withContext(Dispatchers.IO) {
-        val ex = TrainingExample(text = text.trim(), intentName = intentName, languageTag = lang, source = source)
+        val normLang = OfflineIntentTrainer.normalizeLang(lang)
+        val ex = TrainingExample(text = text.trim(), intentName = intentName, languageTag = normLang, source = source)
         val ok = offlineTrainer.addUserExample(ex)
         if (ok) {
             database.offlineTrainingDao().upsert(
@@ -131,6 +132,45 @@ class ScaleMindApplication : Application() {
             _trainerStats.value = offlineTrainer.getStats()
         }
         ok
+    }
+
+    suspend fun deleteOfflineExample(entity: OfflineTrainingExampleEntity) = withContext(Dispatchers.IO) {
+        database.offlineTrainingDao().deleteById(entity.id)
+        offlineTrainer.removeUserExample(entity.text, entity.languageTag)
+        _trainerStats.value = offlineTrainer.getStats()
+    }
+
+    suspend fun updateOfflineExample(
+        existing: OfflineTrainingExampleEntity,
+        newPhrase: String,
+        newIntent: String,
+    ): Boolean = withContext(Dispatchers.IO) {
+        val cleaned = newPhrase.trim()
+        if (cleaned.isEmpty()) return@withContext false
+        val normLang = OfflineIntentTrainer.normalizeLang(existing.languageTag)
+        val updated = TrainingExample(text = cleaned, intentName = newIntent, languageTag = normLang, source = existing.source)
+        val added = offlineTrainer.addUserExample(updated)
+        if (!added) return@withContext false
+        // Remove old phrase if normalized text changed
+        val oldNorm = OfflineIntentTrainer.normalizeText(existing.text)
+        val newNorm = OfflineIntentTrainer.normalizeText(cleaned)
+        if (oldNorm != newNorm) {
+            offlineTrainer.removeUserExample(existing.text, existing.languageTag)
+            database.offlineTrainingDao().deleteById(existing.id)
+        }
+        database.offlineTrainingDao().upsert(
+            OfflineTrainingExampleEntity(
+                id = if (oldNorm == newNorm) existing.id else 0L,
+                text = cleaned,
+                normalizedText = newNorm,
+                intentName = newIntent,
+                languageTag = normLang,
+                source = existing.source,
+                createdAtMs = System.currentTimeMillis(),
+            ),
+        )
+        _trainerStats.value = offlineTrainer.getStats()
+        true
     }
 
     suspend fun resetOfflineTrainerToSeed() = withContext(Dispatchers.IO) {
@@ -200,18 +240,18 @@ class ScaleMindApplication : Application() {
 
     suspend fun buildLiveAgentContext(): String = withContext(Dispatchers.IO) {
         val lang = DynamicLocaleManager.activeLanguageTag()
-        val memories = database.agentMemoryDao().getTopForContext(10).map { it.toDomain() }
+        val memories = database.agentMemoryDao().getTopForContext(12).map { it.toDomain() }
         val patterns = database.scalePatternDao().getTopPatterns(minSamples = 2, limit = 6).map { it.toDomain() }
-        val notes = database.agentNoteDao().getPinnedOrRecent(4).map { it.toDomain() }
-        val recentMsgs = database.agentMessageDao().getRecent(8).map { it.toTranscript() }
-        val topPrices = database.itemPriceDao().getAll().take(5).map { it.toDomain() }
+        val notes = database.agentNoteDao().getPinnedOrRecent(6).map { it.toDomain() }
+        val recentMsgs = database.agentMessageDao().getRecent(10).map { it.toTranscript() }
+        val topPrices = database.itemPriceDao().getAll().take(15).map { it.toDomain() }
         AgentContextBuilder.buildPromptBlock(
             languageTag = lang,
             memories = memories,
             patterns = patterns,
             notes = notes,
             recentMessages = recentMsgs,
-            maxChars = if (settingsStore.settings.value.lowTokenMode) 450 else AgentContextBuilder.DEFAULT_MAX_CHARS,
+            maxChars = if (settingsStore.settings.value.lowTokenMode) 900 else AgentContextBuilder.DEFAULT_MAX_CHARS,
             activeContainer = proactiveEngine.activeContainer,
             topPrices = topPrices,
             activeRecipeSummary = recipeRunner.buildPromptSummary(lang == "id" || lang == "in"),

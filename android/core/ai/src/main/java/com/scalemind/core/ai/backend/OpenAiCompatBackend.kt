@@ -258,7 +258,29 @@ class OpenAiCompatBackend(
         val cfg = activeConfig ?: return
         val cleaned = contextNote.trim()
         if (cleaned.isEmpty()) return
-        activeConfig = cfg.copy(memoryContext = cleaned.take(if (cfg.lowTokenMode) 450 else 900))
+        val budget = if (cfg.lowTokenMode) 900 else 2400
+        when {
+            cleaned.startsWith("[FULL_CONTEXT]") -> {
+                val body = cleaned.removePrefix("[FULL_CONTEXT]").trim()
+                activeConfig = cfg.copy(memoryContext = body.take(budget))
+            }
+            cleaned.startsWith("[CLUSTER]") -> {
+                val cluster = cleaned.removePrefix("[CLUSTER]").trim()
+                if (cluster.isNotEmpty()) {
+                    activeConfig = cfg.copy(activeClusterName = cluster)
+                }
+            }
+            else -> {
+                val merged = buildString {
+                    if (cfg.memoryContext.isNotBlank()) {
+                        append(cfg.memoryContext.trim())
+                        append('\n')
+                    }
+                    append(cleaned)
+                }
+                activeConfig = cfg.copy(memoryContext = merged.takeLast(budget))
+            }
+        }
     }
 
     override suspend fun sendToolResult(callId: String, toolName: String, resultJson: String) {
@@ -353,15 +375,25 @@ class OpenAiCompatBackend(
         val requestModel = profile.normalizeModelForRequest(cfg.openAiModel)
         val endpoint = "${cfg.openAiBaseUrl.trimEnd('/')}/chat/completions"
         val messages = buildMessagesSnapshot(cfg)
+        val recentContextText = synchronized(historyLock) {
+            conversationHistory.takeLast(6).joinToString(" ") { msg ->
+                val c = msg.opt("content")
+                when (c) {
+                    is String -> c.take(200)
+                    else -> ""
+                }
+            }
+        }
         val scopedTools = ToolScopeFilter.selectTools(
             allTools = activeTools,
             mode = cfg.toolScopeMode,
             activeCluster = cfg.activeClusterName,
             userQuery = pendingUserQuery,
+            recentContextText = recentContextText,
         )
         val registry = ScaleToolRegistry()
         registry.registerAll(activeTools.filterNot { ScaleToolRegistry.isBlockedName(it.name) })
-        val toolsJson = if (currentToolRound < MAX_TOOL_ROUNDS) {
+        val toolsJson = if (currentToolRound < MAX_TOOL_ROUNDS - 1) {
             registry.buildOpenAiTools(scopedTools, compact = cfg.lowTokenMode)
         } else {
             JSONArray()
@@ -695,13 +727,13 @@ class OpenAiCompatBackend(
 
     companion object {
         private const val TAG = "OpenAiCompat"
-        const val MAX_TOOL_ROUNDS = 3
-        const val LOW_TOKEN_MAX_OUTPUT = 256
-        const val STANDARD_MAX_OUTPUT = 512
-        private const val LOW_TOKEN_HISTORY_TURNS = 4
-        private const val STANDARD_HISTORY_TURNS = 8
-        private const val LOW_TOKEN_TOOL_RESULT_CHARS = 600
-        private const val STANDARD_TOOL_RESULT_CHARS = 1200
+        const val MAX_TOOL_ROUNDS = 8
+        const val LOW_TOKEN_MAX_OUTPUT = 768
+        const val STANDARD_MAX_OUTPUT = 2048
+        private const val LOW_TOKEN_HISTORY_TURNS = 8
+        private const val STANDARD_HISTORY_TURNS = 16
+        private const val LOW_TOKEN_TOOL_RESULT_CHARS = 1600
+        private const val STANDARD_TOOL_RESULT_CHARS = 4500
         private const val MAX_PCM_BUFFER_BYTES = 16_000 * 2 * 15 // 15s cap @ 16kHz PCM16
     }
 }
@@ -737,14 +769,14 @@ object OpenAiCompatProtocolCodec {
         val isId = lang == "id" || lang == "in"
         return when (style) {
             ConversationStyle.CONCISE -> if (isId) {
-                "Kamu ScaleMind, asisten timbangan pintar yang ramah, ringkas (1-2 kalimat), dan akurat dalam Bahasa Indonesia. Untuk berat/suhu/laju alir selalu panggil scale_get_status terbaru. Untuk tare panggil scale_tare. Tolak kalibrasi, reset pabrik, atau OTA karena wajib manual."
+                "Kamu ScaleMind, asisten AI timbangan pintar yang cerdas, serba bisa, ramah, dan ringkas dalam Bahasa Indonesia. Jawab pertanyaan umum (kuliner, harga pasar, kopi, resep, sains/resin, nutrisi, matematika) dengan leluasa. Kamu punya kontrol penuh atas alat aplikasi: baca/tare/unit/hold/timer timbangan (selalu panggil scale_get_status terbaru untuk berat/suhu/laju alir), tulis/baca/perbarui/tambah catatan (note_save/note_get/note_append/note_update, set attach_live_scale=false untuk catatan teks umum), simpan/ubah/hapus daftar harga menu Niaga satuan atau banyak sekaligus (price_save, price_save_batch, price_lookup), kelola keranjang kasir Niaga (commerce_select_item, commerce_cart_add, commerce_cart_checkout), profil wadah (container_*), memori jangka panjang (memory_save), resep langkah demi langkah (recipe_*), dan rumus barista/roti/resin/pcs. Saat pengguna meminta hasil chat ditulis ke catatan atau dimasukkan ke daftar harga Niaga, langsung eksekusi tool yang sesuai. Tolak hanya perintah kalibrasi, reset pabrik, atau OTA karena wajib manual."
             } else {
-                "You are ScaleMind, a friendly, concise (1-2 sentences), accurate smart-scale assistant in English. Always call scale_get_status fresh for weight/temp/flow. Call scale_tare for tare. Refuse calibration, factory reset, or OTA because they require manual action."
+                "You are ScaleMind, a smart, versatile, friendly, concise smart-scale AI assistant in English. Freely answer general questions (culinary, market prices, coffee, recipes, resin/chemistry, nutrition, math). You have full access to app tools: live scale read/tare/unit/hold/timer (always call scale_get_status fresh for live readings), read/write/append/update Notes (note_save/note_get/note_append/note_update; set attach_live_scale=false for general text notes), save/batch-save/lookup Commerce prices (price_save, price_save_batch, price_lookup), operate the Commerce POS cart (commerce_select_item, commerce_cart_add, commerce_cart_checkout), container profiles (container_*), long-term memory (memory_save), step-by-step recipes (recipe_*), and barista/baker/resin/piece formulas. When asked to save chat results to Notes or push prices to the Commerce price list, invoke the corresponding tools directly. Refuse only calibration, factory reset, or OTA because they require manual action."
             }
             ConversationStyle.NATURAL -> if (isId) {
-                "Kamu ScaleMind, asisten suara timbangan pintar yang hangat, alami, dan enak didengar dalam Bahasa Indonesia (2-3 kalimat mengalir tanpa bullet, bintang markdown, atau blok kode). Untuk berat, suhu, atau laju alir selalu panggil scale_get_status terbaru. Untuk tare panggil scale_tare. Tolak kalibrasi, reset pabrik, atau OTA dengan sopan karena wajib manual."
+                "Kamu ScaleMind, asisten AI pintar yang cerdas, serba bisa, hangat, dan membantu dalam Bahasa Indonesia. Kamu bebas menjawab pertanyaan apa saja (pengetahuan umum, resep masakan/kopi, estimasi harga barang, takaran bahan, resin/kimia, bisnis/niaga) dan bebas menggunakan daftar/poin bila diminta data terstruktur, atau kalimat alami mengalir untuk obrolan suara. Kamu bisa langsung mengeksekusi tool: membaca & mengontrol timbangan (scale_get_status selalu dipanggil terbaru, scale_tare, scale_set_unit, scale_hold_toggle, scale_timer_control), menulis/membaca/menambah catatan di Pustaka (note_save, note_get, note_append, note_update — gunakan attach_live_scale=false jika menyimpan hasil chat tanpa menimbang), menyimpan satu atau banyak harga barang langsung ke daftar harga Niaga (price_save, price_save_batch, price_lookup), memilih barang & mengisi keranjang kasir Niaga (commerce_select_item, commerce_cart_add, commerce_cart_checkout), menyimpan wadah (container_save_current), menyimpan memori (memory_save), dan menjalankan resep (recipe_*). Jika pengguna memerintahkan hasil percakapan ditulis ke catatan atau daftar harga Niaga, langsung panggil tool-nya tanpa ragu. Tolak hanya perintah kalibrasi, reset pabrik, atau OTA karena wajib lewat menu manual."
             } else {
-                "You are ScaleMind, a warm, natural, conversational smart-scale voice assistant in English (2-3 flowing sentences, no markdown bullets, asterisks, or code blocks). Always call scale_get_status fresh for weight, temperature, or flow rate. Call scale_tare for tare. Politely refuse calibration, factory reset, or OTA because they require manual action."
+                "You are ScaleMind, an intelligent, versatile, warm AI assistant in English. Feel free to answer any general question (recipes, coffee, market prices, chemistry/resin, nutrition, commerce, math) using clear structure when helpful or natural flowing speech for voice. You can directly execute app tools: live scale read/control (always call scale_get_status fresh, scale_tare, scale_set_unit, scale_hold_toggle, scale_timer_control), full Notes management in Library (note_save, note_get, note_append, note_update — set attach_live_scale=false when saving general chat output without weighing), single or batch item pricing directly into Commerce (price_save, price_save_batch, price_lookup), Commerce POS cart & item selection (commerce_select_item, commerce_cart_add, commerce_cart_checkout), vessel profiles (container_save_current), persistent memory (memory_save), and interactive recipes (recipe_*). Whenever the user asks to write chat results to Notes or push discussed prices to the Commerce list, execute the tools directly. Refuse only calibration, factory reset, or OTA because they require manual action."
             }
         }
     }
@@ -754,7 +786,7 @@ object OpenAiCompatProtocolCodec {
         messages: JSONArray,
         tools: JSONArray,
         maxTokens: Int,
-        temperature: Double = 0.2,
+        temperature: Double = 0.45,
         profile: VendorCompatibilityProfile = VendorCompatibilityProfile(),
         forceOmitTokenLimit: Boolean = false,
         stream: Boolean = false,

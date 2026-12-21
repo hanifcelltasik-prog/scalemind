@@ -271,7 +271,7 @@ class CoreAiUnitTests {
             assertEquals(12, err.retryAfterSeconds)
 
             val sent = JSONObject(server.takeRequest().body.readUtf8())
-            assertEquals(256, sent.getInt("max_tokens"))
+            assertEquals(OpenAiCompatBackend.LOW_TOKEN_MAX_OUTPUT, sent.getInt("max_tokens"))
         } finally {
             server.shutdown()
         }
@@ -319,25 +319,21 @@ class CoreAiUnitTests {
                 listOf(FakeTool("scale_get_status")),
             )
 
-            // Round 0
-            val tc0Def = async(start = CoroutineStart.UNDISPATCHED) { backend.events.first { it is AgentEvent.ToolCallRequested } }
+            var lastToolCall: AgentEvent.ToolCallRequested? = null
+            val startTcDef = async(start = CoroutineStart.UNDISPATCHED) { backend.events.first { it is AgentEvent.ToolCallRequested } }
             backend.sendTextMessage("status")
-            val tc0 = tc0Def.await() as AgentEvent.ToolCallRequested
-            assertEquals("{}", tc0.argsJson)
+            lastToolCall = startTcDef.await() as AgentEvent.ToolCallRequested
+            assertEquals("{}", lastToolCall.argsJson)
 
-            // Round 1
-            val tc1Def = async(start = CoroutineStart.UNDISPATCHED) { backend.events.first { it is AgentEvent.ToolCallRequested } }
-            backend.sendToolResult(tc0.callId, tc0.toolName, "{\"ok\":true}")
-            val tc1 = tc1Def.await() as AgentEvent.ToolCallRequested
-
-            // Round 2
-            val tc2Def = async(start = CoroutineStart.UNDISPATCHED) { backend.events.first { it is AgentEvent.ToolCallRequested } }
-            backend.sendToolResult(tc1.callId, tc1.toolName, "{\"ok\":true}")
-            val tc2 = tc2Def.await() as AgentEvent.ToolCallRequested
+            for (round in 1 until OpenAiCompatBackend.MAX_TOOL_ROUNDS) {
+                val nextTcDef = async(start = CoroutineStart.UNDISPATCHED) { backend.events.first { it is AgentEvent.ToolCallRequested } }
+                backend.sendToolResult(lastToolCall!!.callId, lastToolCall.toolName, "{\"ok\":true}")
+                lastToolCall = nextTcDef.await() as AgentEvent.ToolCallRequested
+            }
 
             // Final tool result hits cap and summarizes locally without hanging.
             val doneDef = async(start = CoroutineStart.UNDISPATCHED) { backend.events.first { it is AgentEvent.AssistantTranscript } }
-            backend.sendToolResult(tc2.callId, tc2.toolName, "{\"ok\":true,\"weight_g\":42}")
+            backend.sendToolResult(lastToolCall!!.callId, lastToolCall.toolName, "{\"ok\":true,\"weight_g\":42}")
             val summary = doneDef.await() as AgentEvent.AssistantTranscript
             assertTrue(summary.text.contains("42"))
         } finally {
@@ -1077,5 +1073,92 @@ class CoreAiUnitTests {
         assertEquals(OpenAiProviderPreset.CEREBRAS, OpenAiProviderPreset.detectByApiKey("csk-1234567890"))
         assertEquals(OpenAiProviderPreset.DEEPSEEK, OpenAiProviderPreset.matchByBaseUrl("https://api.deepseek.com/v1"))
         assertEquals(OpenAiProviderPreset.OLLAMA, OpenAiProviderPreset.matchByBaseUrl("http://localhost:11434/v1"))
+    }
+
+    @Test
+    fun geminiLiveDeclaresAllSafeToolsInContextualAndAllModes() {
+        val tools = listOf(
+            FakeTool("scale_get_status"),
+            FakeTool("note_save"),
+            FakeTool("price_save"),
+            FakeTool("price_save_batch"),
+            FakeTool("commerce_cart_add"),
+            FakeTool("cal_zero"),
+        )
+        val contextualCfg = AgentConfig(
+            geminiModel = "gemini-4-live",
+            toolScopeMode = ToolScopeMode.CONTEXTUAL,
+            activeClusterName = "ASSISTANT",
+        )
+        val setup = JSONObject(GeminiLiveProtocolCodec.buildSetupMessage(contextualCfg, tools)).getJSONObject("setup")
+        val decls = setup.getJSONArray("tools").getJSONObject(0).getJSONArray("functionDeclarations")
+        val names = (0 until decls.length()).map { decls.getJSONObject(it).getString("name") }
+        assertTrue(names.contains("note_save"))
+        assertTrue(names.contains("price_save"))
+        assertTrue(names.contains("price_save_batch"))
+        assertTrue(names.contains("commerce_cart_add"))
+        assertFalse(names.contains("cal_zero"))
+    }
+
+    @Test
+    fun openAiCompatInjectSystemContextPreservesFullContextAndCluster() = runTest {
+        val server = MockWebServer()
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"choices":[{"message":{"role":"assistant","content":"Siap"}}]}""",
+            ),
+        )
+        server.start()
+        try {
+            val backend = OpenAiCompatBackend(logger = {})
+            backend.connect(
+                AgentConfig(
+                    backendType = AgentBackendType.OPENAI_COMPAT,
+                    openAiPresetId = "CUSTOM",
+                    openAiBaseUrl = server.url("/v1").toString().trimEnd('/'),
+                    openAiModel = "test-model",
+                    memoryContext = "[HARGA BARANG] Apel: Rp 38.000/kg",
+                    sseStreamingEnabled = false,
+                ),
+                listOf(FakeTool("note_save"), FakeTool("price_save_batch")),
+            )
+            backend.injectSystemContext("[MEMORY_UPDATED]\npref: kopi")
+            backend.injectSystemContext("[CLUSTER]COMMERCE")
+            val replyDef = async(start = CoroutineStart.UNDISPATCHED) {
+                backend.events.first { it is AgentEvent.AssistantTranscript }
+            }
+            backend.sendTextMessage("halo")
+            replyDef.await()
+            val reqBody = JSONObject(server.takeRequest().body.readUtf8())
+            val systemPrompt = reqBody.getJSONArray("messages").getJSONObject(0).getString("content")
+            assertTrue(systemPrompt.contains("Apel: Rp 38.000/kg"))
+            assertTrue(systemPrompt.contains("pref: kopi"))
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun strictFastPathDoesNotHijackGeneralOrSaveQueries() {
+        assertTrue(OfflineCommandBackend.isStrictFastPathCommand("tare"))
+        assertTrue(OfflineCommandBackend.isStrictFastPathCommand("berapa beratnya"))
+        assertTrue(OfflineCommandBackend.isStrictFastPathCommand("kalibrasi ulang"))
+        assertFalse(OfflineCommandBackend.isStrictFastPathCommand("Berapa gram protein dalam 100 gram dada ayam?"))
+        assertFalse(OfflineCommandBackend.isStrictFastPathCommand("Catat berat dan suhu sekarang ke catatan"))
+        assertFalse(OfflineCommandBackend.isStrictFastPathCommand("Masukkan harga apel tadi ke menu niaga"))
+        assertFalse(OfflineCommandBackend.isStrictFastPathCommand("Jelaskan kenapa suhu timbangan naik"))
+    }
+
+    @Test
+    fun toolScopeFilterNormalizesArrayItemSchemasForBatchTools() {
+        val batchSchema = """
+            {"type":"OBJECT","properties":{"items":{"type":"ARRAY","items":{"type":"OBJECT","properties":{"display_name":{"type":"STRING"}}}}}}
+        """.trimIndent()
+        val openAiNormalized = ToolScopeFilter.normalizeSchema(batchSchema, lowercaseTypes = true, compact = false)
+        assertEquals("object", openAiNormalized.getString("type"))
+        val itemsArr = openAiNormalized.getJSONObject("properties").getJSONObject("items")
+        assertEquals("array", itemsArr.getString("type"))
+        assertEquals("object", itemsArr.getJSONObject("items").getString("type"))
+        assertEquals("string", itemsArr.getJSONObject("items").getJSONObject("properties").getJSONObject("display_name").getString("type"))
     }
 }

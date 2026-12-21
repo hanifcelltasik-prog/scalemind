@@ -63,6 +63,7 @@ import com.scalemind.core.ai.memory.MemoryItem
 import com.scalemind.core.ai.memory.NoteItem
 import com.scalemind.core.ai.memory.PatternItem
 import com.scalemind.core.ai.offline.TrainerStats
+import com.scalemind.core.ai.proactive.ContainerAndPriceMatcher
 import com.scalemind.core.ai.proactive.ContainerProfileInfo
 import com.scalemind.core.ai.proactive.ItemPriceInfo
 import com.scalemind.core.ai.proactive.ProactiveCard
@@ -108,6 +109,7 @@ fun AssistantScreen(
     onClearActiveContainer: () -> Unit = {},
     onRecipeControl: (action: String, scaleFactor: Float?) -> Unit = { _, _ -> },
     onSaveReplyAsNote: (String) -> Unit = {},
+    onSavePricesFromReply: ((String) -> Int)? = null,
     onToggleMic: () -> Unit,
     onAbort: () -> Unit,
     onSendText: (String) -> Unit,
@@ -365,7 +367,19 @@ fun AssistantScreen(
                                     onSaveAsNote = {
                                         onSaveReplyAsNote(entry.text)
                                         val title = entry.text.trim().split(Regex("\\s+")).take(5).joinToString(" ").take(42)
-                                        onSaveNote(null, title.ifEmpty { "AI Note" }, entry.text.trim(), "GENERAL", true)
+                                        onSaveNote(null, title.ifEmpty { "AI Note" }, entry.text.trim(), "GENERAL", false)
+                                    },
+                                    onSaveAsPrices = onSavePricesFromReply?.let { saver ->
+                                        {
+                                            val count = saver(entry.text)
+                                            if (count > 0) {
+                                                Toast.makeText(
+                                                    context,
+                                                    context.getString(R.string.chat_saved_prices_toast, count),
+                                                    Toast.LENGTH_SHORT,
+                                                ).show()
+                                            }
+                                        }
                                     },
                                 )
                             }
@@ -717,8 +731,12 @@ private fun AssistantBubbleRow(
     text: String,
     onCopy: () -> Unit,
     onSaveAsNote: () -> Unit,
+    onSaveAsPrices: (() -> Unit)? = null,
 ) {
     val colors = LocalSkeuoColors.current
+    val hasDetectedPrices = remember(text, onSaveAsPrices) {
+        onSaveAsPrices != null && ContainerAndPriceMatcher.extractPriceEntriesFromText(text).isNotEmpty()
+    }
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Start) {
         Column(
             modifier = Modifier
@@ -751,6 +769,16 @@ private fun AssistantBubbleRow(
                     ) {
                         Icon(SkeuoIcons.Note, contentDescription = null, tint = colors.cyanText, modifier = Modifier.size(13.dp))
                         Text(stringResource(R.string.chat_save_note), style = SkeuoTypography.microLabel, color = colors.cyanText)
+                    }
+                    if (hasDetectedPrices && onSaveAsPrices != null) {
+                        Row(
+                            modifier = Modifier.clickable { onSaveAsPrices() },
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(SkeuoIcons.Tag, contentDescription = null, tint = colors.emeraldText, modifier = Modifier.size(13.dp))
+                            Text(stringResource(R.string.chat_save_prices), style = SkeuoTypography.microLabel, color = colors.emeraldText)
+                        }
                     }
                 }
             }

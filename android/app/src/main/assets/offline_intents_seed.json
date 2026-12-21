@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 2,
   "examples": [
     {"text": "nol in timbangan", "intent": "scale_tare", "lang": "id"},
     {"text": "di nolkan dulu", "intent": "scale_tare", "lang": "id"},
@@ -22,6 +22,22 @@
     {"text": "show me the reading", "intent": "scale_get_status", "lang": "en"},
     {"text": "what does it weigh", "intent": "scale_get_status", "lang": "en"},
     {"text": "check live load", "intent": "scale_get_status", "lang": "en"},
+
+    {"text": "ganti satuan ke ounce", "intent": "scale_set_unit", "lang": "id"},
+    {"text": "pindah ke mililiter", "intent": "scale_set_unit", "lang": "id"},
+    {"text": "ubah ke pound", "intent": "scale_set_unit", "lang": "id"},
+    {"text": "pakai satuan gram", "intent": "scale_set_unit", "lang": "id"},
+    {"text": "change unit to ounces", "intent": "scale_set_unit", "lang": "en"},
+    {"text": "switch display to pounds", "intent": "scale_set_unit", "lang": "en"},
+    {"text": "use milliliters mode", "intent": "scale_set_unit", "lang": "en"},
+
+    {"text": "jalankan penghitung waktu", "intent": "scale_timer_control", "lang": "id"},
+    {"text": "mulai stopwatch seduh", "intent": "scale_timer_control", "lang": "id"},
+    {"text": "jeda timer sebentar", "intent": "scale_timer_control", "lang": "id"},
+    {"text": "ulang timer ke nol", "intent": "scale_timer_control", "lang": "id"},
+    {"text": "begin stopwatch", "intent": "scale_timer_control", "lang": "en"},
+    {"text": "pause the brew timer", "intent": "scale_timer_control", "lang": "en"},
+    {"text": "reset stopwatch", "intent": "scale_timer_control", "lang": "en"},
 
     {"text": "airnya udah panas belum", "intent": "maker_get_thermal_risk", "lang": "id"},
     {"text": "cek temperatur probe", "intent": "maker_get_thermal_risk", "lang": "id"},
@@ -51,6 +67,22 @@
     {"text": "show all saved costs", "intent": "price_lookup", "lang": "en"},
     {"text": "what prices are stored", "intent": "price_lookup", "lang": "en"},
     {"text": "display price book", "intent": "price_lookup", "lang": "en"},
+
+    {"text": "tambahkan tarif baru", "intent": "price_save", "lang": "id"},
+    {"text": "masukkan ke daftar niaga", "intent": "price_save", "lang": "id"},
+    {"text": "store new item price", "intent": "price_save", "lang": "en"},
+
+    {"text": "masukkan belanjaan ini", "intent": "commerce_cart_add", "lang": "id"},
+    {"text": "catat ke keranjang kasir", "intent": "commerce_cart_add", "lang": "id"},
+    {"text": "put this in the cart", "intent": "commerce_cart_add", "lang": "en"},
+
+    {"text": "isi keranjang belanja apa aja", "intent": "commerce_cart_list", "lang": "id"},
+    {"text": "total keranjang sekarang", "intent": "commerce_cart_list", "lang": "id"},
+    {"text": "what is in my cart", "intent": "commerce_cart_list", "lang": "en"},
+
+    {"text": "simpan semua transaksi keranjang", "intent": "commerce_cart_checkout", "lang": "id"},
+    {"text": "selesaikan belanjaan kasir", "intent": "commerce_cart_checkout", "lang": "id"},
+    {"text": "commit shopping cart", "intent": "commerce_cart_checkout", "lang": "en"},
 
     {"text": "mangkok apa aja yg kesimpan", "intent": "container_list", "lang": "id"},
     {"text": "tampilin profil gelas", "intent": "container_list", "lang": "id"},
@@ -88,6 +120,10 @@
     {"text": "open my saved notes", "intent": "note_list", "lang": "en"},
     {"text": "browse notes", "intent": "note_list", "lang": "en"},
 
+    {"text": "bikin memo baru", "intent": "note_save", "lang": "id"},
+    {"text": "tulis hasil ke catatan", "intent": "note_save", "lang": "id"},
+    {"text": "write this down as a note", "intent": "note_save", "lang": "en"},
+
     {"text": "kamu hafal apa aja", "intent": "memory_list", "lang": "id"},
     {"text": "tampilin ingatan kamu", "intent": "memory_list", "lang": "id"},
     {"text": "what facts do you know", "intent": "memory_list", "lang": "en"},
@@ -98,12 +134,28 @@
     {"text": "is the scale online", "intent": "scale_ping", "lang": "en"},
     {"text": "verify bluetooth link", "intent": "scale_ping", "lang": "en"},
 
+    {"text": "cek info firmware esp", "intent": "scale_get_device_health", "lang": "id"},
+    {"text": "diagnostik sensor timbangan", "intent": "scale_get_device_health", "lang": "id"},
+    {"text": "check sensor diagnostics", "intent": "scale_get_device_health", "lang": "en"},
+
     {"text": "campuran epoxy perlu berapa", "intent": "maker_calc_resin_ratio", "lang": "id"},
     {"text": "hitung hardener", "intent": "maker_calc_resin_ratio", "lang": "id"},
     {"text": "calculate hardener amount", "intent": "maker_calc_resin_ratio", "lang": "en"},
 
     {"text": "resep adonan pizza", "intent": "culinary_scale_bakers_formula", "lang": "id"},
     {"text": "takaran air untuk adonan", "intent": "culinary_scale_bakers_formula", "lang": "id"},
-    {"text": "dough hydration math", "intent": "culinary_scale_bakers_formula", "lang": "en"}
+    {"text": "dough hydration math", "intent": "culinary_scale_bakers_formula", "lang": "en"},
+
+    {"text": "rasio seduh kopi v60", "intent": "barista_get_brew_metrics", "lang": "id"},
+    {"text": "target air seduhan kopi", "intent": "barista_get_brew_metrics", "lang": "id"},
+    {"text": "coffee brew water target", "intent": "barista_get_brew_metrics", "lang": "en"},
+
+    {"text": "estimasi jumlah pcs", "intent": "industrial_estimate_pieces", "lang": "id"},
+    {"text": "kira kira ada berapa biji", "intent": "industrial_estimate_pieces", "lang": "id"},
+    {"text": "count how many pieces", "intent": "industrial_estimate_pieces", "lang": "en"},
+
+    {"text": "buka menu niaga", "intent": "app_navigate", "lang": "id"},
+    {"text": "pindah ke tab pustaka", "intent": "app_navigate", "lang": "id"},
+    {"text": "go to cockpit screen", "intent": "app_navigate", "lang": "en"}
   ]
 }

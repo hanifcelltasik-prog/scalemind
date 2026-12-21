@@ -83,6 +83,7 @@ import com.scalemind.core.ai.contract.OpenAiProviderPreset
 import com.scalemind.core.ai.contract.ToolScopeMode
 import com.scalemind.core.ai.memory.PatternLearnerEngine
 import com.scalemind.core.ai.offline.OfflineIntentTrainer
+import com.scalemind.core.ai.offline.OfflineSlotExtractor
 import com.scalemind.core.ai.offline.PredictionDecision
 import com.scalemind.core.ai.proactive.AppCluster
 import com.scalemind.core.ai.proactive.AutoTareMode
@@ -230,8 +231,11 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
     val activeContainer by app.agentController.activeContainer.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
     val recipeState by app.recipeRunner.state.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
     val trainerStats by app.trainerStats.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
+    val offlineTtsStatus by app.agentController.offlineTtsStatus.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
+    val learnedExamples by app.database.offlineTrainingDao().observeAll()
+        .collectAsStateWithLifecycle(initialValue = emptyList(), context = Dispatchers.Main.immediate)
     val availableIntents = remember(trainerStats.totalClasses) {
-        listOf("scale_tare", "scale_get_status", "maker_get_thermal_risk", "price_calculate_live", "recipe_control", "note_list", "container_list")
+        OfflineIntentTrainer.TEACHABLE_INTENTS
     }
     val memories = remember(rawMemories) { rawMemories.map { it.toDomain() } }
     val notes = remember(rawNotes) { rawNotes.map { it.toDomain() } }
@@ -250,6 +254,11 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
         settings.beepEnabled,
         settings.beepOnStable,
         settings.beepOnWeightChange,
+        settings.offlineTtsRate,
+        settings.offlineTtsPitch,
+        settings.offlineTtsVoiceId,
+        settings.offlineTtsVoiceEn,
+        settings.offlineTtsEmotionProsody,
     ) {
         app.proactiveEngine.itemPrices = itemPrices
         app.proactiveEngine.containers = containers
@@ -258,6 +267,13 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
         app.agentController.quietModeEnabled = settings.quietModeEnabled
         app.agentController.updateTtsReadoutEnabled(settings.aiTtsReadoutEnabled)
         app.agentController.bargeInEnabled = settings.aiBargeInEnabled
+        app.agentController.updateOfflineTtsPreferences(
+            rate = settings.offlineTtsRate,
+            pitch = settings.offlineTtsPitch,
+            voiceId = settings.offlineTtsVoiceId,
+            voiceEn = settings.offlineTtsVoiceEn,
+            emotionProsody = settings.offlineTtsEmotionProsody,
+        )
         app.beepEngine.masterEnabled = settings.beepEnabled
         app.beepEngine.beepOnStable = settings.beepOnStable
         app.beepEngine.beepOnWeightChange = settings.beepOnWeightChange
@@ -342,6 +358,10 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
         }
     }
 
+    LaunchedEffect(activeTab) {
+        app.agentController.updateActiveCluster(activeTab.toCluster().name)
+    }
+
     // Auto-clear any non-allowed proactive card when switching clusters (prevents PRICE card bleeding into Cockpit/Library!)
     // Also re-check container/item detection when entering Niaga with Auto-Respond enabled.
     LaunchedEffect(activeTab, isConnected, settings.proactiveAutoRespondEnabled) {
@@ -386,6 +406,7 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
     val currentTimerElapsedMs by rememberUpdatedState(timerElapsedMs)
     val currentFlowRateGs by rememberUpdatedState(flowRateGs)
     val currentActiveContainer by rememberUpdatedState(activeContainer)
+    val currentCartItems by rememberUpdatedState(cartItems)
     val currentThermalThreshold by rememberUpdatedState(settings.thermalAlertThresholdC)
     val currentProactiveEnabled by rememberUpdatedState(settings.proactiveAutoRespondEnabled)
     val currentAgentSpeaking by rememberUpdatedState(agentState == AgentState.SPEAKING)
@@ -802,22 +823,26 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
     // after rotation/locale change or first composition), without killing an active agent session.
     LaunchedEffect(Unit) {
         // Attach Phase 2 on-device trained intent classifier & active learning disambiguation
-        app.agentController.offlineFallbackMatcher = { text, _ ->
-            val pred = app.offlineTrainer.predict(text)
+        app.agentController.offlineFallbackMatcher = { text, lang ->
+            val pred = app.offlineTrainer.predict(text, lang)
             if (pred != null && pred.decision == PredictionDecision.EXECUTE) {
-                OfflineCommandBackend.ParsedIntent(toolName = pred.topIntent)
+                OfflineCommandBackend.ParsedIntent(
+                    toolName = pred.topIntent,
+                    argsJson = OfflineSlotExtractor.extract(pred.topIntent, text, lang),
+                )
             } else {
                 null
             }
         }
         app.agentController.offlineDisambiguateHandler = { text, lang ->
-            val pred = app.offlineTrainer.predict(text)
+            val pred = app.offlineTrainer.predict(text, lang)
             if (pred != null && pred.decision == PredictionDecision.DISAMBIGUATE && pred.topCandidates.isNotEmpty()) {
                 val isId = lang == "id" || lang == "in"
                 val chips = pred.topCandidates.mapIndexed { idx, cand ->
+                    val pct = (cand.probability * 100f).toInt()
                     QuickActionChip(
                         id = "teach_$idx",
-                        label = OfflineIntentTrainer.friendlyIntentLabel(cand.intentName, isId),
+                        label = "${OfflineIntentTrainer.friendlyIntentLabel(cand.intentName, isId)} ($pct%)",
                         actionType = "TEACH_INTENT",
                         payloadJson = JSONObject()
                             .put("text", text)
@@ -825,13 +850,13 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
                             .toString(),
                         isPrimary = idx == 0,
                     )
-                } + QuickActionChip("dismiss", if (isId) "Batal" else "Cancel", "DISMISS")
+                } + QuickActionChip("dismiss", if (isId) "Jangan Simpan" else "Dismiss", "DISMISS")
                 app.agentController.presentProactiveCard(
                     ProactiveCard(
                         id = System.currentTimeMillis(),
                         kind = "LEARN_INTENT",
                         title = if (isId) "Bantu AI Offline Belajar" else "Teach Offline AI",
-                        body = if (isId) "Maksud '$text' ini apa?" else "What did you mean by '$text'?",
+                        body = if (isId) "Maksud '$text' ini yang mana?" else "What did you mean by '$text'?",
                         chips = chips,
                     ),
                 )
@@ -897,6 +922,60 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
                 },
                 onTeachOfflineAi = { text, intentName ->
                     app.teachOfflineIntent(text, intentName)
+                },
+                onCommerceSelectItem = { itemId, itemName ->
+                    commerceSelectedItemId = itemId
+                    lastUsedCommerceItemName = itemName
+                },
+                onCommerceCartAdd = { itemName, weightG, totalAmount, currency ->
+                    cartItems = cartItems + CommerceCartItem(cartIdGen++, itemName, weightG, totalAmount, currency)
+                    lastUsedCommerceItemName = itemName
+                },
+                onCommerceCartList = {
+                    currentCartItems.map { row ->
+                        CommerceCartSnapshotItem(row.id, row.itemName, row.weightGrams, row.totalAmount, row.currency)
+                    }
+                },
+                onCommerceCartClear = {
+                    cartItems = emptyList()
+                },
+                onCommerceCartCheckout = {
+                    val itemsToSave = currentCartItems
+                    if (itemsToSave.isNotEmpty()) {
+                        withContext(Dispatchers.IO) {
+                            val now = System.currentTimeMillis()
+                            itemsToSave.forEach { row ->
+                                val fmt = ContainerAndPriceMatcher.formatCurrency(row.totalAmount, row.currency)
+                                app.database.measurementLogDao().insert(
+                                    MeasurementLogEntity(
+                                        category = "PRICE",
+                                        label = "${row.itemName} ($fmt)",
+                                        weightGrams = row.weightGrams,
+                                        tempCelsius = liveSnapshotRef.get().tempCelsius,
+                                        note = "Niaga session: $fmt",
+                                        loggedAtMs = now,
+                                    ),
+                                )
+                            }
+                        }
+                        cartItems = emptyList()
+                    }
+                    itemsToSave.size
+                },
+                onNavigateTab = { rawTab ->
+                    val target = when (rawTab.trim().uppercase(Locale.US)) {
+                        "ASSISTANT", "ASISTEN", "CHAT" -> MainTab.ASSISTANT
+                        "COCKPIT", "KOKPIT", "SCALE", "TIMBANGAN" -> MainTab.COCKPIT
+                        "COMMERCE", "NIAGA", "POS", "HARGA" -> MainTab.COMMERCE
+                        "LIBRARY", "PUSTAKA", "NOTES", "CATATAN" -> MainTab.LIBRARY
+                        else -> null
+                    }
+                    if (target != null) {
+                        activeTab = target
+                        true
+                    } else {
+                        false
+                    }
                 },
             ),
         )
@@ -1445,15 +1524,44 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
                                 connectConfiguredAgent()
                             }
                         },
+                        onSavePricesFromReply = { replyText ->
+                            val extracted = ContainerAndPriceMatcher.extractPriceEntriesFromText(replyText)
+                            if (extracted.isNotEmpty()) {
+                                scope.launch(Dispatchers.IO) {
+                                    val now = System.currentTimeMillis()
+                                    extracted.forEach { item ->
+                                        val existing = app.database.itemPriceDao().getByKey(item.itemKey)
+                                        app.database.itemPriceDao().upsert(
+                                            ItemPriceEntity(
+                                                id = existing?.id ?: 0,
+                                                itemKey = item.itemKey,
+                                                displayName = item.displayName,
+                                                aliasesCsv = existing?.aliasesCsv.orEmpty(),
+                                                pricePerBaseUnit = item.pricePerBaseUnit,
+                                                baseUnitGrams = item.baseUnitGrams,
+                                                baseUnitLabel = item.baseUnitLabel,
+                                                currency = item.currency,
+                                                typicalUnitWeightG = existing?.typicalUnitWeightG,
+                                                useCount = (existing?.useCount ?: 0) + 1,
+                                                updatedAtMs = now,
+                                            ),
+                                        )
+                                    }
+                                    app.agentController.notifyMemoryContextUpdated("prices:${extracted.size}")
+                                }
+                            }
+                            extracted.size
+                        },
                         onSaveNote = { editId, title, body, category, attachLive ->
+                            val isId = DynamicLocaleManager.isIndonesian()
                             scope.launch(Dispatchers.IO) {
                                 val now = System.currentTimeMillis()
                                 if (editId != null) {
                                     app.database.agentNoteDao().update(editId, title, body, category, now)
                                 } else {
                                     val snap = liveSnapshotRef.get()
-                                    val w = if (attachLive && snap.connected) snap.weightGrams else null
-                                    val t = if (attachLive && snap.connected) snap.tempCelsius else null
+                                    val w = if (attachLive && snap.connected && snap.weightGrams >= 1.0f) snap.weightGrams else null
+                                    val t = if (attachLive && snap.connected && snap.weightGrams >= 1.0f) snap.tempCelsius else null
                                     app.database.agentNoteDao().insert(
                                         AgentNoteEntity(
                                             title = title,
@@ -1470,7 +1578,13 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
                                         app.recordPatternObservation(category, title, w, t, snap.unit.symbol)
                                     }
                                 }
+                                app.agentController.notifyMemoryContextUpdated("note:$title")
                             }
+                            Toast.makeText(
+                                context,
+                                if (isId) "Catatan '$title' tersimpan di Pustaka." else "Note '$title' saved to Library.",
+                                Toast.LENGTH_SHORT,
+                            ).show()
                         },
                         onTogglePinNote = { id, pinned ->
                             scope.launch(Dispatchers.IO) {
@@ -1821,6 +1935,7 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
                         liveTempLabel = formattedTemp,
                         trainerStats = trainerStats,
                         availableIntents = availableIntents,
+                        learnedExamples = learnedExamples,
                         onSaveNote = { editId, title, body, category, attachLive ->
                             scope.launch(Dispatchers.IO) {
                                 val now = System.currentTimeMillis()
@@ -1917,6 +2032,33 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
                                     Toast.LENGTH_SHORT,
                                 ).show()
                             }
+                        },
+                        onUpdateOfflineExample = { existing, newPhrase, newIntent ->
+                            scope.launch {
+                                val ok = app.updateOfflineExample(existing, newPhrase, newIntent)
+                                Toast.makeText(
+                                    context,
+                                    if (ok) {
+                                        if (DynamicLocaleManager.isIndonesian()) "Frasa diperbarui & dilatih ulang." else "Phrase updated & retrained."
+                                    } else {
+                                        if (DynamicLocaleManager.isIndonesian()) "Gagal memperbarui (ditolak kebijakan keamanan)." else "Update failed (blocked by safety policy)."
+                                    },
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                            }
+                        },
+                        onDeleteOfflineExample = { entity ->
+                            scope.launch {
+                                app.deleteOfflineExample(entity)
+                                Toast.makeText(
+                                    context,
+                                    if (DynamicLocaleManager.isIndonesian()) "Frasa dihapus & model dilatih ulang." else "Phrase deleted & model retrained.",
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                            }
+                        },
+                        onDiagnoseOfflinePhrase = { phrase ->
+                            app.offlineTrainer.diagnose(phrase, DynamicLocaleManager.activeLanguageTag())
                         },
                         onExportOfflineAi = {
                             val json = app.offlineTrainer.exportUserExamplesJson()
@@ -2140,6 +2282,9 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
                     app.agentController.clearTranscript()
                     scope.launch(Dispatchers.IO) { app.database.agentMessageDao().clearAll() }
                 },
+                offlineTtsStatus = offlineTtsStatus,
+                offlineVoices = app.agentController.listOfflineVoices(),
+                onTestOfflineVoice = { app.agentController.previewOfflineTts() },
                 onClose = { showSettings = false },
             )
         }

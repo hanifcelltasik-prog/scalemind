@@ -64,7 +64,7 @@ enum class ToolScopeMode {
 
     companion object {
         fun fromName(raw: String?): ToolScopeMode =
-            entries.firstOrNull { it.name.equals(raw?.trim(), ignoreCase = true) } ?: CONTEXTUAL
+            entries.firstOrNull { it.name.equals(raw?.trim(), ignoreCase = true) } ?: ALL
     }
 }
 
@@ -187,8 +187,8 @@ data class AgentConfig(
     val geminiUseEphemeralToken: Boolean = false,
     val geminiModel: String = "gemini-4-live",
     val geminiVoiceName: String = "Aoede",
-    val lowTokenMode: Boolean = true,
-    val toolScopeMode: ToolScopeMode = ToolScopeMode.CONTEXTUAL,
+    val lowTokenMode: Boolean = false,
+    val toolScopeMode: ToolScopeMode = ToolScopeMode.ALL,
     val hybridOfflineFirst: Boolean = true,
     val autoFallbackOffline: Boolean = true,
     val groqWhisperSttEnabled: Boolean = false,

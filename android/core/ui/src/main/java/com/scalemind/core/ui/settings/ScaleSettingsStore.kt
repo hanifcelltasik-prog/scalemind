@@ -29,14 +29,19 @@ data class ScaleMindSettings(
     val openAiPresetModels: Map<String, String> = emptyMap(),
     val geminiModel: String = "gemini-4-live",
     val geminiVoiceName: String = "Aoede",
-    val lowTokenMode: Boolean = true,
-    val toolScopeMode: String = "CONTEXTUAL", // CORE | CONTEXTUAL | ALL
+    val lowTokenMode: Boolean = false,
+    val toolScopeMode: String = "ALL", // CORE | CONTEXTUAL | ALL
     val hybridOfflineFirst: Boolean = true,
     val autoFallbackOffline: Boolean = true,
     val groqWhisperSttEnabled: Boolean = false,
     val sseStreamingEnabled: Boolean = true,
     val ttsEngineMode: String = "AUTO_NEURAL", // AUTO_NEURAL | GEMINI_NEURAL | LOCAL_ANDROID
     val geminiTtsModel: String = "gemini-3.8-flash-lite-tts",
+    val offlineTtsRate: Float = 1.0f,
+    val offlineTtsPitch: Float = 1.0f,
+    val offlineTtsVoiceId: String = "",
+    val offlineTtsVoiceEn: String = "",
+    val offlineTtsEmotionProsody: Boolean = true,
     val conversationStyle: String = "NATURAL", // NATURAL | CONCISE
     val vendorManifestUrl: String = "",
     val aiBargeInEnabled: Boolean = true,
@@ -213,8 +218,8 @@ class ScaleSettingsStore(context: Context) {
     fun setToolScopeMode(mode: String) {
         val norm = when (mode.uppercase()) {
             "CORE" -> "CORE"
-            "ALL" -> "ALL"
-            else -> "CONTEXTUAL"
+            "CONTEXTUAL" -> "CONTEXTUAL"
+            else -> "ALL"
         }
         update({ it.copy(toolScopeMode = norm) }) {
             putString(KEY_AI_TOOL_SCOPE, norm)
@@ -253,6 +258,32 @@ class ScaleSettingsStore(context: Context) {
         update({ it.copy(geminiTtsModel = norm) }) {
             putString(KEY_AI_GEMINI_TTS_MODEL, norm)
         }
+    }
+
+    fun setOfflineTtsRate(rate: Float) {
+        val safe = rate.coerceIn(0.75f, 1.35f)
+        update({ it.copy(offlineTtsRate = safe) }) {
+            putFloat(KEY_OFFLINE_TTS_RATE, safe)
+        }
+    }
+
+    fun setOfflineTtsPitch(pitch: Float) {
+        val safe = pitch.coerceIn(0.85f, 1.25f)
+        update({ it.copy(offlineTtsPitch = safe) }) {
+            putFloat(KEY_OFFLINE_TTS_PITCH, safe)
+        }
+    }
+
+    fun setOfflineTtsVoiceId(voiceName: String) = update({ it.copy(offlineTtsVoiceId = voiceName.trim()) }) {
+        putString(KEY_OFFLINE_TTS_VOICE_ID, voiceName.trim())
+    }
+
+    fun setOfflineTtsVoiceEn(voiceName: String) = update({ it.copy(offlineTtsVoiceEn = voiceName.trim()) }) {
+        putString(KEY_OFFLINE_TTS_VOICE_EN, voiceName.trim())
+    }
+
+    fun setOfflineTtsEmotionProsody(enabled: Boolean) = update({ it.copy(offlineTtsEmotionProsody = enabled) }) {
+        putBoolean(KEY_OFFLINE_TTS_EMOTION, enabled)
     }
 
     fun setConversationStyle(style: String) {
@@ -419,6 +450,23 @@ class ScaleSettingsStore(context: Context) {
         if (migratedModel.isNotBlank() && !decodedModels.containsKey(savedPreset.uppercase(Locale.US))) {
             decodedModels[savedPreset.uppercase(Locale.US)] = migratedModel.trim()
         }
+        val powerMigrated = prefs.getBoolean(KEY_AI_POWER_MIGRATED_V1, false)
+        val rawLowToken = prefs.getBoolean(KEY_AI_LOW_TOKEN, false)
+        val rawToolScope = prefs.getString(KEY_AI_TOOL_SCOPE, "ALL") ?: "ALL"
+        val effectiveLowToken: Boolean
+        val effectiveToolScope: String
+        if (!powerMigrated) {
+            effectiveLowToken = false
+            effectiveToolScope = "ALL"
+            prefs.edit()
+                .putBoolean(KEY_AI_POWER_MIGRATED_V1, true)
+                .putBoolean(KEY_AI_LOW_TOKEN, false)
+                .putString(KEY_AI_TOOL_SCOPE, "ALL")
+                .apply()
+        } else {
+            effectiveLowToken = rawLowToken
+            effectiveToolScope = rawToolScope
+        }
         return ScaleMindSettings(
             themeMode = InstrumentThemeMode.entries.firstOrNull { it.name == themeRaw } ?: InstrumentThemeMode.DARKROOM_CARBON,
             defaultUnit = MassUnit.entries.firstOrNull { it.name == unitRaw } ?: MassUnit.GRAMS,
@@ -435,14 +483,19 @@ class ScaleSettingsStore(context: Context) {
             openAiPresetModels = decodedModels,
             geminiModel = prefs.getString(KEY_GEMINI_MODEL, "gemini-4-live") ?: "gemini-4-live",
             geminiVoiceName = prefs.getString(KEY_GEMINI_VOICE, "Aoede") ?: "Aoede",
-            lowTokenMode = prefs.getBoolean(KEY_AI_LOW_TOKEN, true),
-            toolScopeMode = prefs.getString(KEY_AI_TOOL_SCOPE, "CONTEXTUAL") ?: "CONTEXTUAL",
+            lowTokenMode = effectiveLowToken,
+            toolScopeMode = effectiveToolScope,
             hybridOfflineFirst = prefs.getBoolean(KEY_AI_HYBRID_OFFLINE, true),
             autoFallbackOffline = prefs.getBoolean(KEY_AI_AUTO_FALLBACK, true),
             groqWhisperSttEnabled = prefs.getBoolean(KEY_AI_GROQ_WHISPER, false),
             sseStreamingEnabled = prefs.getBoolean(KEY_AI_SSE_STREAM, true),
             ttsEngineMode = prefs.getString(KEY_AI_TTS_ENGINE, "AUTO_NEURAL") ?: "AUTO_NEURAL",
             geminiTtsModel = prefs.getString(KEY_AI_GEMINI_TTS_MODEL, "gemini-3.8-flash-lite-tts") ?: "gemini-3.8-flash-lite-tts",
+            offlineTtsRate = prefs.getFloat(KEY_OFFLINE_TTS_RATE, 1.0f).coerceIn(0.75f, 1.35f),
+            offlineTtsPitch = prefs.getFloat(KEY_OFFLINE_TTS_PITCH, 1.0f).coerceIn(0.85f, 1.25f),
+            offlineTtsVoiceId = prefs.getString(KEY_OFFLINE_TTS_VOICE_ID, "") ?: "",
+            offlineTtsVoiceEn = prefs.getString(KEY_OFFLINE_TTS_VOICE_EN, "") ?: "",
+            offlineTtsEmotionProsody = prefs.getBoolean(KEY_OFFLINE_TTS_EMOTION, true),
             conversationStyle = prefs.getString(KEY_AI_CONV_STYLE, "NATURAL") ?: "NATURAL",
             vendorManifestUrl = prefs.getString(KEY_VENDOR_MANIFEST_URL, "") ?: "",
             aiBargeInEnabled = prefs.getBoolean(KEY_BARGE_IN, true),
@@ -487,12 +540,18 @@ class ScaleSettingsStore(context: Context) {
         private const val KEY_OAI_PRESET_MODELS = "oai_preset_models"
         private const val KEY_AI_LOW_TOKEN = "ai_low_token"
         private const val KEY_AI_TOOL_SCOPE = "ai_tool_scope"
+        private const val KEY_AI_POWER_MIGRATED_V1 = "ai_power_migrated_v1"
         private const val KEY_AI_HYBRID_OFFLINE = "ai_hybrid_offline"
         private const val KEY_AI_AUTO_FALLBACK = "ai_auto_fallback"
         private const val KEY_AI_GROQ_WHISPER = "ai_groq_whisper"
         private const val KEY_AI_SSE_STREAM = "ai_sse_stream"
         private const val KEY_AI_TTS_ENGINE = "ai_tts_engine"
         private const val KEY_AI_GEMINI_TTS_MODEL = "ai_gemini_tts_model"
+        private const val KEY_OFFLINE_TTS_RATE = "offline_tts_rate"
+        private const val KEY_OFFLINE_TTS_PITCH = "offline_tts_pitch"
+        private const val KEY_OFFLINE_TTS_VOICE_ID = "offline_tts_voice_id"
+        private const val KEY_OFFLINE_TTS_VOICE_EN = "offline_tts_voice_en"
+        private const val KEY_OFFLINE_TTS_EMOTION = "offline_tts_emotion_prosody"
         private const val KEY_AI_CONV_STYLE = "ai_conv_style"
         private const val KEY_VENDOR_MANIFEST_URL = "vendor_manifest_url"
         private const val KEY_GEMINI_MODEL = "gemini_model"

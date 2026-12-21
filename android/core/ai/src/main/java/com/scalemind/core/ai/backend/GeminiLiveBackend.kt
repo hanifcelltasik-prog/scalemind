@@ -12,6 +12,7 @@ import com.scalemind.core.ai.contract.AgentState
 import com.scalemind.core.ai.contract.AgentTool
 import com.scalemind.core.ai.contract.ListenMode
 import com.scalemind.core.ai.contract.LiveSessionDiagnostics
+import com.scalemind.core.ai.contract.ToolScopeMode
 import com.scalemind.core.ai.mcp.ScaleToolRegistry
 import com.scalemind.core.ai.mcp.ToolScopeFilter
 import kotlinx.coroutines.CoroutineScope
@@ -112,7 +113,8 @@ class GeminiLiveBackend(
         credentialMode = if (useEphemeral) "EPHEMERAL" else "AI_STUDIO_KEY"
         activeConfig = config
         activeTools = tools
-        activeToolCount = ToolScopeFilter.selectTools(tools, config.toolScopeMode, config.activeClusterName).size
+        val setupScopeMode = if (config.toolScopeMode == ToolScopeMode.CORE) ToolScopeMode.CORE else ToolScopeMode.ALL
+        activeToolCount = ToolScopeFilter.selectTools(tools, setupScopeMode, config.activeClusterName).size
         _events.tryEmit(AgentEvent.StateChanged(AgentState.THINKING))
 
         val url = GeminiLiveProtocolCodec.buildEndpointUrl(cred, useEphemeral)
@@ -472,8 +474,16 @@ class GeminiLiveBackend(
     override suspend fun injectSystemContext(contextNote: String) {
         val ws = webSocket ?: return
         if (!isSetupComplete.get()) return
+        val cleaned = contextNote.trim()
+        if (cleaned.isEmpty()) return
+        // Avoid pushing noisy full-context dumps mid-turn over Live audio WS unless it's a concise update/alert.
+        val payloadText = when {
+            cleaned.startsWith("[CLUSTER]") -> return
+            cleaned.startsWith("[FULL_CONTEXT]") -> "[CONTEXT_SYNC]\n${cleaned.removePrefix("[FULL_CONTEXT]").trim().take(1200)}"
+            else -> "[SMART_SCALE_EVENT] $cleaned"
+        }
         val payload = JSONObject()
-            .put("realtimeInput", JSONObject().put("text", "[SMART_SCALE_EVENT] $contextNote"))
+            .put("realtimeInput", JSONObject().put("text", payloadText))
             .toString()
         ws.send(payload)
     }
@@ -612,7 +622,7 @@ object GeminiLiveProtocolCodec {
         val cleanModel = config.geminiModel.trim().ifEmpty { "gemini-4-live" }
         val modelPath = if (cleanModel.startsWith("models/")) cleanModel else "models/$cleanModel"
         val registry = ScaleToolRegistry()
-        registry.registerAll(tools)
+        registry.registerAll(tools.filterNot { ScaleToolRegistry.isBlockedName(it.name) })
 
         val setup = JSONObject()
             .put("model", modelPath)
@@ -652,9 +662,12 @@ object GeminiLiveProtocolCodec {
                 ),
             )
 
+        // Gemini Live declares tools once per session at handshake, so expose ALL safe tools
+        // unless the user explicitly chose CORE.
+        val effectiveScopeMode = if (config.toolScopeMode == ToolScopeMode.CORE) ToolScopeMode.CORE else ToolScopeMode.ALL
         val scopedTools = ToolScopeFilter.selectTools(
             allTools = tools,
-            mode = config.toolScopeMode,
+            mode = effectiveScopeMode,
             activeCluster = config.activeClusterName,
         )
         val fnDecls = registry.buildGeminiFunctionDeclarations(
@@ -669,8 +682,8 @@ object GeminiLiveProtocolCodec {
 
     private fun defaultPrompt(lang: String): String =
         if (lang == "id" || lang == "in") {
-            "Kamu adalah ScaleMind, asisten suara timbangan pintar bergaya ramah, ringkas, dan akurat. Gunakan Bahasa Indonesia. Setiap kali ditanya berat, suhu, laju alir, atau status, SELALU panggil tool scale_get_status terbaru (jangan ulangi angka lama). Untuk tare panggil scale_tare. Tolak permintaan kalibrasi, reset pabrik, atau OTA karena harus lewat tombol manual."
+            "Kamu adalah ScaleMind, asisten suara AI timbangan pintar yang cerdas, serba bisa, ramah, dan responsif dalam Bahasa Indonesia. Jawab pertanyaan umum apa saja dengan leluasa. Kamu punya akses tool penuh: baca/tare/unit/hold/timer timbangan (SELALU panggil scale_get_status terbaru untuk angka berat/suhu/laju alir), simpan/baca/tambah catatan ke Pustaka (note_save, note_get, note_append, note_update), simpan satu atau banyak harga barang langsung ke daftar harga Niaga (price_save, price_save_batch, price_lookup), operasikan keranjang POS Niaga (commerce_select_item, commerce_cart_add, commerce_cart_checkout), kelola wadah (container_*), memori jangka panjang (memory_save), resep (recipe_*), dan rumus barista/roti/resin/pcs. Jika pengguna meminta hasil obrolan ditulis ke catatan atau daftar harga Niaga, langsung panggil tool-nya. Tolak hanya perintah kalibrasi, reset pabrik, atau OTA karena wajib manual."
         } else {
-            "You are ScaleMind, a friendly, concise, accurate smart-scale voice agent. Reply in English. Whenever asked about weight, temperature, flow rate, or status, ALWAYS call scale_get_status fresh (never repeat cached numbers). For tare call scale_tare. Refuse calibration, factory reset, or OTA requests because they require manual button confirmation."
+            "You are ScaleMind, an intelligent, versatile, friendly smart-scale AI voice agent in English. Freely answer any general question. You have full tool access: live scale read/tare/unit/hold/timer (ALWAYS call scale_get_status fresh for live readings), Notes management in Library (note_save, note_get, note_append, note_update), single or batch item pricing directly into Commerce (price_save, price_save_batch, price_lookup), Commerce POS cart (commerce_select_item, commerce_cart_add, commerce_cart_checkout), vessel profiles (container_*), persistent memory (memory_save), recipes (recipe_*), and barista/baker/resin/piece formulas. When asked to write chat results to Notes or push prices to the Commerce price list, call the tools directly. Refuse only calibration, factory reset, or OTA because they require manual action."
         }
 }

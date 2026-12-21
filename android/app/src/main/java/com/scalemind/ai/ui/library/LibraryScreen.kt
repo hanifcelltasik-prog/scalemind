@@ -51,9 +51,13 @@ import kotlinx.coroutines.delay
 import com.scalemind.core.ai.memory.MemoryItem
 import com.scalemind.core.ai.memory.NoteItem
 import com.scalemind.core.ai.memory.PatternItem
+import com.scalemind.core.ai.offline.IntentDiagnostic
 import com.scalemind.core.ai.offline.OfflineIntentTrainer
+import com.scalemind.core.ai.offline.OfflineSlotExtractor
+import com.scalemind.core.ai.offline.PredictionDecision
 import com.scalemind.core.ai.offline.TrainerStats
 import com.scalemind.core.data.entity.MeasurementLogEntity
+import com.scalemind.core.data.entity.OfflineTrainingExampleEntity
 import com.scalemind.core.ui.components.SkeuoChip
 import com.scalemind.core.ui.components.SkeuoIconButton
 import com.scalemind.core.ui.components.SkeuoSectionCard
@@ -86,6 +90,7 @@ fun LibraryScreen(
     liveTempLabel: String?,
     trainerStats: TrainerStats,
     availableIntents: List<String>,
+    learnedExamples: List<OfflineTrainingExampleEntity> = emptyList(),
     onSaveNote: (editId: Long?, title: String, body: String, category: String, attachLive: Boolean) -> Unit,
     onTogglePinNote: (Long, Boolean) -> Unit,
     onDeleteNote: (Long) -> Unit,
@@ -98,6 +103,9 @@ fun LibraryScreen(
     onCopySnapshotDetail: (MeasurementLogEntity, Int, SnapshotMetadata) -> Unit = { _, _, _ -> },
     onAskAiAboutSnapshot: ((MeasurementLogEntity, Int, SnapshotMetadata) -> Unit)? = null,
     onTeachOfflineAi: (phrase: String, intentName: String) -> Unit,
+    onUpdateOfflineExample: (existing: OfflineTrainingExampleEntity, newPhrase: String, newIntent: String) -> Unit = { _, _, _ -> },
+    onDeleteOfflineExample: (OfflineTrainingExampleEntity) -> Unit = {},
+    onDiagnoseOfflinePhrase: ((String) -> IntentDiagnostic)? = null,
     onExportOfflineAi: () -> Unit,
     onImportOfflineAi: () -> Unit,
     onResetOfflineAi: () -> Unit,
@@ -170,7 +178,11 @@ fun LibraryScreen(
             3 -> BrainClusterView(
                 stats = trainerStats,
                 availableIntents = availableIntents,
+                learnedExamples = learnedExamples,
                 onTeach = onTeachOfflineAi,
+                onUpdateExample = onUpdateOfflineExample,
+                onDeleteExample = onDeleteOfflineExample,
+                onDiagnose = onDiagnoseOfflinePhrase,
                 onExport = onExportOfflineAi,
                 onImport = onImportOfflineAi,
                 onReset = onResetOfflineAi,
@@ -768,30 +780,68 @@ private fun HistoryClusterView(
 private fun BrainClusterView(
     stats: TrainerStats,
     availableIntents: List<String>,
+    learnedExamples: List<OfflineTrainingExampleEntity>,
     onTeach: (String, String) -> Unit,
+    onUpdateExample: (OfflineTrainingExampleEntity, String, String) -> Unit,
+    onDeleteExample: (OfflineTrainingExampleEntity) -> Unit,
+    onDiagnose: ((String) -> IntentDiagnostic)?,
     onExport: () -> Unit,
     onImport: () -> Unit,
     onReset: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalSkeuoColors.current
+    val isId = Locale.getDefault().language in listOf("id", "in")
     var phrase by rememberSaveable { mutableStateOf("") }
     var chosenIntent by rememberSaveable { mutableStateOf("scale_tare") }
-    val isId = Locale.getDefault().language in listOf("id", "in")
+    var editingEntity by remember { mutableStateOf<OfflineTrainingExampleEntity?>(null) }
+    var sandboxQuery by rememberSaveable { mutableStateOf("") }
+    var lastDiagnostic by remember { mutableStateOf<IntentDiagnostic?>(null) }
+    var learnedFilter by rememberSaveable { mutableStateOf("") }
+    var armedDeleteId by remember { mutableLongStateOf(-1L) }
+    var armedReset by remember { mutableStateOf(false) }
+
+    LaunchedEffect(armedDeleteId) {
+        if (armedDeleteId > 0L) {
+            delay(3_000L)
+            armedDeleteId = -1L
+        }
+    }
+    LaunchedEffect(armedReset) {
+        if (armedReset) {
+            delay(3_000L)
+            armedReset = false
+        }
+    }
+
+    val filteredLearned = remember(learnedExamples, learnedFilter) {
+        val q = learnedFilter.trim().lowercase(Locale.US)
+        if (q.isEmpty()) {
+            learnedExamples
+        } else {
+            learnedExamples.filter {
+                it.text.lowercase(Locale.US).contains(q) ||
+                    it.intentName.lowercase(Locale.US).contains(q)
+            }
+        }
+    }
 
     LazyColumn(modifier = modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        // 1. Health & Accuracy Overview
         item {
             SkeuoSectionCard {
                 Text(stringResource(com.scalemind.feature.assistant.R.string.brain_title), style = SkeuoTypography.cardTitle, color = colors.lcdDigitPrimary)
                 Spacer(Modifier.height(6.dp))
                 Text(
                     text = stringResource(
-                        com.scalemind.feature.assistant.R.string.brain_stats_fmt,
+                        R.string.brain_vocab_fmt,
                         stats.seedCount,
                         stats.userCount,
+                        stats.totalClasses,
+                        stats.vocabularySize,
                         stats.estimatedAccuracyPct,
                     ),
-                    style = SkeuoTypography.chipLabel,
+                    style = SkeuoTypography.microLabel,
                     color = colors.amberText,
                 )
                 Spacer(Modifier.height(8.dp))
@@ -814,8 +864,127 @@ private fun BrainClusterView(
                 }
             }
         }
+
+        // 2. Live Test Sandbox
+        if (onDiagnose != null) {
+            item {
+                SkeuoSectionCard {
+                    Text(stringResource(R.string.brain_sandbox_title), style = SkeuoTypography.microLabel, color = colors.cyanText)
+                    Spacer(Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        OutlinedTextField(
+                            value = sandboxQuery,
+                            onValueChange = {
+                                sandboxQuery = it
+                                if (it.isBlank()) lastDiagnostic = null
+                            },
+                            label = { Text(stringResource(R.string.brain_sandbox_hint)) },
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f),
+                        )
+                        SkeuoTactileButton(
+                            label = stringResource(R.string.brain_sandbox_btn_test),
+                            icon = SkeuoIcons.Search,
+                            accentColor = colors.accentCyan,
+                            height = 48.dp,
+                            onClick = {
+                                if (sandboxQuery.isNotBlank()) {
+                                    lastDiagnostic = onDiagnose(sandboxQuery.trim())
+                                }
+                            },
+                        )
+                    }
+                    lastDiagnostic?.let { diag ->
+                        Spacer(Modifier.height(8.dp))
+                        when {
+                            diag.blocked -> {
+                                Text(
+                                    text = stringResource(R.string.brain_sandbox_blocked),
+                                    style = SkeuoTypography.chipLabel,
+                                    color = colors.crimsonText,
+                                )
+                            }
+                            diag.prediction == null -> {
+                                Text(
+                                    text = stringResource(R.string.brain_sandbox_no_match),
+                                    style = SkeuoTypography.chipLabel,
+                                    color = colors.amberText,
+                                )
+                            }
+                            else -> {
+                                val pred = diag.prediction ?: return@SkeuoSectionCard
+                                val decisionLabel = when (pred.decision) {
+                                    PredictionDecision.EXECUTE -> stringResource(R.string.brain_decision_execute)
+                                    PredictionDecision.DISAMBIGUATE -> stringResource(R.string.brain_decision_ask)
+                                    PredictionDecision.UNKNOWN -> stringResource(R.string.brain_decision_unknown)
+                                }
+                                val decisionColor = when (pred.decision) {
+                                    PredictionDecision.EXECUTE -> colors.emeraldText
+                                    PredictionDecision.DISAMBIGUATE -> colors.amberText
+                                    PredictionDecision.UNKNOWN -> colors.crimsonText
+                                }
+                                val slotPreview = remember(pred.topIntent, diag.input) {
+                                    OfflineSlotExtractor.extract(pred.topIntent, diag.input, if (isId) "id" else "en")
+                                }
+                                Text(
+                                    text = "[$decisionLabel] ${OfflineIntentTrainer.friendlyIntentLabel(pred.topIntent, isId)} (${(pred.confidence * 100f).toInt()}%)",
+                                    style = SkeuoTypography.chipLabel.copy(fontWeight = FontWeight.Bold),
+                                    color = decisionColor,
+                                )
+                                Text(
+                                    text = "norm: \"${diag.normalizedText}\" | args: $slotPreview",
+                                    style = SkeuoTypography.microLabel,
+                                    color = colors.labelEngraved,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (pred.topCandidates.size > 1) {
+                                    Spacer(Modifier.height(4.dp))
+                                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        pred.topCandidates.forEach { cand ->
+                                            SkeuoChip(
+                                                label = "${OfflineIntentTrainer.friendlyIntentLabel(cand.intentName, isId)} ${(cand.probability * 100f).toInt()}%",
+                                                selected = cand.intentName == pred.topIntent,
+                                                onClick = {
+                                                    phrase = diag.input
+                                                    chosenIntent = cand.intentName
+                                                },
+                                            )
+                                        }
+                                    }
+                                }
+                                Spacer(Modifier.height(6.dp))
+                                SkeuoTactileButton(
+                                    label = stringResource(R.string.brain_sandbox_btn_use_teach),
+                                    icon = SkeuoIcons.Brain,
+                                    height = 34.dp,
+                                    accentColor = colors.ledAmberThermal,
+                                    onClick = {
+                                        phrase = diag.input
+                                        chosenIntent = pred.topIntent
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Train / Edit Phrase Card
         item {
             SkeuoSectionCard {
+                Text(
+                    text = if (editingEntity == null) stringResource(R.string.brain_teach_title) else stringResource(R.string.brain_edit_title),
+                    style = SkeuoTypography.microLabel,
+                    color = colors.emeraldText,
+                )
+                Spacer(Modifier.height(6.dp))
                 OutlinedTextField(
                     value = phrase,
                     onValueChange = { phrase = it },
@@ -836,26 +1005,156 @@ private fun BrainClusterView(
                     }
                 }
                 Spacer(Modifier.height(10.dp))
-                SkeuoTactileButton(
-                    label = stringResource(com.scalemind.feature.assistant.R.string.brain_btn_teach),
-                    icon = SkeuoIcons.Brain,
-                    selected = true,
-                    accentColor = colors.ledEmeraldActive,
-                    onClick = {
-                        if (phrase.isNotBlank()) {
-                            onTeach(phrase.trim(), chosenIntent)
-                            phrase = ""
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (editingEntity != null) {
+                        SkeuoTactileButton(
+                            label = stringResource(com.scalemind.core.ui.R.string.common_cancel),
+                            isDestructive = true,
+                            onClick = {
+                                editingEntity = null
+                                phrase = ""
+                            },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    SkeuoTactileButton(
+                        label = if (editingEntity == null) {
+                            stringResource(com.scalemind.feature.assistant.R.string.brain_btn_teach)
+                        } else {
+                            stringResource(R.string.brain_btn_save_edit)
+                        },
+                        icon = SkeuoIcons.Brain,
+                        selected = true,
+                        accentColor = colors.ledEmeraldActive,
+                        onClick = {
+                            val clean = phrase.trim()
+                            if (clean.isNotEmpty()) {
+                                val target = editingEntity
+                                if (target != null) {
+                                    onUpdateExample(target, clean, chosenIntent)
+                                    editingEntity = null
+                                } else {
+                                    onTeach(clean, chosenIntent)
+                                }
+                                phrase = ""
+                            }
+                        },
+                        modifier = Modifier.weight(1.4f),
+                    )
+                }
             }
         }
+
+        // 4. Backup & 2-Tap Reset
         item {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 SkeuoTactileButton(stringResource(com.scalemind.feature.assistant.R.string.brain_btn_export), icon = SkeuoIcons.Copy, accentColor = colors.accentCyan, onClick = onExport, height = 40.dp)
                 SkeuoTactileButton(stringResource(com.scalemind.feature.assistant.R.string.brain_btn_import), icon = SkeuoIcons.Note, onClick = onImport, height = 40.dp)
-                SkeuoTactileButton(stringResource(com.scalemind.feature.assistant.R.string.brain_btn_reset), icon = SkeuoIcons.Reset, isDestructive = true, onClick = onReset, height = 40.dp)
+                SkeuoTactileButton(
+                    label = if (armedReset) {
+                        stringResource(R.string.brain_reset_confirm)
+                    } else {
+                        stringResource(com.scalemind.feature.assistant.R.string.brain_btn_reset)
+                    },
+                    icon = SkeuoIcons.Reset,
+                    isDestructive = true,
+                    selected = armedReset,
+                    onClick = {
+                        if (armedReset) {
+                            armedReset = false
+                            editingEntity = null
+                            onReset()
+                        } else {
+                            armedReset = true
+                        }
+                    },
+                    height = 40.dp,
+                )
+            }
+        }
+
+        // 5. Learned Examples Manager
+        item {
+            SkeuoSectionHeader(
+                title = stringResource(R.string.brain_learned_title, learnedExamples.size),
+            )
+            if (learnedExamples.isNotEmpty()) {
+                Spacer(Modifier.height(4.dp))
+                OutlinedTextField(
+                    value = learnedFilter,
+                    onValueChange = { learnedFilter = it },
+                    placeholder = { Text(stringResource(R.string.brain_learned_search)) },
+                    leadingIcon = { Icon(SkeuoIcons.Search, contentDescription = null, tint = colors.labelEngraved, modifier = Modifier.size(18.dp)) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
+
+        if (filteredLearned.isEmpty()) {
+            item {
+                SkeuoSectionCard {
+                    Text(
+                        text = stringResource(R.string.brain_learned_empty),
+                        style = SkeuoTypography.body,
+                        color = colors.labelEngraved,
+                    )
+                }
+            }
+        } else {
+            items(filteredLearned, key = { "ex-${it.id}" }) { ex ->
+                val isArmed = armedDeleteId == ex.id
+                SkeuoSectionCard {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "\"${ex.text}\"",
+                                style = SkeuoTypography.body.copy(fontWeight = FontWeight.SemiBold, fontSize = 13.sp),
+                                color = colors.lcdDigitPrimary,
+                            )
+                            Text(
+                                text = "${OfflineIntentTrainer.friendlyIntentLabel(ex.intentName, isId)} · ${ex.languageTag.uppercase(Locale.US)} · ${ex.source}",
+                                style = SkeuoTypography.microLabel,
+                                color = colors.amberText,
+                            )
+                        }
+                        SkeuoIconButton(
+                            icon = SkeuoIcons.Edit,
+                            contentDescription = stringResource(com.scalemind.feature.assistant.R.string.common_edit),
+                            accentColor = colors.accentCyan,
+                            size = 36.dp,
+                            onClick = {
+                                editingEntity = ex
+                                phrase = ex.text
+                                chosenIntent = ex.intentName
+                            },
+                        )
+                        if (isArmed) {
+                            SkeuoChip(
+                                label = stringResource(R.string.confirm_tap_delete),
+                                selected = true,
+                                accentColor = colors.ledCrimsonAlert,
+                                onClick = {
+                                    armedDeleteId = -1L
+                                    onDeleteExample(ex)
+                                },
+                            )
+                        } else {
+                            SkeuoIconButton(
+                                icon = SkeuoIcons.Trash,
+                                contentDescription = stringResource(com.scalemind.feature.assistant.R.string.common_delete),
+                                isDestructive = true,
+                                size = 36.dp,
+                                onClick = { armedDeleteId = ex.id },
+                            )
+                        }
+                    }
+                }
             }
         }
     }

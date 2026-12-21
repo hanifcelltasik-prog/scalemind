@@ -95,4 +95,6 @@
     <string name="cmd_resin">Resin 2:1</string>
     <string name="chat_copy">Salin</string>
     <string name="chat_copied">Disalin</string>
+    <string name="chat_save_prices">Ke Niaga</string>
+    <string name="chat_saved_prices_toast">%1$d harga barang disimpan ke daftar Niaga.</string>
 </resources>

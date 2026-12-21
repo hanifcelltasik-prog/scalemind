@@ -95,4 +95,6 @@
     <string name="cmd_resin">Resin 2:1</string>
     <string name="chat_copy">Copy</string>
     <string name="chat_copied">Copied</string>
+    <string name="chat_save_prices">To Commerce</string>
+    <string name="chat_saved_prices_toast">Saved %1$d item prices to Commerce.</string>
 </resources>
