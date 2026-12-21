@@ -18,6 +18,10 @@ import com.scalemind.core.ai.contract.ToolSafetyLevel
 import com.scalemind.core.ai.mcp.ScaleToolRegistry
 import com.scalemind.core.ai.mcp.ToolExecutionOutcome
 import com.scalemind.core.ai.mcp.ToolScopeFilter
+import com.scalemind.core.ai.vendor.VendorCatalogClient
+import com.scalemind.core.ai.vendor.VendorCompatibilityProfile
+import com.scalemind.core.ai.vendor.VendorManifestClient
+import com.scalemind.core.ai.vendor.VendorModelCategory
 import com.scalemind.core.ai.memory.AgentContextBuilder
 import com.scalemind.core.ai.memory.MemoryItem
 import com.scalemind.core.ai.memory.NoteItem
@@ -421,7 +425,7 @@ class CoreAiUnitTests {
     fun geminiLiveHandlesCombinedToolCallAndServerContent() = runTest {
         val backend = GeminiLiveBackend(base64Encoder = { "" }, base64Decoder = { ByteArray(0) }, logger = {})
         val eventsDef = async(start = CoroutineStart.UNDISPATCHED) {
-            backend.events.take(3).toList()
+            backend.events.take(4).toList()
         }
         val combined = """
             {
@@ -572,5 +576,254 @@ class CoreAiUnitTests {
         assertEquals("pattern_get_summary", OfflineCommandBackend.parseIntent("pola saya")?.toolName)
         // Calibration safety refusal remains untouched
         assertNotNull(OfflineCommandBackend.parseIntent("kalibrasi ulang")?.blockedReason)
+    }
+
+    @Test
+    fun vendorCatalogParsesGeminiNativeAndSplitsLiveVsRest() = runTest {
+        val server = MockWebServer()
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """
+                {
+                  "models": [
+                    {
+                      "name": "models/gemini-3.8-live",
+                      "displayName": "Gemini 3.8 Live",
+                      "inputTokenLimit": 131072,
+                      "outputTokenLimit": 8192,
+                      "supportedGenerationMethods": ["bidiGenerateContent"]
+                    },
+                    {
+                      "name": "models/gemini-4-hydrogen",
+                      "displayName": "Gemini 4 Hydrogen",
+                      "inputTokenLimit": 1048576,
+                      "outputTokenLimit": 8192,
+                      "supportedGenerationMethods": ["generateContent", "streamGenerateContent"]
+                    },
+                    {
+                      "name": "models/text-embedding-004",
+                      "displayName": "Embedding",
+                      "supportedGenerationMethods": ["embedContent", "generateContent"]
+                    }
+                  ]
+                }
+                """.trimIndent(),
+            ),
+        )
+        server.start()
+        try {
+            val res = VendorCatalogClient.syncGeminiNativeModels(
+                apiKey = "test-key",
+                selectedLiveModel = "gemini-3.8-live",
+                endpointUrl = server.url("/v1beta/models").toString(),
+            )
+            assertTrue(res.ok)
+            assertEquals(true, res.selectedLiveModelFound)
+            assertEquals(1, res.liveSnapshot!!.liveModels().size)
+            assertEquals("gemini-3.8-live", res.liveSnapshot!!.liveModels()[0].id)
+            assertEquals(1, res.restSnapshot!!.chatModels().size)
+            assertEquals("gemini-4-hydrogen", res.restSnapshot!!.chatModels()[0].id)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun vendorCatalogFiltersGroqModelsAndFlagsMissingSelectedModel() = runTest {
+        val server = MockWebServer()
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """
+                {
+                  "data": [
+                    { "id": "openai/gpt-oss-20b", "context_window": 131072 },
+                    { "id": "whisper-large-v3-turbo" },
+                    { "id": "meta-llama/llama-prompt-guard-2-22m" },
+                    { "id": "canopylabs/orpheus-v1-english" }
+                  ]
+                }
+                """.trimIndent(),
+            ),
+        )
+        server.start()
+        try {
+            val res = VendorCatalogClient.syncModels(
+                preset = OpenAiProviderPreset.GROQ,
+                configuredBaseUrl = server.url("/openai/v1").toString().trimEnd('/'),
+                apiKey = "gsk_test",
+                selectedModel = "llama-3.3-70b-versatile",
+                languageTag = "id",
+            )
+            assertTrue(res.ok)
+            assertEquals(false, res.selectedModelFound)
+            val snap = res.snapshot!!
+            assertEquals(1, snap.chatModels().size)
+            assertEquals("openai/gpt-oss-20b", snap.chatModels()[0].id)
+            assertEquals(1, snap.sttModels().size)
+            assertEquals("whisper-large-v3-turbo", snap.sttModels()[0].id)
+            assertTrue(res.message.contains("llama-3.3-70b-versatile"))
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun vendorCatalogParsesOpenRouterFreeAndToolSupport() {
+        val raw = """
+            {
+              "data": [
+                {
+                  "id": "nvidia/nemotron-free:free",
+                  "name": "Nemotron Free",
+                  "context_length": 131072,
+                  "pricing": { "prompt": "0", "completion": "0" },
+                  "supported_parameters": ["tools", "temperature"]
+                },
+                {
+                  "id": "vendor/paid-model",
+                  "name": "Paid Model",
+                  "pricing": { "prompt": "0.000001", "completion": "0.000002" },
+                  "supported_parameters": ["temperature"]
+                }
+              ]
+            }
+        """.trimIndent()
+        val parsed = VendorCatalogClient.parseOpenAiModelsResponse(raw, OpenAiProviderPreset.OPENROUTER_FREE)
+        assertEquals(2, parsed.size)
+        assertTrue(parsed[0].isFree)
+        assertEquals(true, parsed[0].supportsTools)
+        assertEquals(VendorModelCategory.CHAT, parsed[0].category)
+        assertFalse(parsed[1].isFree)
+        assertEquals(false, parsed[1].supportsTools)
+    }
+
+    @Test
+    fun vendorCatalogSupportsOllamaApiTagsFallback() = runTest {
+        val server = MockWebServer()
+        server.enqueue(MockResponse().setResponseCode(404).setBody("not found"))
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{ "models": [{ "name": "llama3.2:latest" }, { "name": "qwen2.5:7b" }] }""",
+            ),
+        )
+        server.start()
+        try {
+            val base = server.url("/v1").toString().trimEnd('/')
+            val res = VendorCatalogClient.syncModels(
+                preset = OpenAiProviderPreset.OLLAMA,
+                configuredBaseUrl = base,
+                apiKey = "",
+                selectedModel = "llama3.2:latest",
+                languageTag = "en",
+            )
+            assertTrue(res.ok)
+            assertEquals(true, res.selectedModelFound)
+            assertEquals(2, res.snapshot!!.chatModels().size)
+            assertEquals("OLLAMA_TAGS", res.snapshot!!.source)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun geminiRestProfileRetriesWithoutTokenLimitOn400AndParsesArrayContent() = runTest {
+        val profile = VendorCompatibilityProfile.forPreset(OpenAiProviderPreset.GEMINI_REST)
+        assertEquals("gemini-3.8-flash", profile.normalizeModelForRequest("models/gemini-3.8-flash"))
+
+        val thinkingBody = JSONObject(
+            OpenAiCompatProtocolCodec.buildChatRequestBody(
+                model = "models/gemini-4-hydrogen",
+                messages = JSONArray().put(JSONObject().put("role", "user").put("content", "hi")),
+                tools = JSONArray(),
+                maxTokens = 256,
+                profile = profile,
+            ),
+        )
+        assertEquals("gemini-4-hydrogen", thinkingBody.getString("model"))
+        assertFalse(thinkingBody.has("max_tokens"))
+
+        val arrayParsed = OpenAiCompatProtocolCodec.parseChatResponse(
+            """
+            {
+              "choices": [{
+                "message": {
+                  "role": "assistant",
+                  "content": [{ "type": "text", "text": "Halo " }, { "type": "text", "text": "ScaleMind!" }]
+                }
+              }],
+              "usage": { "prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15 }
+            }
+            """.trimIndent(),
+        )
+        assertEquals("Halo ScaleMind!", arrayParsed?.content)
+
+        val server = MockWebServer()
+        server.enqueue(MockResponse().setResponseCode(400).setBody("{\"error\":{\"message\":\"Unsupported parameter: max_tokens\"}}"))
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"choices":[{"message":{"role":"assistant","content":"Retry OK"}}],"usage":{"prompt_tokens":8,"completion_tokens":4,"total_tokens":12}}""",
+            ),
+        )
+        server.start()
+        try {
+            val backend = OpenAiCompatBackend(logger = {})
+            backend.connect(
+                AgentConfig(
+                    backendType = AgentBackendType.OPENAI_COMPAT,
+                    openAiPresetId = OpenAiProviderPreset.GEMINI_REST.id,
+                    openAiBaseUrl = server.url("/v1beta/openai").toString().trimEnd('/'),
+                    openAiApiKey = "AIzaTest",
+                    openAiModel = "gemini-2.5-flash",
+                ),
+                emptyList(),
+            )
+            val replyDef = async(start = CoroutineStart.UNDISPATCHED) { backend.events.first { it is AgentEvent.AssistantTranscript } }
+            backend.sendTextMessage("test")
+            assertEquals("Retry OK", (replyDef.await() as AgentEvent.AssistantTranscript).text)
+            val firstReq = JSONObject(server.takeRequest().body.readUtf8())
+            val secondReq = JSONObject(server.takeRequest().body.readUtf8())
+            assertTrue(firstReq.has("max_tokens"))
+            assertFalse(secondReq.has("max_tokens"))
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun vendorManifestRejectsCleartextAndMalformedJson() {
+        assertFalse(VendorManifestClient.isAllowedManifestUrl("http://example.com/manifest.json"))
+        assertTrue(VendorManifestClient.isAllowedManifestUrl("https://example.com/manifest.json"))
+        assertTrue(VendorManifestClient.isAllowedManifestUrl("http://localhost:8080/manifest.json"))
+        assertEquals(null, VendorManifestClient.parseManifest("{broken"))
+
+        val parsed = VendorManifestClient.parseManifest(VendorManifestClient.sampleTemplateJson())
+        assertNotNull(parsed)
+        assertEquals(1, parsed!!.version)
+        assertTrue(parsed.entries.any { it.presetId == "GROQ" && it.deprecatedModels.contains("llama-3.3-70b-versatile") })
+    }
+
+    @Test
+    fun geminiLiveDiagnosticsTracksTurnsToolCallsAndGoAway() = runTest {
+        val backend = GeminiLiveBackend(base64Encoder = { "" }, base64Decoder = { ByteArray(0) }, logger = {})
+        val d1Def = async(start = CoroutineStart.UNDISPATCHED) { backend.events.first { it is AgentEvent.DiagnosticsUpdated } }
+        backend.handleServerMessage("{\"setupComplete\":{}}")
+        val d1 = (d1Def.await() as AgentEvent.DiagnosticsUpdated).diagnostics
+        assertTrue(d1.isConnected)
+        assertTrue(d1.connectedAtMs > 0L)
+
+        val d2Def = async(start = CoroutineStart.UNDISPATCHED) { backend.events.first { it is AgentEvent.DiagnosticsUpdated } }
+        backend.handleServerMessage("{\"goAway\":{\"timeLeft\":\"30s\"}}")
+        val d2 = (d2Def.await() as AgentEvent.DiagnosticsUpdated).diagnostics
+        assertEquals("30s", d2.goAwayTimeLeft)
+
+        val d3Def = async(start = CoroutineStart.UNDISPATCHED) { backend.events.first { it is AgentEvent.DiagnosticsUpdated } }
+        backend.handleServerMessage("{\"toolCall\":{\"functionCalls\":[{\"id\":\"c1\",\"name\":\"scale_tare\",\"args\":{}}]}}")
+        val d3 = (d3Def.await() as AgentEvent.DiagnosticsUpdated).diagnostics
+        assertEquals(1, d3.toolCallCount)
+
+        val d4Def = async(start = CoroutineStart.UNDISPATCHED) { backend.events.first { it is AgentEvent.DiagnosticsUpdated } }
+        backend.handleServerMessage("{\"serverContent\":{\"turnComplete\":true}}")
+        val d4 = (d4Def.await() as AgentEvent.DiagnosticsUpdated).diagnostics
+        assertEquals(1, d4.turnCount)
     }
 }

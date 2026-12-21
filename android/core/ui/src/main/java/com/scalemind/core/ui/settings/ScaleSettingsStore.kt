@@ -29,6 +29,7 @@ data class ScaleMindSettings(
     val hybridOfflineFirst: Boolean = true,
     val autoFallbackOffline: Boolean = true,
     val groqWhisperSttEnabled: Boolean = false,
+    val vendorManifestUrl: String = "",
     val aiBargeInEnabled: Boolean = true,
     val aiOverlayEnabled: Boolean = true,
     val aiTtsReadoutEnabled: Boolean = true,
@@ -134,6 +135,10 @@ class ScaleSettingsStore(context: Context) {
 
     fun setGroqWhisperSttEnabled(enabled: Boolean) = update({ it.copy(groqWhisperSttEnabled = enabled) }) {
         putBoolean(KEY_AI_GROQ_WHISPER, enabled)
+    }
+
+    fun setVendorManifestUrl(url: String) = update({ it.copy(vendorManifestUrl = url.trim()) }) {
+        putString(KEY_VENDOR_MANIFEST_URL, url.trim())
     }
 
     fun setGeminiModel(model: String) = update({ it.copy(geminiModel = model.trim().ifEmpty { "gemini-4-live" }) }) {
@@ -272,6 +277,14 @@ class ScaleSettingsStore(context: Context) {
         } else {
             storedBackend
         }
+        val savedPreset = prefs.getString(KEY_OAI_PRESET, "GROQ") ?: "GROQ"
+        val rawModel = prefs.getString(KEY_OAI_MODEL, "") ?: ""
+        val migratedModel = if (savedPreset == "GROQ" && rawModel == "llama-3.3-70b-versatile") {
+            prefs.edit().putString(KEY_OAI_MODEL, "openai/gpt-oss-20b").apply()
+            "openai/gpt-oss-20b"
+        } else {
+            rawModel
+        }
         return ScaleMindSettings(
             themeMode = InstrumentThemeMode.entries.firstOrNull { it.name == themeRaw } ?: InstrumentThemeMode.DARKROOM_CARBON,
             defaultUnit = MassUnit.entries.firstOrNull { it.name == unitRaw } ?: MassUnit.GRAMS,
@@ -281,9 +294,9 @@ class ScaleSettingsStore(context: Context) {
             beepOnStable = prefs.getBoolean(KEY_BEEP_STABLE, true),
             beepOnWeightChange = prefs.getBoolean(KEY_BEEP_WEIGHT_CHANGE, true),
             aiBackendName = migratedBackend,
-            openAiPresetId = prefs.getString(KEY_OAI_PRESET, "GROQ") ?: "GROQ",
+            openAiPresetId = savedPreset,
             openAiBaseUrl = prefs.getString(KEY_OAI_BASE_URL, "") ?: "",
-            openAiModel = prefs.getString(KEY_OAI_MODEL, "") ?: "",
+            openAiModel = migratedModel,
             geminiModel = prefs.getString(KEY_GEMINI_MODEL, "gemini-4-live") ?: "gemini-4-live",
             geminiVoiceName = prefs.getString(KEY_GEMINI_VOICE, "Aoede") ?: "Aoede",
             lowTokenMode = prefs.getBoolean(KEY_AI_LOW_TOKEN, true),
@@ -291,6 +304,7 @@ class ScaleSettingsStore(context: Context) {
             hybridOfflineFirst = prefs.getBoolean(KEY_AI_HYBRID_OFFLINE, true),
             autoFallbackOffline = prefs.getBoolean(KEY_AI_AUTO_FALLBACK, true),
             groqWhisperSttEnabled = prefs.getBoolean(KEY_AI_GROQ_WHISPER, false),
+            vendorManifestUrl = prefs.getString(KEY_VENDOR_MANIFEST_URL, "") ?: "",
             aiBargeInEnabled = prefs.getBoolean(KEY_BARGE_IN, true),
             aiOverlayEnabled = prefs.getBoolean(KEY_OVERLAY, true),
             aiTtsReadoutEnabled = prefs.getBoolean(KEY_TTS_READOUT, true),
@@ -334,6 +348,7 @@ class ScaleSettingsStore(context: Context) {
         private const val KEY_AI_HYBRID_OFFLINE = "ai_hybrid_offline"
         private const val KEY_AI_AUTO_FALLBACK = "ai_auto_fallback"
         private const val KEY_AI_GROQ_WHISPER = "ai_groq_whisper"
+        private const val KEY_VENDOR_MANIFEST_URL = "vendor_manifest_url"
         private const val KEY_GEMINI_MODEL = "gemini_model"
         private const val KEY_GEMINI_VOICE = "gemini_voice"
         private const val KEY_BARGE_IN = "barge_in"

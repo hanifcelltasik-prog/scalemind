@@ -12,9 +12,13 @@ import com.scalemind.core.ai.contract.AgentState
 import com.scalemind.core.ai.contract.AgentTool
 import com.scalemind.core.ai.contract.ConnectionTestResult
 import com.scalemind.core.ai.contract.ListenMode
+import com.scalemind.core.ai.contract.LiveSessionDiagnostics
 import com.scalemind.core.ai.contract.OpenAiProviderPreset
 import com.scalemind.core.ai.mcp.ScaleToolRegistry
 import com.scalemind.core.ai.mcp.ToolScopeFilter
+import com.scalemind.core.ai.vendor.TokenLimitField
+import com.scalemind.core.ai.vendor.VendorCatalogClient
+import com.scalemind.core.ai.vendor.VendorCompatibilityProfile
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -81,10 +85,15 @@ class OpenAiCompatBackend(
     private val pcmLock = Any()
     private val pcmBuffer = ByteArrayOutputStream()
     private var currentToolRound = 0
-    private val pendingToolResponses = LinkedHashMap<String, String>()
+    private val pendingToolResponses = LinkedHashMap<String, Pair<String, String>>()
     private var expectedToolCallIds: List<String> = emptyList()
     private var lastAssistantToolCallMessage: JSONObject? = null
     private var isAwaitingToolResults = false
+    private var connectedAtMs = 0L
+    private var lastActivityAtMs = 0L
+    private var lastLatencyMs = 0L
+    private var turnCount = 0
+    private var toolCallCount = 0
 
     override suspend fun connect(config: AgentConfig, tools: List<AgentTool>) {
         disconnect()
@@ -139,12 +148,21 @@ class OpenAiCompatBackend(
             return
         }
 
-        activeConfig = config.copy(openAiBaseUrl = baseUrl, openAiModel = model, openAiApiKey = apiKey)
+        val profile = VendorCompatibilityProfile.forPreset(preset)
+        val normalizedModel = profile.normalizeModelForRequest(model)
+        activeConfig = config.copy(openAiBaseUrl = baseUrl, openAiModel = normalizedModel, openAiApiKey = apiKey)
         activeTools = tools
         synchronized(historyLock) { conversationHistory.clear() }
         resetToolRoundState()
+        val now = System.currentTimeMillis()
+        connectedAtMs = now
+        lastActivityAtMs = now
+        lastLatencyMs = 0L
+        turnCount = 0
+        toolCallCount = 0
         readyFlag = true
-        logger("Ready preset=${preset.id} model=$model url=$baseUrl lowToken=${config.lowTokenMode} scope=${config.toolScopeMode}")
+        logger("Ready preset=${preset.id} model=$normalizedModel url=$baseUrl lowToken=${config.lowTokenMode} scope=${config.toolScopeMode}")
+        emitDiagnostics()
         _events.tryEmit(AgentEvent.StateChanged(AgentState.IDLE))
         _events.tryEmit(AgentEvent.EmotionChanged(AgentEmotion.HAPPY))
     }
@@ -257,7 +275,7 @@ class OpenAiCompatBackend(
 
         if (!isAwaitingToolResults) return
 
-        pendingToolResponses[callId] = compressed
+        pendingToolResponses[callId] = toolName to compressed
         val allReceived = expectedToolCallIds.all { pendingToolResponses.containsKey(it) }
         if (!allReceived) return
 
@@ -269,25 +287,28 @@ class OpenAiCompatBackend(
         pendingToolResponses.clear()
         lastAssistantToolCallMessage = null
 
+        val profile = VendorCompatibilityProfile.forPreset(OpenAiProviderPreset.fromId(cfg.openAiPresetId))
         synchronized(historyLock) {
             if (assistantMsg != null) {
                 conversationHistory.add(assistantMsg)
             }
             for (id in ids) {
-                val payload = responses[id] ?: "{\"ok\":false,\"error\":\"MISSING_RESULT\"}"
-                conversationHistory.add(
-                    JSONObject()
-                        .put("role", "tool")
-                        .put("tool_call_id", id)
-                        .put("content", payload),
-                )
+                val (tName, payload) = responses[id] ?: ("tool" to "{\"ok\":false,\"error\":\"MISSING_RESULT\"}")
+                val toolMsg = JSONObject()
+                    .put("role", "tool")
+                    .put("tool_call_id", id)
+                    .put("content", payload)
+                if (profile.includeToolNameInToolMsg && tName.isNotBlank()) {
+                    toolMsg.put("name", tName)
+                }
+                conversationHistory.add(toolMsg)
             }
         }
 
         currentToolRound++
         if (currentToolRound >= MAX_TOOL_ROUNDS) {
             logger("Reached max tool rounds ($MAX_TOOL_ROUNDS); summarizing locally")
-            val summary = buildFallbackToolSummary(responses.values.toList(), cfg.languageTag)
+            val summary = buildFallbackToolSummary(responses.values.map { it.second }, cfg.languageTag)
             emitAssistantReply(summary)
             return
         }
@@ -313,11 +334,13 @@ class OpenAiCompatBackend(
         _events.tryEmit(AgentEvent.StateChanged(AgentState.DISCONNECTED))
     }
 
-    private suspend fun executeChatRequest(cfg: AgentConfig) {
+    private suspend fun executeChatRequest(cfg: AgentConfig, omitTokenLimitRetry: Boolean = false) {
         _events.tryEmit(AgentEvent.StateChanged(AgentState.THINKING))
         _events.tryEmit(AgentEvent.EmotionChanged(AgentEmotion.THINKING))
 
         val preset = OpenAiProviderPreset.fromId(cfg.openAiPresetId)
+        val profile = VendorCompatibilityProfile.forPreset(preset)
+        val requestModel = profile.normalizeModelForRequest(cfg.openAiModel)
         val endpoint = "${cfg.openAiBaseUrl.trimEnd('/')}/chat/completions"
         val messages = buildMessagesSnapshot(cfg)
         val scopedTools = ToolScopeFilter.selectTools(
@@ -333,12 +356,14 @@ class OpenAiCompatBackend(
         } else {
             JSONArray()
         }
-        val maxTokens = if (cfg.lowTokenMode) LOW_TOKEN_MAX_OUTPUT else STANDARD_MAX_OUTPUT
+        val baseMaxTokens = if (cfg.lowTokenMode) LOW_TOKEN_MAX_OUTPUT else STANDARD_MAX_OUTPUT
         val bodyJson = OpenAiCompatProtocolCodec.buildChatRequestBody(
-            model = cfg.openAiModel,
+            model = requestModel,
             messages = messages,
             tools = toolsJson,
-            maxTokens = maxTokens,
+            maxTokens = baseMaxTokens,
+            profile = profile,
+            forceOmitTokenLimit = omitTokenLimitRetry,
         )
 
         val req = OpenAiCompatProtocolCodec.buildAuthorizedRequest(
@@ -348,6 +373,7 @@ class OpenAiCompatBackend(
             jsonBody = bodyJson,
         )
 
+        val startMs = System.currentTimeMillis()
         val result = withContext(Dispatchers.IO) {
             val call = client.newCall(req)
             activeCall = call
@@ -357,7 +383,7 @@ class OpenAiCompatBackend(
                     if (!resp.isSuccessful) {
                         val retryAfter = resp.header("Retry-After")?.trim()?.toIntOrNull()
                         val err = OpenAiCompatProtocolCodec.classifyHttpError(resp.code, raw, retryAfter)
-                        HttpOutcome.Failure(err.message, err.kind, err.retryAfterSeconds)
+                        HttpOutcome.Failure(err.message, err.kind, err.retryAfterSeconds, resp.code, raw)
                     } else {
                         HttpOutcome.Success(raw)
                     }
@@ -371,19 +397,32 @@ class OpenAiCompatBackend(
                         is UnknownHostException -> "Host unreachable (${e.message})"
                         else -> e.message ?: "Network error"
                     }
-                    HttpOutcome.Failure(msg, AgentErrorKind.NETWORK, null)
+                    HttpOutcome.Failure(msg, AgentErrorKind.NETWORK, null, -1, "")
                 }
             } catch (e: Exception) {
-                HttpOutcome.Failure(e.message ?: "Unexpected error", AgentErrorKind.UNKNOWN, null)
+                HttpOutcome.Failure(e.message ?: "Unexpected error", AgentErrorKind.UNKNOWN, null, -1, "")
             } finally {
                 if (activeCall === call) activeCall = null
             }
         }
 
+        lastLatencyMs = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
+        lastActivityAtMs = System.currentTimeMillis()
+
         when (result) {
             HttpOutcome.Cancelled -> Unit
             is HttpOutcome.Failure -> {
+                val shouldRetryWithoutTokenLimit = !omitTokenLimitRetry &&
+                    profile.retryWithoutTokenLimitOn400 &&
+                    result.httpCode == 400 &&
+                    OpenAiCompatProtocolCodec.isTokenLimitError(result.rawBody)
+                if (shouldRetryWithoutTokenLimit) {
+                    logger("Retrying ${preset.id} once without token limit after HTTP 400")
+                    executeChatRequest(cfg, omitTokenLimitRetry = true)
+                    return
+                }
                 logger("HTTP failure kind=${result.kind}: ${result.message}")
+                emitDiagnostics(errorKind = result.kind, errorHint = result.message.take(120))
                 _events.tryEmit(AgentEvent.EmotionChanged(AgentEmotion.ALERT))
                 _events.tryEmit(AgentEvent.StateChanged(AgentState.ERROR))
                 _events.tryEmit(
@@ -401,12 +440,14 @@ class OpenAiCompatBackend(
     private fun handleParsedResponse(rawJson: String, languageTag: String) {
         val parsed = OpenAiCompatProtocolCodec.parseChatResponse(rawJson)
         if (parsed == null) {
+            emitDiagnostics(errorKind = AgentErrorKind.UNKNOWN, errorHint = "Malformed AI response")
             _events.tryEmit(AgentEvent.EmotionChanged(AgentEmotion.ALERT))
             _events.tryEmit(AgentEvent.StateChanged(AgentState.ERROR))
             _events.tryEmit(AgentEvent.Error("Malformed AI response payload", kind = AgentErrorKind.UNKNOWN))
             return
         }
 
+        turnCount++
         if (parsed.totalTokens > 0L) {
             _events.tryEmit(
                 AgentEvent.TokenUsageRecorded(
@@ -418,10 +459,12 @@ class OpenAiCompatBackend(
         }
 
         if (parsed.toolCalls.isNotEmpty() && currentToolRound < MAX_TOOL_ROUNDS) {
+            toolCallCount += parsed.toolCalls.size
             isAwaitingToolResults = true
             pendingToolResponses.clear()
             expectedToolCallIds = parsed.toolCalls.map { it.id }
             lastAssistantToolCallMessage = parsed.rawAssistantMessage
+            emitDiagnostics()
             _events.tryEmit(AgentEvent.EmotionChanged(AgentEmotion.THINKING))
             _events.tryEmit(AgentEvent.StateChanged(AgentState.THINKING))
             for (tc in parsed.toolCalls) {
@@ -437,10 +480,37 @@ class OpenAiCompatBackend(
             return
         }
 
+        emitDiagnostics()
         val replyText = parsed.content.ifBlank {
             if (isIndonesian(languageTag)) "Selesai." else "Done."
         }
         emitAssistantReply(replyText)
+    }
+
+    private fun emitDiagnostics(errorKind: AgentErrorKind = AgentErrorKind.NONE, errorHint: String? = null) {
+        val cfg = activeConfig ?: return
+        val preset = OpenAiProviderPreset.fromId(cfg.openAiPresetId)
+        val scoped = ToolScopeFilter.selectTools(activeTools, cfg.toolScopeMode, cfg.activeClusterName, pendingUserQuery)
+        _events.tryEmit(
+            AgentEvent.DiagnosticsUpdated(
+                LiveSessionDiagnostics(
+                    isConnected = readyFlag,
+                    backendType = AgentBackendType.OPENAI_COMPAT,
+                    model = cfg.openAiModel,
+                    credentialMode = if (preset.isLocal) "LOCAL" else "PROVIDER_KEY",
+                    connectedAtMs = connectedAtMs,
+                    lastActivityAtMs = lastActivityAtMs,
+                    lastLatencyMs = lastLatencyMs,
+                    turnCount = turnCount,
+                    toolCallCount = toolCallCount,
+                    activeToolCount = scoped.size,
+                    totalToolCount = activeTools.size,
+                    hasHardwareAec = cfg.hasHardwareAec,
+                    lastErrorKind = errorKind,
+                    lastErrorHint = errorHint,
+                ),
+            ),
+        )
     }
 
     private fun emitAssistantReply(text: String) {
@@ -511,7 +581,13 @@ class OpenAiCompatBackend(
 
     private sealed interface HttpOutcome {
         data class Success(val bodyJson: String) : HttpOutcome
-        data class Failure(val message: String, val kind: AgentErrorKind, val retryAfterSeconds: Int?) : HttpOutcome
+        data class Failure(
+            val message: String,
+            val kind: AgentErrorKind,
+            val retryAfterSeconds: Int?,
+            val httpCode: Int,
+            val rawBody: String,
+        ) : HttpOutcome
         data object Cancelled : HttpOutcome
     }
 
@@ -565,17 +641,44 @@ object OpenAiCompatProtocolCodec {
         tools: JSONArray,
         maxTokens: Int,
         temperature: Double = 0.2,
+        profile: VendorCompatibilityProfile = VendorCompatibilityProfile(),
+        forceOmitTokenLimit: Boolean = false,
     ): String {
+        val cleanModel = profile.normalizeModelForRequest(model)
         val obj = JSONObject()
-            .put("model", model.trim())
+            .put("model", cleanModel)
             .put("messages", messages)
-            .put("max_tokens", maxTokens.coerceIn(1, 2048))
-            .put("temperature", temperature)
+
+        if (!(profile.omitTemperatureForReasoningModels && profile.isThinkingOrReasoningModel(cleanModel))) {
+            obj.put("temperature", temperature)
+        }
+
+        if (!forceOmitTokenLimit) {
+            when (profile.tokenLimitField) {
+                TokenLimitField.MAX_TOKENS -> obj.put("max_tokens", maxTokens.coerceIn(1, 4096))
+                TokenLimitField.MAX_COMPLETION_TOKENS -> obj.put("max_completion_tokens", maxTokens.coerceIn(1, 4096))
+                TokenLimitField.OMIT_WHEN_THINKING -> {
+                    if (!profile.isThinkingOrReasoningModel(cleanModel)) {
+                        obj.put("max_tokens", maxTokens.coerceAtLeast(profile.minGeminiOutputLimit).coerceIn(1, 4096))
+                    }
+                }
+            }
+        }
+
         if (tools.length() > 0) {
             obj.put("tools", tools)
             obj.put("tool_choice", "auto")
         }
         return obj.toString()
+    }
+
+    fun isTokenLimitError(rawBody: String): Boolean {
+        val m = rawBody.lowercase()
+        return m.contains("max_tokens") ||
+            m.contains("max_completion_tokens") ||
+            m.contains("max_output_tokens") ||
+            m.contains("unsupported parameter") ||
+            m.contains("thinking")
     }
 
     fun buildAuthorizedRequest(
@@ -606,7 +709,7 @@ object OpenAiCompatProtocolCodec {
         if (choices.length() == 0) return null
         val msg = choices.optJSONObject(0)?.optJSONObject("message") ?: return null
 
-        val content = if (msg.isNull("content")) "" else msg.optString("content", "").trim()
+        val content = extractContentText(msg)
         val toolCalls = mutableListOf<ParsedToolCall>()
         val tcArr = msg.optJSONArray("tool_calls")
         if (tcArr != null) {
@@ -634,6 +737,31 @@ object OpenAiCompatProtocolCodec {
             completionTokens = completionTok,
             totalTokens = totalTok,
         )
+    }
+
+    /**
+     * Handles `content` returned as a plain String, null, or multimodal JSONArray
+     * (seen on Gemini OpenAI-compatibility layer and aggregator proxies).
+     */
+    private fun extractContentText(msg: JSONObject): String {
+        if (msg.isNull("content")) return ""
+        val raw = msg.opt("content")
+        return when (raw) {
+            is String -> raw.trim()
+            is JSONArray -> buildString {
+                for (i in 0 until raw.length()) {
+                    val part = raw.opt(i)
+                    when (part) {
+                        is String -> append(part)
+                        is JSONObject -> {
+                            val t = part.optString("text", "")
+                            if (t.isNotEmpty()) append(t)
+                        }
+                    }
+                }
+            }.trim()
+            else -> ""
+        }
     }
 
     fun sanitizeToolArguments(rawArgs: String): String {
@@ -679,87 +807,23 @@ object OpenAiCompatProtocolCodec {
     suspend fun testConnection(
         config: AgentConfig,
         baseClient: OkHttpClient = OkHttpClient(),
-    ): ConnectionTestResult = withContext(Dispatchers.IO) {
+    ): ConnectionTestResult {
         val preset = OpenAiProviderPreset.fromId(config.openAiPresetId)
-        val baseUrl = OpenAiProviderPreset.resolveBaseUrl(preset, config.openAiBaseUrl)
-        val model = OpenAiProviderPreset.resolveModel(preset, config.openAiModel)
-        val apiKey = config.openAiApiKey.trim()
-        val isId = config.languageTag == "id" || config.languageTag == "in"
-
-        if (baseUrl.isEmpty()) {
-            return@withContext ConnectionTestResult(
-                ok = false,
-                latencyMs = 0L,
-                message = if (isId) "Base URL belum diisi atau tidak valid." else "Base URL is missing or invalid.",
-                errorKind = AgentErrorKind.INVALID_CONFIG,
-            )
-        }
-        if (preset.apiKeyRequired && apiKey.isEmpty()) {
-            return@withContext ConnectionTestResult(
-                ok = false,
-                latencyMs = 0L,
-                message = if (isId) "API Key ${preset.displayName} kosong." else "${preset.displayName} API key is empty.",
-                errorKind = AgentErrorKind.AUTH,
-            )
-        }
-
-        val testClient = baseClient.newBuilder()
-            .connectTimeout(10, TimeUnit.SECONDS)
-            .readTimeout(12, TimeUnit.SECONDS)
-            .build()
-
-        val startMs = System.currentTimeMillis()
-        val useChatPing = !preset.supportsModelsEndpoint || (model.isNotEmpty() && preset == OpenAiProviderPreset.CLOUDFLARE)
-        val req = if (!useChatPing) {
-            buildAuthorizedRequest(
-                url = "$baseUrl/models",
-                apiKey = apiKey,
-                preset = preset,
-                jsonBody = null,
-            )
-        } else {
-            val msgs = JSONArray().put(JSONObject().put("role", "user").put("content", "hi"))
-            val body = buildChatRequestBody(model = model, messages = msgs, tools = JSONArray(), maxTokens = 1)
-            buildAuthorizedRequest(
-                url = "$baseUrl/chat/completions",
-                apiKey = apiKey,
-                preset = preset,
-                jsonBody = body,
-            )
-        }
-
-        try {
-            testClient.newCall(req).execute().use { resp ->
-                val latency = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
-                val raw = resp.body?.string().orEmpty()
-                if (resp.isSuccessful) {
-                    ConnectionTestResult(
-                        ok = true,
-                        latencyMs = latency,
-                        message = if (isId) {
-                            "Terhubung ke ${preset.displayName} (${latency} ms)"
-                        } else {
-                            "Connected to ${preset.displayName} (${latency} ms)"
-                        },
-                    )
-                } else {
-                    val err = classifyHttpError(resp.code, raw, resp.header("Retry-After")?.trim()?.toIntOrNull())
-                    ConnectionTestResult(
-                        ok = false,
-                        latencyMs = latency,
-                        message = err.message,
-                        errorKind = err.kind,
-                    )
-                }
-            }
-        } catch (e: Exception) {
-            val latency = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
-            ConnectionTestResult(
-                ok = false,
-                latencyMs = latency,
-                message = e.message ?: if (isId) "Gagal terhubung ke server." else "Failed to reach server.",
-                errorKind = AgentErrorKind.NETWORK,
-            )
-        }
+        val sync = VendorCatalogClient.syncModels(
+            preset = preset,
+            configuredBaseUrl = config.openAiBaseUrl,
+            apiKey = config.openAiApiKey,
+            selectedModel = config.openAiModel,
+            languageTag = config.languageTag,
+            baseClient = baseClient,
+        )
+        return ConnectionTestResult(
+            ok = sync.ok,
+            latencyMs = sync.latencyMs,
+            message = sync.message,
+            errorKind = sync.errorKind,
+            catalogSnapshot = sync.snapshot,
+            selectedModelFound = sync.selectedModelFound,
+        )
     }
 }

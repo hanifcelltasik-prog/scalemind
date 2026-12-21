@@ -187,6 +187,15 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
     val isMicCapturing by app.agentController.isMicCapturing.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
     val agentError by app.agentController.lastError.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
     val tokenUsage by app.agentController.tokenUsage.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
+    val diagnostics by app.agentController.diagnostics.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
+    var showAssistantLiveInfo by rememberSaveable { mutableStateOf(false) }
+    var liveTickNowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(agentBackend, diagnostics.isConnected, diagnostics.connectedAtMs) {
+        while (agentBackend == AgentBackendType.GEMINI_LIVE && diagnostics.isConnected && diagnostics.connectedAtMs > 0L) {
+            liveTickNowMs = System.currentTimeMillis()
+            delay(1_000L)
+        }
+    }
     val inputLevel by app.agentController.audioPipeline.inputLevel.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
     val outputLevel by app.agentController.audioPipeline.outputLevel.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
     val recentLogs by app.database.measurementLogDao().observeRecent(150)
@@ -1370,6 +1379,25 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
                         onResolveConfirmation = { app.agentController.resolveConfirmation(it) },
                         onReconnectBackend = connectConfiguredAgent,
                         onDismissError = { app.agentController.clearError() },
+                        liveSessionInfo = if (agentBackend == AgentBackendType.GEMINI_LIVE && diagnostics.isConnected) {
+                            val up = if (diagnostics.connectedAtMs > 0L) {
+                                formatDurationMmSs(((liveTickNowMs - diagnostics.connectedAtMs) / 1000L).coerceAtLeast(0L))
+                            } else "00:00"
+                            val idleLeft = if (diagnostics.lastActivityAtMs > 0L) {
+                                (120L - ((liveTickNowMs - diagnostics.lastActivityAtMs) / 1000L).coerceAtLeast(0L)).coerceAtLeast(0L)
+                            } else null
+                            val rtt = if (diagnostics.lastLatencyMs > 0L) " | ${diagnostics.lastLatencyMs} ms" else ""
+                            val goAway = diagnostics.goAwayTimeLeft?.let { " | End $it" }.orEmpty()
+                            val idleTxt = idleLeft?.let { " | Idle ${formatDurationMmSs(it)}" }.orEmpty()
+                            "${diagnostics.model} | $up$rtt | ${diagnostics.activeToolCount}/${diagnostics.totalToolCount}$idleTxt$goAway"
+                        } else null,
+                        liveSessionWarning = !diagnostics.goAwayTimeLeft.isNullOrBlank() || (
+                            agentBackend == AgentBackendType.GEMINI_LIVE &&
+                                diagnostics.isConnected &&
+                                diagnostics.lastActivityAtMs > 0L &&
+                                ((liveTickNowMs - diagnostics.lastActivityAtMs) / 1000L) >= 90L
+                            ),
+                        onOpenLiveInfo = { showAssistantLiveInfo = true },
                         onAddMemory = { rawKey, content, category ->
                             scope.launch(Dispatchers.IO) {
                                 val normKey = PatternLearnerEngine.normalizeKey(rawKey)
@@ -2066,14 +2094,26 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
             )
         }
 
+        if (showAssistantLiveInfo) {
+            GeminiLiveInfoSheet(
+                agentState = agentState,
+                diagnostics = diagnostics,
+                tokenUsage = tokenUsage,
+                onReconnect = connectConfiguredAgent,
+                onDismiss = { showAssistantLiveInfo = false },
+            )
+        }
+
         if (showSettings) {
             SettingsOverlayScreen(
                 settings = settings,
                 settingsStore = app.settingsStore,
                 credentialStore = app.credentialStore,
+                catalogCache = app.agentController.modelCatalogCache,
                 agentState = agentState,
                 agentLastError = agentError,
                 tokenUsage = tokenUsage,
+                diagnostics = diagnostics,
                 onTestAgentConnection = { cfg -> app.agentController.testConnection(cfg) },
                 onDisconnectAgent = { app.agentController.disconnect() },
                 onResetTokenUsage = { app.agentController.resetTokenUsage() },

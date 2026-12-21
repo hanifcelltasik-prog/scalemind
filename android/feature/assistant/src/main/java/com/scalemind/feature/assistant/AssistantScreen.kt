@@ -114,6 +114,9 @@ fun AssistantScreen(
     onResolveConfirmation: (Boolean) -> Unit,
     onReconnectBackend: () -> Unit,
     onDismissError: () -> Unit,
+    liveSessionInfo: String? = null,
+    liveSessionWarning: Boolean = false,
+    onOpenLiveInfo: (() -> Unit)? = null,
     // Kept optional for backwards-compatible call sites during transition
     memories: List<MemoryItem> = emptyList(),
     notes: List<NoteItem> = emptyList(),
@@ -483,6 +486,35 @@ fun AssistantScreen(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 avatarBlock(false, portraitVisorH)
+                if (!liveSessionInfo.isNullOrBlank()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(
+                                if (liveSessionWarning) colors.ledAmberThermal.copy(alpha = if (colors.isDark) 0.16f else 0.12f)
+                                else colors.surfaceElevated,
+                            )
+                            .border(
+                                width = 1.dp,
+                                color = if (liveSessionWarning) colors.ledAmberThermal else colors.dividerHairline,
+                                shape = RoundedCornerShape(10.dp),
+                            )
+                            .clickable(enabled = onOpenLiveInfo != null) { onOpenLiveInfo?.invoke() }
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = liveSessionInfo,
+                            style = SkeuoTypography.microLabel.copy(fontWeight = FontWeight.Medium),
+                            color = if (liveSessionWarning) colors.amberText else colors.cyanText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
                 chatRightPane(Modifier.weight(1f).fillMaxWidth())
             }
         }

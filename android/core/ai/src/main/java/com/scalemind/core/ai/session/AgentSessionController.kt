@@ -22,9 +22,17 @@ import com.scalemind.core.ai.contract.AgentEvent
 import com.scalemind.core.ai.contract.AgentState
 import com.scalemind.core.ai.contract.ConnectionTestResult
 import com.scalemind.core.ai.contract.ListenMode
+import com.scalemind.core.ai.contract.LiveSessionDiagnostics
+import com.scalemind.core.ai.contract.OpenAiProviderPreset
 import com.scalemind.core.ai.contract.PendingToolConfirmation
 import com.scalemind.core.ai.contract.TokenUsageStats
 import com.scalemind.core.ai.contract.TranscriptEntry
+import com.scalemind.core.ai.vendor.GeminiDualSyncResult
+import com.scalemind.core.ai.vendor.ModelCatalogCache
+import com.scalemind.core.ai.vendor.VendorCatalogClient
+import com.scalemind.core.ai.vendor.VendorCatalogSnapshot
+import com.scalemind.core.ai.vendor.VendorModelInfo
+import com.scalemind.core.ai.vendor.VendorSyncResult
 import com.scalemind.core.ai.mcp.ScaleToolRegistry
 import com.scalemind.core.ai.mcp.ToolExecutionOutcome
 import com.scalemind.core.ai.proactive.ContainerProfileInfo
@@ -51,6 +59,7 @@ class AgentSessionController(
 ) {
     private val appContext = context.applicationContext
     val audioPipeline = AudioPipelineManager(scope)
+    val modelCatalogCache = ModelCatalogCache(appContext)
 
     private var activeBackend: AgentBackend? = null
     private var lastConfig: AgentConfig? = null
@@ -90,6 +99,9 @@ class AgentSessionController(
 
     private val _tokenUsage = MutableStateFlow(TokenUsageStats())
     val tokenUsage: StateFlow<TokenUsageStats> = _tokenUsage.asStateFlow()
+
+    private val _diagnostics = MutableStateFlow(LiveSessionDiagnostics())
+    val diagnostics: StateFlow<LiveSessionDiagnostics> = _diagnostics.asStateFlow()
 
     private val _proactiveCard = MutableStateFlow<ProactiveCard?>(null)
     val proactiveCard: StateFlow<ProactiveCard?> = _proactiveCard.asStateFlow()
@@ -146,6 +158,40 @@ class AgentSessionController(
         _tokenUsage.value = TokenUsageStats()
     }
 
+    fun loadCachedCatalog(presetKey: String): VendorCatalogSnapshot? =
+        modelCatalogCache.loadSnapshot(presetKey)
+
+    fun getWhisperModelCandidates(): List<VendorModelInfo> =
+        modelCatalogCache.loadSnapshot(OpenAiProviderPreset.GROQ.id)?.sttModels().orEmpty()
+
+    suspend fun syncVendorCatalog(config: AgentConfig): VendorSyncResult {
+        val preset = OpenAiProviderPreset.fromId(config.openAiPresetId)
+        val manifestEntry = modelCatalogCache.findManifestEntry(preset.id)
+        val res = VendorCatalogClient.syncModels(
+            preset = preset,
+            configuredBaseUrl = config.openAiBaseUrl,
+            apiKey = config.openAiApiKey,
+            selectedModel = config.openAiModel,
+            languageTag = config.languageTag,
+            deprecatedModels = manifestEntry?.deprecatedModels?.toSet().orEmpty(),
+        )
+        res.snapshot?.let { modelCatalogCache.saveSnapshot(it) }
+        return res
+    }
+
+    suspend fun syncGeminiCatalog(apiKey: String, selectedLiveModel: String): GeminiDualSyncResult {
+        val manifestRest = modelCatalogCache.findManifestEntry(OpenAiProviderPreset.GEMINI_REST.id)
+        val res = VendorCatalogClient.syncGeminiNativeModels(
+            apiKey = apiKey,
+            selectedLiveModel = selectedLiveModel,
+            languageTag = DynamicLocaleManager.activeLanguageTag(),
+            deprecatedModels = manifestRest?.deprecatedModels?.toSet().orEmpty(),
+        )
+        res.liveSnapshot?.let { modelCatalogCache.saveSnapshot(it) }
+        res.restSnapshot?.let { modelCatalogCache.saveSnapshot(it) }
+        return res
+    }
+
     suspend fun testConnection(config: AgentConfig): ConnectionTestResult =
         when (config.backendType) {
             AgentBackendType.OFFLINE_LOCAL -> ConnectionTestResult(
@@ -153,23 +199,27 @@ class AgentSessionController(
                 latencyMs = 1L,
                 message = if (DynamicLocaleManager.isIndonesian()) "Mode offline lokal siap (0 token)." else "Local offline mode ready (0 tokens).",
             )
-            AgentBackendType.OPENAI_COMPAT -> OpenAiCompatProtocolCodec.testConnection(config)
+            AgentBackendType.OPENAI_COMPAT -> {
+                val sync = syncVendorCatalog(config)
+                ConnectionTestResult(
+                    ok = sync.ok,
+                    latencyMs = sync.latencyMs,
+                    message = sync.message,
+                    errorKind = sync.errorKind,
+                    catalogSnapshot = sync.snapshot,
+                    selectedModelFound = sync.selectedModelFound,
+                )
+            }
             AgentBackendType.GEMINI_LIVE -> {
-                val key = config.geminiApiKey.trim()
-                if (key.isEmpty()) {
-                    ConnectionTestResult(
-                        ok = false,
-                        latencyMs = 0L,
-                        message = if (DynamicLocaleManager.isIndonesian()) "API Key Gemini masih kosong." else "Gemini API key is empty.",
-                        errorKind = AgentErrorKind.AUTH,
-                    )
-                } else {
-                    ConnectionTestResult(
-                        ok = true,
-                        latencyMs = 1L,
-                        message = if (DynamicLocaleManager.isIndonesian()) "Kunci terisi. Ketuk Simpan & Hubungkan untuk membuka sesi Live." else "Key present. Tap Save & Connect to open the Live session.",
-                    )
-                }
+                val sync = syncGeminiCatalog(config.geminiApiKey, config.geminiModel)
+                ConnectionTestResult(
+                    ok = sync.ok,
+                    latencyMs = sync.latencyMs,
+                    message = sync.message,
+                    errorKind = sync.errorKind,
+                    catalogSnapshot = sync.liveSnapshot,
+                    selectedModelFound = sync.selectedLiveModelFound,
+                )
             }
         }
 
@@ -694,6 +744,9 @@ class AgentSessionController(
                         requestCount = cur.requestCount + 1,
                     )
                 }
+            }
+            is AgentEvent.DiagnosticsUpdated -> {
+                _diagnostics.value = event.diagnostics
             }
             is AgentEvent.Error -> {
                 runCatching { Log.w(TAG, "Agent error kind=${event.kind}: ${event.message}") }

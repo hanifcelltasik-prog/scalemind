@@ -11,6 +11,7 @@ import com.scalemind.core.ai.contract.AgentEvent
 import com.scalemind.core.ai.contract.AgentState
 import com.scalemind.core.ai.contract.AgentTool
 import com.scalemind.core.ai.contract.ListenMode
+import com.scalemind.core.ai.contract.LiveSessionDiagnostics
 import com.scalemind.core.ai.mcp.ScaleToolRegistry
 import com.scalemind.core.ai.mcp.ToolScopeFilter
 import kotlinx.coroutines.CoroutineScope
@@ -78,6 +79,15 @@ class GeminiLiveBackend(
     private val isSetupComplete = AtomicBoolean(false)
     private var setupTimeoutJob: Job? = null
     private var responseTimeoutJob: Job? = null
+    @Volatile private var connectedAtMs = 0L
+    @Volatile private var lastActivityAtMs = 0L
+    @Volatile private var pendingTurnStartMs = 0L
+    @Volatile private var lastLatencyMs = 0L
+    @Volatile private var turnCount = 0
+    @Volatile private var toolCallCount = 0
+    @Volatile private var activeToolCount = 0
+    @Volatile private var goAwayTimeLeft: String? = null
+    @Volatile private var credentialMode = "AI_STUDIO_KEY"
 
     override suspend fun connect(config: AgentConfig, tools: List<AgentTool>) {
         disconnect()
@@ -92,8 +102,17 @@ class GeminiLiveBackend(
         isSetupComplete.set(false)
         hasSentTurnAudio = false
         pendingTextAfterSetup = null
+        connectedAtMs = 0L
+        lastActivityAtMs = 0L
+        pendingTurnStartMs = 0L
+        lastLatencyMs = 0L
+        turnCount = 0
+        toolCallCount = 0
+        goAwayTimeLeft = null
+        credentialMode = if (useEphemeral) "EPHEMERAL" else "AI_STUDIO_KEY"
         activeConfig = config
         activeTools = tools
+        activeToolCount = ToolScopeFilter.selectTools(tools, config.toolScopeMode, config.activeClusterName).size
         _events.tryEmit(AgentEvent.StateChanged(AgentState.THINKING))
 
         val url = GeminiLiveProtocolCodec.buildEndpointUrl(cred, useEphemeral)
@@ -170,9 +189,11 @@ class GeminiLiveBackend(
             val detail = listOfNotNull(httpInfo.ifBlank { null }, t.message).joinToString(" — ")
                 .ifBlank { "Gemini Live connection failed" }
             logger("WebSocket FAILURE: $detail")
+            val kind = GeminiLiveProtocolCodec.classifyError(detail)
+            emitDiagnostics(connected = false, errorKind = kind)
             _events.tryEmit(AgentEvent.AudioOutputStopped)
             _events.tryEmit(AgentEvent.StateChanged(AgentState.ERROR))
-            _events.tryEmit(AgentEvent.Error(detail, kind = GeminiLiveProtocolCodec.classifyError(detail)))
+            _events.tryEmit(AgentEvent.Error(detail, kind = kind))
         }
 
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
@@ -228,7 +249,9 @@ class GeminiLiveBackend(
             logger("Server error payload ($code): $msg")
             _events.tryEmit(AgentEvent.StateChanged(AgentState.ERROR))
             val fullMsg = "Gemini error ($code): $msg"
-            _events.tryEmit(AgentEvent.Error(fullMsg, kind = GeminiLiveProtocolCodec.classifyError(fullMsg, code)))
+            val kind = GeminiLiveProtocolCodec.classifyError(fullMsg, code)
+            emitDiagnostics(connected = false, errorKind = kind)
+            _events.tryEmit(AgentEvent.Error(fullMsg, kind = kind))
             return
         }
 
@@ -236,7 +259,12 @@ class GeminiLiveBackend(
             setupTimeoutJob?.cancel()
             setupTimeoutJob = null
             isSetupComplete.set(true)
+            val now = System.currentTimeMillis()
+            connectedAtMs = now
+            lastActivityAtMs = now
+            goAwayTimeLeft = null
             logger("setupComplete received — session ready")
+            emitDiagnostics(connected = true)
             _events.tryEmit(AgentEvent.StateChanged(AgentState.IDLE))
             _events.tryEmit(AgentEvent.EmotionChanged(AgentEmotion.HAPPY))
             val queued = pendingTextAfterSetup
@@ -249,7 +277,10 @@ class GeminiLiveBackend(
 
         obj.optJSONObject("goAway")?.let { ga ->
             val timeLeft = ga.optString("timeLeft", "soon")
+            goAwayTimeLeft = timeLeft
+            lastActivityAtMs = System.currentTimeMillis()
             logger("goAway received (timeLeft=$timeLeft)")
+            emitDiagnostics(connected = isSetupComplete.get())
             _events.tryEmit(AgentEvent.AssistantTranscript("[Gemini session ending in $timeLeft — tap Retry to reconnect]"))
         }
 
@@ -261,6 +292,7 @@ class GeminiLiveBackend(
         val toolCall = obj.optJSONObject("toolCall")
         if (toolCall != null) {
             responseTimeoutJob?.cancel()
+            lastActivityAtMs = System.currentTimeMillis()
             val calls = toolCall.optJSONArray("functionCalls")
             if (calls != null) {
                 for (i in 0 until calls.length()) {
@@ -269,7 +301,9 @@ class GeminiLiveBackend(
                     val name = fc.optString("name", "")
                     val args = fc.optJSONObject("args")?.toString() ?: "{}"
                     if (name.isNotBlank()) {
+                        toolCallCount++
                         logger("toolCall: $name (id=$id)")
+                        emitDiagnostics(connected = true)
                         _events.tryEmit(AgentEvent.EmotionChanged(AgentEmotion.THINKING))
                         _events.tryEmit(AgentEvent.ToolCallRequested(callId = id, toolName = name, argsJson = args))
                     }
@@ -279,6 +313,12 @@ class GeminiLiveBackend(
 
         val sc = obj.optJSONObject("serverContent") ?: return
         responseTimeoutJob?.cancel()
+        val nowMs = System.currentTimeMillis()
+        lastActivityAtMs = nowMs
+        if (pendingTurnStartMs > 0L) {
+            lastLatencyMs = (nowMs - pendingTurnStartMs).coerceAtLeast(1L)
+            pendingTurnStartMs = 0L
+        }
 
         if (sc.optBoolean("interrupted", false)) {
             logger("serverContent.interrupted=true")
@@ -330,8 +370,10 @@ class GeminiLiveBackend(
         val turnComplete = sc.optBoolean("turnComplete", false)
         val genComplete = sc.optBoolean("generationComplete", false)
         if (interactionStatus == "IDLE" || (interactionStatus.isEmpty() && turnComplete)) {
+            turnCount++
             logger("Turn complete (turnComplete=$turnComplete genComplete=$genComplete status=${interactionStatus.ifEmpty { "-" }})")
             isSpeaking = false
+            emitDiagnostics(connected = isSetupComplete.get())
             _events.tryEmit(AgentEvent.AudioOutputStopped)
             _events.tryEmit(AgentEvent.StateChanged(AgentState.IDLE))
         } else if (interactionStatus == "IN_PROGRESS") {
@@ -363,12 +405,16 @@ class GeminiLiveBackend(
             return
         }
         hasSentTurnAudio = false
+        val now = System.currentTimeMillis()
+        lastActivityAtMs = now
+        pendingTurnStartMs = now
         ws.send(
             JSONObject()
                 .put("realtimeInput", JSONObject().put("audioStreamEnd", true))
                 .toString(),
         )
         logger("Sent realtimeInput.audioStreamEnd=true")
+        emitDiagnostics(connected = true)
         _events.tryEmit(AgentEvent.StateChanged(AgentState.THINKING))
         startResponseWatchdog()
     }
@@ -410,11 +456,15 @@ class GeminiLiveBackend(
 
     private fun sendRealtimeTextInternal(text: String) {
         val ws = webSocket ?: return
+        val now = System.currentTimeMillis()
+        lastActivityAtMs = now
+        pendingTurnStartMs = now
         val payload = JSONObject()
             .put("realtimeInput", JSONObject().put("text", text))
             .toString()
         ws.send(payload)
         logger("Sent realtimeInput.text (${text.length} chars)")
+        emitDiagnostics(connected = true)
         _events.tryEmit(AgentEvent.StateChanged(AgentState.THINKING))
         startResponseWatchdog()
     }
@@ -466,7 +516,43 @@ class GeminiLiveBackend(
         val old = webSocket
         webSocket = null
         old?.close(1000, "Client disconnect")
+        emitDiagnostics(connected = false)
         _events.tryEmit(AgentEvent.StateChanged(AgentState.DISCONNECTED))
+    }
+
+    private fun emitDiagnostics(
+        connected: Boolean,
+        errorKind: AgentErrorKind = AgentErrorKind.NONE,
+    ) {
+        val cfg = activeConfig
+        val isId = cfg?.languageTag == "id" || cfg?.languageTag == "in"
+        val hint = if (errorKind != AgentErrorKind.NONE) {
+            GeminiLiveProtocolCodec.actionableHint(errorKind, isId)
+        } else {
+            null
+        }
+        _events.tryEmit(
+            AgentEvent.DiagnosticsUpdated(
+                LiveSessionDiagnostics(
+                    isConnected = connected,
+                    backendType = AgentBackendType.GEMINI_LIVE,
+                    model = cfg?.geminiModel.orEmpty().ifBlank { "gemini-4-live" },
+                    voiceName = cfg?.geminiVoiceName.orEmpty().ifBlank { "Aoede" },
+                    credentialMode = credentialMode,
+                    connectedAtMs = if (connected) connectedAtMs else 0L,
+                    lastActivityAtMs = lastActivityAtMs,
+                    lastLatencyMs = lastLatencyMs,
+                    turnCount = turnCount,
+                    toolCallCount = toolCallCount,
+                    activeToolCount = activeToolCount,
+                    totalToolCount = activeTools.size,
+                    hasHardwareAec = cfg?.hasHardwareAec == true,
+                    goAwayTimeLeft = goAwayTimeLeft,
+                    lastErrorKind = errorKind,
+                    lastErrorHint = hint,
+                ),
+            ),
+        )
     }
 
     companion object {
@@ -506,6 +592,15 @@ object GeminiLiveProtocolCodec {
             m.contains("timeout") || m.contains("unable to resolve host") || m.contains("connect") -> AgentErrorKind.NETWORK
             else -> AgentErrorKind.UNKNOWN
         }
+    }
+
+    fun actionableHint(kind: AgentErrorKind, isId: Boolean): String = when (kind) {
+        AgentErrorKind.AUTH -> if (isId) "Periksa API Key AI Studio atau token ephemeral." else "Check your AI Studio API key or ephemeral token."
+        AgentErrorKind.RATE_LIMIT -> if (isId) "Batas RPM/TPM tercapai. Tunggu sebentar atau ganti model Live." else "Rate limit hit. Wait briefly or switch Live model."
+        AgentErrorKind.QUOTA -> if (isId) "Kuota harian habis. Coba model lain atau gunakan mode Multi-AI / Offline." else "Quota exhausted. Switch model or use Multi-AI / Offline."
+        AgentErrorKind.MODEL_NOT_FOUND -> if (isId) "Model tidak tersedia. Tekan Sinkron Model Gemini untuk memilih yang aktif." else "Model unavailable. Tap Sync Gemini Models to pick an active one."
+        AgentErrorKind.NETWORK -> if (isId) "Koneksi jaringan tidak stabil. Cek internet HP." else "Unstable network. Check phone internet."
+        else -> if (isId) "Ketuk Ulang untuk membuka sesi baru." else "Tap Retry to open a new session."
     }
 
     fun buildEndpointUrl(credential: String, isEphemeralToken: Boolean): String {

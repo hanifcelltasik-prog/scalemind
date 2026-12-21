@@ -1,5 +1,6 @@
 package com.scalemind.core.ai.contract
 
+import com.scalemind.core.ai.vendor.VendorCatalogSnapshot
 import kotlinx.coroutines.flow.Flow
 
 enum class AgentState {
@@ -91,6 +92,27 @@ data class ConnectionTestResult(
     val latencyMs: Long,
     val message: String,
     val errorKind: AgentErrorKind = AgentErrorKind.NONE,
+    val catalogSnapshot: VendorCatalogSnapshot? = null,
+    val selectedModelFound: Boolean? = null,
+)
+
+data class LiveSessionDiagnostics(
+    val isConnected: Boolean = false,
+    val backendType: AgentBackendType = AgentBackendType.OFFLINE_LOCAL,
+    val model: String = "",
+    val voiceName: String = "",
+    val credentialMode: String = "",
+    val connectedAtMs: Long = 0L,
+    val lastActivityAtMs: Long = 0L,
+    val lastLatencyMs: Long = 0L,
+    val turnCount: Int = 0,
+    val toolCallCount: Int = 0,
+    val activeToolCount: Int = 0,
+    val totalToolCount: Int = 0,
+    val hasHardwareAec: Boolean = false,
+    val goAwayTimeLeft: String? = null,
+    val lastErrorKind: AgentErrorKind = AgentErrorKind.NONE,
+    val lastErrorHint: String? = null,
 )
 
 enum class ListenMode(val wireName: String) {
@@ -173,6 +195,7 @@ sealed interface AgentEvent {
         val completionTokens: Long,
         val totalTokens: Long,
     ) : AgentEvent
+    data class DiagnosticsUpdated(val diagnostics: LiveSessionDiagnostics) : AgentEvent
     data class Error(
         val message: String,
         val recoverable: Boolean = true,

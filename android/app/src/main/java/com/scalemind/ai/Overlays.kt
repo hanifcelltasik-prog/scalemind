@@ -26,8 +26,10 @@ import androidx.compose.ui.unit.dp
 import com.scalemind.core.ai.contract.AgentConfig
 import com.scalemind.core.ai.contract.AgentState
 import com.scalemind.core.ai.contract.ConnectionTestResult
+import com.scalemind.core.ai.contract.LiveSessionDiagnostics
 import com.scalemind.core.ai.contract.TokenUsageStats
 import com.scalemind.core.ai.security.AgentCredentialStore
+import com.scalemind.core.ai.vendor.ModelCatalogCache
 import com.scalemind.core.scalelink.protocol.ScaleCommand
 import com.scalemind.core.ui.components.SkeuoIconButton
 import com.scalemind.core.ui.components.SkeuoSectionCard
@@ -46,9 +48,11 @@ fun SettingsOverlayScreen(
     settings: ScaleMindSettings,
     settingsStore: ScaleSettingsStore,
     credentialStore: AgentCredentialStore,
+    catalogCache: ModelCatalogCache,
     agentState: AgentState,
     agentLastError: String?,
     tokenUsage: TokenUsageStats,
+    diagnostics: LiveSessionDiagnostics,
     onTestAgentConnection: suspend (AgentConfig) -> ConnectionTestResult,
     onDisconnectAgent: () -> Unit,
     onResetTokenUsage: () -> Unit,
@@ -223,9 +227,11 @@ fun SettingsOverlayScreen(
                         settings = settings,
                         settingsStore = settingsStore,
                         credentialStore = credentialStore,
+                        catalogCache = catalogCache,
                         agentState = agentState,
                         agentLastError = agentLastError,
                         tokenUsage = tokenUsage,
+                        diagnostics = diagnostics,
                         onTestConnection = onTestAgentConnection,
                         onDisconnectAgent = onDisconnectAgent,
                         onResetTokenUsage = onResetTokenUsage,

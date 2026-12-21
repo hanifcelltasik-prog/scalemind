@@ -23,7 +23,7 @@ enum class OpenAiProviderPreset(
         id = "GROQ",
         displayName = "Groq",
         defaultBaseUrl = "https://api.groq.com/openai/v1",
-        defaultModel = "llama-3.3-70b-versatile",
+        defaultModel = "openai/gpt-oss-20b",
         apiKeyRequired = true,
         supportsWhisperStt = true,
         isFreeTier = true,
@@ -143,5 +143,24 @@ enum class OpenAiProviderPreset(
 
         fun resolveModel(preset: OpenAiProviderPreset, configuredModel: String): String =
             configuredModel.trim().ifEmpty { preset.defaultModel }
+
+        fun resolveBaseUrlWithManifest(
+            preset: OpenAiProviderPreset,
+            configuredUrl: String,
+            manifestUrl: String?,
+        ): String {
+            val candidate = configuredUrl.trim()
+                .ifEmpty { manifestUrl?.trim().orEmpty() }
+                .ifEmpty { preset.defaultBaseUrl }
+            return normalizeBaseUrl(candidate)
+        }
+
+        fun resolveModelWithManifest(
+            preset: OpenAiProviderPreset,
+            configuredModel: String,
+            manifestRecommendedModel: String?,
+        ): String = configuredModel.trim()
+            .ifEmpty { manifestRecommendedModel?.trim().orEmpty() }
+            .ifEmpty { preset.defaultModel }
     }
 }
