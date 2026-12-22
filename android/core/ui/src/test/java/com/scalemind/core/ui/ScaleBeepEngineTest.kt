@@ -102,4 +102,22 @@ class ScaleBeepEngineTest {
         // Urgent thermal warning MUST still alert even while AI is speaking
         assertTrue(engine.shouldPlay(ScaleBeepEvent.THERMAL_CRITICAL, agentSpeaking = true, nowMs = 2000L))
     }
+
+    @Test
+    fun pttEventsWorkInQuietModeAndWhileSpeakingWithCooldown() {
+        val engine = ScaleBeepEngine()
+        engine.quietModeEnabled = true
+
+        assertTrue(engine.shouldPlay(ScaleBeepEvent.PTT_START, agentSpeaking = true, nowMs = 1000L))
+        assertFalse(engine.shouldPlay(ScaleBeepEvent.PTT_START, agentSpeaking = true, nowMs = 1100L))
+        assertTrue(engine.shouldPlay(ScaleBeepEvent.PTT_START, agentSpeaking = true, nowMs = 1250L))
+
+        assertTrue(engine.shouldPlay(ScaleBeepEvent.PTT_STOP, agentSpeaking = true, nowMs = 2000L))
+        assertFalse(engine.shouldPlay(ScaleBeepEvent.PTT_STOP, agentSpeaking = true, nowMs = 2150L))
+        assertTrue(engine.shouldPlay(ScaleBeepEvent.PTT_STOP, agentSpeaking = true, nowMs = 2250L))
+
+        assertTrue(engine.shouldPlay(ScaleBeepEvent.PTT_DENIED, agentSpeaking = false, nowMs = 3000L))
+        assertFalse(engine.shouldPlay(ScaleBeepEvent.PTT_DENIED, agentSpeaking = false, nowMs = 3300L))
+        assertTrue(engine.shouldPlay(ScaleBeepEvent.PTT_DENIED, agentSpeaking = false, nowMs = 3450L))
+    }
 }

@@ -16,13 +16,13 @@
     <string name="bt_open_settings">Buka Pengaturan</string>
     <string name="bt_hw_unavailable">Perangkat ini tidak memiliki perangkat keras Bluetooth.</string>
     <string name="bt_off_title">Bluetooth sedang mati</string>
-    <string name="bt_off_desc">Aktifkan Bluetooth untuk memindai dan terhubung ke SmartScale-Pro.</string>
+    <string name="bt_off_desc">Aktifkan Bluetooth untuk memindai dan terhubung ke Scale-SamHL32D.</string>
     <string name="bt_enable_bt">Aktifkan Bluetooth</string>
     <string name="bt_loc_title">Layanan Lokasi nonaktif</string>
     <string name="bt_loc_desc">Android 6–11 mewajibkan Lokasi aktif agar pemindaian timbangan Bluetooth dapat berjalan.</string>
     <string name="bt_enable_loc">Aktifkan Lokasi</string>
     <string name="bt_status_disconnected">Terputus</string>
-    <string name="bt_status_disconnected_hint">Ketuk Pindai Timbangan untuk mendeteksi SmartScale-Pro otomatis.</string>
+    <string name="bt_status_disconnected_hint">Ketuk Pindai Timbangan untuk mendeteksi Scale-SamHL32D otomatis.</string>
     <string name="bt_status_connecting">Menghubungkan ke %1$s</string>
     <string name="bt_status_connected">Terhubung ke %1$s</string>
     <string name="bt_status_reconnecting">Menyambung ulang (percobaan %1$d, %2$dd)</string>
@@ -37,7 +37,7 @@
     <string name="bt_err_perm_denied">Izin Bluetooth diperlukan.</string>
     <string name="bt_err_loc_disabled">Layanan Lokasi harus aktif untuk memindai pada versi Android ini.</string>
     <string name="bt_err_invalid_addr">Alamat Bluetooth perangkat tidak valid.</string>
-    <string name="bt_err_service_not_found">Perangkat ini tidak memiliki layanan SmartScale-Pro yang kompatibel.</string>
+    <string name="bt_err_service_not_found">Perangkat ini tidak memiliki layanan Scale-SamHL32D yang kompatibel.</string>
     <string name="bt_err_scan_throttled">Pemindaian terlalu sering. Tunggu sebentar lalu coba lagi.</string>
     <string name="bt_err_scan_failed">Gagal memulai pemindaian Bluetooth. Coba matikan lalu nyalakan Bluetooth.</string>
     <string name="bt_err_conn_lost">Koneksi ke timbangan terputus.</string>
@@ -47,7 +47,7 @@
     <string name="bt_action_reconnect">Sambung Ulang</string>
     <string name="bt_action_retry">Coba Lagi</string>
     <string name="bt_action_forget">Lupakan</string>
-    <string name="bt_scanning_progress">Memindai SmartScale-Pro… (%1$d ditemukan)</string>
+    <string name="bt_scanning_progress">Memindai Scale-SamHL32D… (%1$d ditemukan)</string>
     <string name="bt_filter_scale_only">Hanya SmartScale</string>
     <string name="bt_filter_show_all">Semua Perangkat</string>
     <string name="bt_auto_connect_last">Sambung otomatis ke timbangan terakhir</string>
@@ -74,7 +74,7 @@
     <string name="bt_diag_rate">%1$d Hz</string>
     <string name="bt_diag_mtu">MTU %1$d</string>
     <string name="bt_diag_dropped">%1$d drop</string>
-    <string name="bt_empty_title">SmartScale-Pro belum terdeteksi</string>
+    <string name="bt_empty_title">Scale-SamHL32D belum terdeteksi</string>
     <string name="bt_empty_desc">Nyalakan timbangan, dekatkan dalam jarak 2 meter, lalu ketuk Pindai Timbangan.</string>
     <string name="bt_empty_filtered_hint">Belum ada SmartScale di daftar. Ubah filter ke Semua Perangkat untuk melihat perangkat terpasang.</string>
     <string name="bt_last_scale_label">Timbangan Terakhir: %1$s</string>
@@ -455,7 +455,11 @@
     <string name="settings_conn_alerts_enabled">Banner Status Koneksi Timbangan</string>
     <string name="settings_conn_alerts_tts">Suara (TTS) Saat Terhubung/Putus</string>
     <string name="conn_alert_not_connected_title">Timbangan Belum Tersambung</string>
-    <string name="conn_alert_not_connected_body">Ketuk BT untuk menghubungkan SmartScale-Pro.</string>
+    <string name="conn_alert_not_connected_body">Ketuk BT untuk menghubungkan Scale-SamHL32D.</string>
+    <string name="ptt_hud_listening">Mendengarkan…</string>
+    <string name="ptt_hud_listening_hw">Mendengarkan • Tombol Fisik</string>
+    <string name="ptt_hud_stopped">Memproses suara…</string>
+    <string name="ptt_hud_denied">Izin mikrofon diperlukan</string>
     <string name="conn_alert_connecting_title">Menghubungkan ke %1$s…</string>
     <string name="conn_alert_reconnecting_title">Menyambung Ulang (#%1$d · %2$dd)</string>
     <string name="conn_alert_reconnecting_body">Mencoba memulihkan koneksi %1$s.</string>

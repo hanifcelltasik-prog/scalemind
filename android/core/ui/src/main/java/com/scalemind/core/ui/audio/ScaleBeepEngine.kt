@@ -25,6 +25,9 @@ enum class ScaleBeepEvent(
     LINK_CONNECTED(BeepPriority.ACTION, 2_000L),
     STREAM_STALE(BeepPriority.MEDIUM, 15_000L),
     LINK_LOST(BeepPriority.URGENT, 3_000L),
+    PTT_START(BeepPriority.ACTION, 200L),
+    PTT_STOP(BeepPriority.ACTION, 200L),
+    PTT_DENIED(BeepPriority.ACTION, 400L),
 }
 
 /**

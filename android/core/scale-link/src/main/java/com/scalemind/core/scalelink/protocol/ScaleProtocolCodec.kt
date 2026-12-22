@@ -40,6 +40,9 @@ data class TelemetryFrame(
     val isStable: Boolean,
     val timestampMs: Long,
     val checksumHex: String,
+    val hx711Ok: Boolean = true,
+    val overload: Boolean = false,
+    val saturated: Boolean = false,
 )
 
 data class AckFrame(
@@ -78,6 +81,10 @@ data class AckFrame(
     val p2pAdc: Long? = null,
     val overload: Boolean? = null,
     val saturated: Boolean? = null,
+    // v1.3 physical button & device identity fields
+    val action: String? = null,
+    val deviceName: String? = null,
+    val hasButton: Boolean? = null,
     val timestampMs: Long = 0L,
 )
 
@@ -273,6 +280,10 @@ object ScaleProtocolCodec {
         val ts = (fields["ts"] as? JsonToken.Number)?.takeIf { !it.isDecimal && it.value >= 0.0 }?.value?.toLong()
             ?: return Result.failure(IllegalArgumentException("Missing or invalid 'ts'"))
 
+        val hx711Ok = (fields["hx"] as? JsonToken.Number)?.takeIf { !it.isDecimal }?.value?.toLong()?.let { it != 0L } ?: true
+        val overload = (fields["ovl"] as? JsonToken.Number)?.takeIf { !it.isDecimal }?.value?.toLong()?.let { it != 0L } ?: false
+        val saturated = (fields["sat"] as? JsonToken.Number)?.takeIf { !it.isDecimal }?.value?.toLong()?.let { it != 0L } ?: false
+
         return Result.success(
             TelemetryFrame(
                 weightGrams = w,
@@ -280,6 +291,9 @@ object ScaleProtocolCodec {
                 isStable = stLong == 1L,
                 timestampMs = ts,
                 checksumHex = cs,
+                hx711Ok = hx711Ok,
+                overload = overload,
+                saturated = saturated,
             )
         )
     }
@@ -334,6 +348,9 @@ object ScaleProtocolCodec {
                 p2pAdc = optLong("p2p"),
                 overload = optBool("ovl"),
                 saturated = optBool("sat"),
+                action = optStr("act"),
+                deviceName = optStr("name"),
+                hasButton = optBool("btn"),
                 timestampMs = ts,
             )
         )

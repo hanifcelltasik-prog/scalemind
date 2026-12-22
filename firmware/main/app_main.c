@@ -1,4 +1,5 @@
 #include "board_pins.h"
+#include "bsp_button.h"
 #include "bsp_ds18b20_rmt.h"
 #include "bt_transport.h"
 #include "driver/gpio.h"
@@ -41,7 +42,7 @@ static void configure_twdt_750ms(void) {
 }
 
 void app_main(void) {
-    ESP_LOGI(TAG, "SmartScale ESP32 Dual-Core AMP Firmware booting...");
+    ESP_LOGI(TAG, "Scale-SamHL32D ESP32 Dual-Core AMP Firmware v1.3.0 booting...");
 
     ESP_ERROR_CHECK(nvs_storage_init());
     configure_twdt_750ms();
@@ -51,7 +52,8 @@ void app_main(void) {
     // Core 1 (APP_CPU): Deterministic 80 SPS HX711 ISR + DSP
     ESP_ERROR_CHECK(metrology_engine_start());
 
-    // Core 0 (PRO_CPU): RMT DS18B20 2000ms poll & Bluetooth 20 Hz transport
+    // Core 0 (PRO_CPU): RMT DS18B20 2000ms poll, GPIO 27 button & Bluetooth 20 Hz transport
     ESP_ERROR_CHECK(bsp_ds18b20_rmt_start());
+    ESP_ERROR_CHECK(bsp_button_start());
     ESP_ERROR_CHECK(bt_transport_start());
 }

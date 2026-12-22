@@ -21,11 +21,13 @@ data class DiscoveredScaleDevice(
     val lastSeenMs: Long = 0L,
 ) {
     val isExactSmartScalePro: Boolean
-        get() = name.equals(TARGET_HARDWARE_NAME, ignoreCase = true)
+        get() = name.equals(TARGET_HARDWARE_NAME, ignoreCase = true) ||
+            name.equals(LEGACY_HARDWARE_NAME, ignoreCase = true)
 
     val isSmartScaleCandidate: Boolean
         get() = isExactSmartScalePro ||
             hasScaleServiceUuid ||
+            name.contains("SamHL32D", ignoreCase = true) ||
             name.contains("SmartScale", ignoreCase = true)
 
     val signalLevel: SignalLevel
@@ -52,7 +54,8 @@ data class DiscoveredScaleDevice(
         }
 
     companion object {
-        const val TARGET_HARDWARE_NAME = "SmartScale-Pro"
+        const val TARGET_HARDWARE_NAME = "Scale-SamHL32D"
+        const val LEGACY_HARDWARE_NAME = "SmartScale-Pro"
     }
 }
 

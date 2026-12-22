@@ -15,6 +15,7 @@ static const char *TAG = "bsp_ds18b20_rmt";
 
 #define RMT_RES_HZ          1000000 // 1 us per tick
 #define DS18B20_POLL_MS     2000
+#define DS18B20_CONV_MS     780 // Margin above 750 ms max for clone DS18B20 12-bit conversion
 #define CMD_SKIP_ROM        0xCC
 #define CMD_CONVERT_T       0x44
 #define CMD_READ_SCRATCHPAD 0xBE
@@ -163,7 +164,8 @@ static esp_err_t init_rmt_onewire(void) {
         .flags.io_loop_back = true,
         .flags.io_od_mode = true,
     };
-    ESP_ERROR_CHECK(rmt_new_tx_channel(&tx_cfg, &s_tx_chan));
+    esp_err_t err = rmt_new_tx_channel(&tx_cfg, &s_tx_chan);
+    if (err != ESP_OK) return err;
 
     rmt_rx_channel_config_t rx_cfg = {
         .gpio_num = PIN_DS18B20_DQ,
@@ -171,17 +173,21 @@ static esp_err_t init_rmt_onewire(void) {
         .resolution_hz = RMT_RES_HZ,
         .mem_block_symbols = 64,
     };
-    ESP_ERROR_CHECK(rmt_new_rx_channel(&rx_cfg, &s_rx_chan));
+    err = rmt_new_rx_channel(&rx_cfg, &s_rx_chan);
+    if (err != ESP_OK) return err;
 
     rmt_rx_event_callbacks_t cbs = {.on_recv_done = rmt_rx_done_cb};
-    ESP_ERROR_CHECK(rmt_rx_register_event_callbacks(s_rx_chan, &cbs, NULL));
+    err = rmt_rx_register_event_callbacks(s_rx_chan, &cbs, NULL);
+    if (err != ESP_OK) return err;
 
     rmt_copy_encoder_config_t enc_cfg = {};
-    ESP_ERROR_CHECK(rmt_new_copy_encoder(&enc_cfg, &s_copy_encoder));
+    err = rmt_new_copy_encoder(&enc_cfg, &s_copy_encoder);
+    if (err != ESP_OK) return err;
 
-    ESP_ERROR_CHECK(rmt_enable(s_tx_chan));
-    ESP_ERROR_CHECK(rmt_enable(s_rx_chan));
-    return ESP_OK;
+    err = rmt_enable(s_tx_chan);
+    if (err != ESP_OK) return err;
+    err = rmt_enable(s_rx_chan);
+    return err;
 }
 
 static void ds18b20_task(void *arg) {
@@ -208,13 +214,13 @@ static void ds18b20_task(void *arg) {
 
         onewire_write_byte(CMD_SKIP_ROM);
         onewire_write_byte(CMD_CONVERT_T);
-        vTaskDelay(pdMS_TO_TICKS(750)); // 12-bit DS18B20 conversion window without blocking Core 1
+        vTaskDelay(pdMS_TO_TICKS(DS18B20_CONV_MS)); // 12-bit DS18B20 conversion window without blocking Core 1
 
         if (!onewire_reset_pulse()) {
             temp_lpf_init = false;
             atomic_store_explicit(&g_metrology_shared.temp_available, false, memory_order_release);
             if (!atomic_load_explicit(&g_metrology_shared.led_temp_override, memory_order_acquire)) { gpio_set_level(PIN_LED_TEMP_PROBE, 0); }
-            vTaskDelay(pdMS_TO_TICKS(DS18B20_POLL_MS - 750));
+            vTaskDelay(pdMS_TO_TICKS(DS18B20_POLL_MS - DS18B20_CONV_MS));
             continue;
         }
 
@@ -237,7 +243,7 @@ static void ds18b20_task(void *arg) {
             int16_t raw_temp = (int16_t)((scratchpad[1] << 8) | scratchpad[0]);
             // Guard DS18B20 power-on-reset sentinel (85.0 C / 0x0550) before first real conversion
             if (!temp_lpf_init && raw_temp == 0x0550) {
-                vTaskDelay(pdMS_TO_TICKS(DS18B20_POLL_MS - 750));
+                vTaskDelay(pdMS_TO_TICKS(DS18B20_POLL_MS - DS18B20_CONV_MS));
                 continue;
             }
             int32_t millic = (int32_t)raw_temp * 625 / 10; // 0.0625 C/LSB -> milli-C
@@ -263,7 +269,7 @@ static void ds18b20_task(void *arg) {
             if (!atomic_load_explicit(&g_metrology_shared.led_temp_override, memory_order_acquire)) { gpio_set_level(PIN_LED_TEMP_PROBE, 0); }
         }
 
-        vTaskDelay(pdMS_TO_TICKS(DS18B20_POLL_MS - 750));
+        vTaskDelay(pdMS_TO_TICKS(DS18B20_POLL_MS - DS18B20_CONV_MS));
     }
 }
 
@@ -271,7 +277,7 @@ esp_err_t bsp_ds18b20_rmt_start(void) {
     BaseType_t ok = xTaskCreatePinnedToCore(
         ds18b20_task,
         "ds18b20_c0",
-        3072,
+        4096,
         NULL,
         tskIDLE_PRIORITY + 3,
         NULL,

@@ -150,4 +150,26 @@ class ScaleProtocolCodecTest {
             com.scalemind.core.scalelink.calibration.CalibrationAccuracyMath.evaluateHealth(3, "OK", 99.95f),
         )
     }
+
+    @Test
+    fun parsesV13TelemetryFlagsAndButtonEvent() {
+        val tPrefix = "{\"w\":5100.00,\"t\":30.2,\"st\":0,\"ts\":12345,\"hx\":0,\"ovl\":1,\"sat\":1"
+        val tCs = ScaleProtocolCodec.computeXorChecksum(tPrefix)
+        val tFrame = (ScaleProtocolCodec.parsePacket("$tPrefix,\"cs\":\"$tCs\"}").getOrThrow() as ScalePacket.Telemetry).frame
+        assertEquals(false, tFrame.hx711Ok)
+        assertEquals(true, tFrame.overload)
+        assertEquals(true, tFrame.saturated)
+
+        val bPrefix = "{\"ack\":\"BTN\",\"ok\":true,\"act\":\"SHORT\",\"ts\":12346"
+        val bCs = ScaleProtocolCodec.computeXorChecksum(bPrefix)
+        val bAck = (ScaleProtocolCodec.parsePacket("$bPrefix,\"cs\":\"$bCs\"}").getOrThrow() as ScalePacket.Ack).ack
+        assertEquals("BTN", bAck.command)
+        assertEquals("SHORT", bAck.action)
+
+        val sPrefix = "{\"ack\":\"SYS_INFO\",\"ok\":true,\"fw\":\"1.3.0\",\"name\":\"Scale-SamHL32D\",\"btn\":true,\"ts\":12347"
+        val sCs = ScaleProtocolCodec.computeXorChecksum(sPrefix)
+        val sAck = (ScaleProtocolCodec.parsePacket("$sPrefix,\"cs\":\"$sCs\"}").getOrThrow() as ScalePacket.Ack).ack
+        assertEquals("Scale-SamHL32D", sAck.deviceName)
+        assertEquals(true, sAck.hasButton)
+    }
 }

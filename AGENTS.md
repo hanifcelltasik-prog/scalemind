@@ -13,7 +13,8 @@
   - `DS18B20 DATA / DQ`: **GPIO 16** (RMT 1-Wire)
   - `LED Status BT`: **GPIO 2**
   - `LED Status DS18B20`: **GPIO 15**
-- Default tetap `DEVICE_NAME = "SmartScale-Pro"` dan UUID BLE asli agar unit ESP32 yang sudah ter-flash langsung *plug-and-play*.
+  - `Tombol Interaksi Fisik`: **GPIO 27** (Active-LOW ke GND, eksternal pull-up ke VCC)
+- Default `DEVICE_NAME = "Scale-SamHL32D"` (sebelumnya `"SmartScale-Pro"`) dengan UUID BLE asli tetap dipertahankan agar kompatibel dengan APK lama & baru.
 - Setiap perubahan firmware di masa depan wajib **software-only** dan *backward-compatible*.
 
 ### B. Aplikasi Android (`android/`) — 7 Modul AI-First

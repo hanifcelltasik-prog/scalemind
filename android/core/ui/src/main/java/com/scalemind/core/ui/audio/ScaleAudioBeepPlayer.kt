@@ -13,6 +13,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.PI
 import kotlin.math.min
 import kotlin.math.sin
@@ -29,19 +30,25 @@ class ScaleAudioBeepPlayer(context: Context) {
     }.asCoroutineDispatcher()
     private val scope = CoroutineScope(SupervisorJob() + serialDispatcher)
     private val waveformCache = ConcurrentHashMap<ScaleBeepEvent, ShortArray>()
+    private val playbackSeq = AtomicLong(0L)
 
     fun play(event: ScaleBeepEvent) {
         // Respect device silent ringer mode for non-urgent cues
         if (event.priority != BeepPriority.URGENT && audioManager?.ringerMode == AudioManager.RINGER_MODE_SILENT) {
             return
         }
+        val mySeq = playbackSeq.incrementAndGet()
         scope.launch {
+            // Skip stale queued beeps if a newer cue already arrived (prevents lag on rapid PTT taps)
+            if (event.priority != BeepPriority.URGENT && mySeq != playbackSeq.get()) {
+                return@launch
+            }
             val samples = waveformCache.getOrPut(event) { synthesize(event) }
-            playPcmStatic(samples)
+            playPcmStatic(samples, mySeq, event.priority == BeepPriority.URGENT)
         }
     }
 
-    private suspend fun playPcmStatic(samples: ShortArray) {
+    private suspend fun playPcmStatic(samples: ShortArray, mySeq: Long, isUrgent: Boolean) {
         if (samples.isEmpty()) return
         val byteLen = samples.size * 2
         var track: AudioTrack? = null
@@ -64,10 +71,22 @@ class ScaleAudioBeepPlayer(context: Context) {
                 .setBufferSizeInBytes(byteLen)
                 .build()
 
-            track.write(samples, 0, samples.size)
+            if (track.state != AudioTrack.STATE_INITIALIZED) {
+                return
+            }
+            val written = track.write(samples, 0, samples.size)
+            if (written <= 0) {
+                return
+            }
             track.play()
-            val durationMs = ((samples.size * 1000L) / SAMPLE_RATE) + 35L
-            delay(durationMs)
+            val totalMs = ((samples.size * 1000L) / SAMPLE_RATE) + 20L
+            // Poll in short slices so a newer PTT tap can cut off a trailing beep immediately
+            var elapsed = 0L
+            while (elapsed < totalMs) {
+                if (!isUrgent && mySeq != playbackSeq.get()) break
+                delay(20L)
+                elapsed += 20L
+            }
         } catch (_: Throwable) {
             // Audio hardware unavailable or interrupted — never crash telemetry or UI
         } finally {
@@ -131,6 +150,21 @@ class ScaleAudioBeepPlayer(context: Context) {
                 ToneSegment(660.0, 115, 0.40),
                 ToneSegment.silence(45),
                 ToneSegment(440.0, 150, 0.42),
+            )
+            ScaleBeepEvent.PTT_START -> listOf(
+                ToneSegment(660.0, 45, 0.34),
+                ToneSegment.silence(18),
+                ToneSegment(1046.0, 72, 0.38),
+            )
+            ScaleBeepEvent.PTT_STOP -> listOf(
+                ToneSegment(988.0, 45, 0.32),
+                ToneSegment.silence(18),
+                ToneSegment(587.0, 72, 0.34),
+            )
+            ScaleBeepEvent.PTT_DENIED -> listOf(
+                ToneSegment(300.0, 60, 0.38),
+                ToneSegment.silence(35),
+                ToneSegment(260.0, 75, 0.40),
             )
         }
 

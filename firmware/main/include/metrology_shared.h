@@ -102,6 +102,12 @@ typedef struct {
     // v1.1 software-only LED override flag (GPIO 15 TEMP LED driven by AI Agent LED_PULSE)
     atomic_bool led_temp_override;
 
+    // v1.3 physical button event mailbox (Core 0 button_c0 -> Core 0 bt_tx_c0)
+    // 0=none, 1=SHORT (PTT), 2=DOUBLE (TARE), 3=LONG
+    atomic_uint_fast8_t pending_btn_event;
+    atomic_uint_fast8_t btn_led_pattern; // 0=none, 1=short blink, 2=double blink, 3=long blink
+    atomic_uint_fast32_t btn_led_start_ms;
+
     // Lock-free command mailbox (Core 0 -> Core 1)
     atomic_bool cmd_tare;
     atomic_bool cmd_cal_zero;
@@ -135,6 +141,9 @@ static inline void metrology_shared_init(void) {
     atomic_init(&g_metrology_shared.temp_available, false);
     atomic_init(&g_metrology_shared.temp_millic, 25000);
     atomic_init(&g_metrology_shared.led_temp_override, false);
+    atomic_init(&g_metrology_shared.pending_btn_event, 0);
+    atomic_init(&g_metrology_shared.btn_led_pattern, 0);
+    atomic_init(&g_metrology_shared.btn_led_start_ms, 0);
     atomic_init(&g_metrology_shared.cmd_tare, false);
     atomic_init(&g_metrology_shared.cmd_cal_zero, false);
     atomic_init(&g_metrology_shared.cmd_cal, false);

@@ -71,7 +71,7 @@ fun ConnectionNotificationBanner(
         ConnectionAlertKind.NONE -> colors.lcdDigitPrimary
     }
 
-    val devName = event.deviceName.ifBlank { "SmartScale-Pro" }
+    val devName = event.deviceName.ifBlank { "Scale-SamHL32D" }
     val modeSuffix = if (event.modeLabel.isNotBlank()) " · ${event.modeLabel}" else ""
     val title = when (event.kind) {
         ConnectionAlertKind.NOT_CONNECTED -> stringResource(R.string.conn_alert_not_connected_title)

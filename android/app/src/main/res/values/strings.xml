@@ -16,13 +16,13 @@
     <string name="bt_open_settings">Open App Settings</string>
     <string name="bt_hw_unavailable">This device does not support Bluetooth hardware.</string>
     <string name="bt_off_title">Bluetooth is turned off</string>
-    <string name="bt_off_desc">Turn on Bluetooth to scan and connect to SmartScale-Pro.</string>
+    <string name="bt_off_desc">Turn on Bluetooth to scan and connect to Scale-SamHL32D.</string>
     <string name="bt_enable_bt">Turn On Bluetooth</string>
     <string name="bt_loc_title">Location service is off</string>
     <string name="bt_loc_desc">Android 6–11 requires Location Services to be enabled to discover Bluetooth scales.</string>
     <string name="bt_enable_loc">Enable Location</string>
     <string name="bt_status_disconnected">Disconnected</string>
-    <string name="bt_status_disconnected_hint">Tap Scan Scales to detect SmartScale-Pro automatically.</string>
+    <string name="bt_status_disconnected_hint">Tap Scan Scales to detect Scale-SamHL32D automatically.</string>
     <string name="bt_status_connecting">Connecting to %1$s</string>
     <string name="bt_status_connected">Connected to %1$s</string>
     <string name="bt_status_reconnecting">Reconnecting (attempt %1$d, %2$ds)</string>
@@ -37,7 +37,7 @@
     <string name="bt_err_perm_denied">Bluetooth permission is required.</string>
     <string name="bt_err_loc_disabled">Location Services must be turned on to scan on this Android version.</string>
     <string name="bt_err_invalid_addr">Invalid device Bluetooth address.</string>
-    <string name="bt_err_service_not_found">Selected device is not a compatible SmartScale-Pro service.</string>
+    <string name="bt_err_service_not_found">Selected device is not a compatible Scale-SamHL32D service.</string>
     <string name="bt_err_scan_throttled">Too many scans in a short time. Wait a moment and try again.</string>
     <string name="bt_err_scan_failed">Unable to start Bluetooth scan. Try toggling Bluetooth off and on.</string>
     <string name="bt_err_conn_lost">Connection to scale was lost.</string>
@@ -47,7 +47,7 @@
     <string name="bt_action_reconnect">Reconnect</string>
     <string name="bt_action_retry">Retry</string>
     <string name="bt_action_forget">Forget</string>
-    <string name="bt_scanning_progress">Scanning for SmartScale-Pro… (%1$d found)</string>
+    <string name="bt_scanning_progress">Scanning for Scale-SamHL32D… (%1$d found)</string>
     <string name="bt_filter_scale_only">SmartScale Only</string>
     <string name="bt_filter_show_all">Show All</string>
     <string name="bt_auto_connect_last">Auto-connect last scale on launch</string>
@@ -74,7 +74,7 @@
     <string name="bt_diag_rate">%1$d Hz</string>
     <string name="bt_diag_mtu">MTU %1$d</string>
     <string name="bt_diag_dropped">%1$d dropped</string>
-    <string name="bt_empty_title">No SmartScale-Pro detected yet</string>
+    <string name="bt_empty_title">No Scale-SamHL32D detected yet</string>
     <string name="bt_empty_desc">Power on your scale, keep it within 2 meters, and tap Scan Scales.</string>
     <string name="bt_empty_filtered_hint">No matching SmartScale found in list. Switch to Show All to inspect paired devices.</string>
     <string name="bt_last_scale_label">Last Scale: %1$s</string>
@@ -455,7 +455,11 @@
     <string name="settings_conn_alerts_enabled">Connection Status Banners</string>
     <string name="settings_conn_alerts_tts">Voice Alerts for Connect/Disconnect</string>
     <string name="conn_alert_not_connected_title">Scale Not Connected</string>
-    <string name="conn_alert_not_connected_body">Tap BT to link SmartScale-Pro for live readings.</string>
+    <string name="conn_alert_not_connected_body">Tap BT to link Scale-SamHL32D for live readings.</string>
+    <string name="ptt_hud_listening">Listening…</string>
+    <string name="ptt_hud_listening_hw">Listening • GPIO 27</string>
+    <string name="ptt_hud_stopped">Processing voice…</string>
+    <string name="ptt_hud_denied">Mic permission required</string>
     <string name="conn_alert_connecting_title">Connecting to %1$s…</string>
     <string name="conn_alert_reconnecting_title">Reconnecting (#%1$d · %2$ds)</string>
     <string name="conn_alert_reconnecting_body">Attempting to restore %1$s link.</string>

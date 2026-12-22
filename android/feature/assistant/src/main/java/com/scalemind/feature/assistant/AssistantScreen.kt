@@ -4,6 +4,8 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.widget.Toast
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -119,6 +121,8 @@ fun AssistantScreen(
     liveSessionInfo: String? = null,
     liveSessionWarning: Boolean = false,
     onOpenLiveInfo: (() -> Unit)? = null,
+    pttHudPhase: PttHudPhase = PttHudPhase.HIDDEN,
+    pttHudLabel: String = "",
     // Kept optional for backwards-compatible call sites during transition
     memories: List<MemoryItem> = emptyList(),
     notes: List<NoteItem> = emptyList(),
@@ -415,31 +419,59 @@ fun AssistantScreen(
                         accentColor = colors.accentCyan,
                         size = 48.dp,
                     )
-                    OutlinedTextField(
-                        value = inputText,
-                        onValueChange = { inputText = it },
-                        placeholder = {
-                            Text(
-                                stringResource(R.string.agent_input_hint),
-                                style = SkeuoTypography.body,
-                                color = colors.labelEngraved,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        },
-                        singleLine = true,
-                        shape = RoundedCornerShape(14.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = colors.accentCyan,
-                            unfocusedBorderColor = colors.dividerHairline,
-                            focusedTextColor = colors.lcdDigitPrimary,
-                            unfocusedTextColor = colors.lcdDigitPrimary,
-                            focusedContainerColor = colors.surfaceElevated,
-                            unfocusedContainerColor = colors.surfaceElevated,
-                        ),
+                    Crossfade(
+                        targetState = pttHudPhase != PttHudPhase.HIDDEN,
+                        animationSpec = tween(durationMillis = 160),
+                        label = "composer_ptt_swap",
                         modifier = Modifier.weight(1f),
-                    )
+                    ) { showPttBar ->
+                        if (showPttBar) {
+                            PttComposerEqualizer(
+                                phase = pttHudPhase,
+                                label = pttHudLabel,
+                                audioLevel = audioLevel,
+                            )
+                        } else {
+                            OutlinedTextField(
+                                value = inputText,
+                                onValueChange = { inputText = it },
+                                placeholder = {
+                                    Text(
+                                        stringResource(R.string.agent_input_hint),
+                                        style = SkeuoTypography.body,
+                                        color = colors.labelEngraved,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                },
+                                singleLine = true,
+                                shape = RoundedCornerShape(14.dp),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedBorderColor = colors.accentCyan,
+                                    unfocusedBorderColor = colors.dividerHairline,
+                                    focusedTextColor = colors.lcdDigitPrimary,
+                                    unfocusedTextColor = colors.lcdDigitPrimary,
+                                    focusedContainerColor = colors.surfaceElevated,
+                                    unfocusedContainerColor = colors.surfaceElevated,
+                                ),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    }
                     when {
+                        pttHudPhase == PttHudPhase.LISTENING || isBusyAudio -> PttButtonHalo(
+                            active = isMicCapturing || pttHudPhase == PttHudPhase.LISTENING,
+                            accentColor = colors.accentCyan,
+                            buttonSize = 48.dp,
+                        ) {
+                            SkeuoIconButton(
+                                icon = SkeuoIcons.Stop,
+                                contentDescription = stringResource(R.string.agent_btn_stop),
+                                onClick = onAbort,
+                                isDestructive = true,
+                                size = 48.dp,
+                            )
+                        }
                         inputText.isNotBlank() -> SkeuoIconButton(
                             icon = SkeuoIcons.Send,
                             contentDescription = stringResource(R.string.agent_btn_send),
@@ -454,21 +486,20 @@ fun AssistantScreen(
                             accentColor = colors.accentCyan,
                             size = 48.dp,
                         )
-                        isBusyAudio -> SkeuoIconButton(
-                            icon = SkeuoIcons.Stop,
-                            contentDescription = stringResource(R.string.agent_btn_stop),
-                            onClick = onAbort,
-                            isDestructive = true,
-                            size = 48.dp,
-                        )
-                        else -> SkeuoIconButton(
-                            icon = SkeuoIcons.Mic,
-                            contentDescription = stringResource(R.string.agent_btn_talk),
-                            onClick = onToggleMic,
-                            selected = true,
+                        else -> PttButtonHalo(
+                            active = false,
                             accentColor = colors.ledEmeraldActive,
-                            size = 48.dp,
-                        )
+                            buttonSize = 48.dp,
+                        ) {
+                            SkeuoIconButton(
+                                icon = SkeuoIcons.Mic,
+                                contentDescription = stringResource(R.string.agent_btn_talk),
+                                onClick = onToggleMic,
+                                selected = true,
+                                accentColor = colors.ledEmeraldActive,
+                                size = 48.dp,
+                            )
+                        }
                     }
                 }
             }
@@ -855,14 +886,20 @@ fun FloatingAgentMiniDock(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            SkeuoIconButton(
-                icon = SkeuoIcons.Mic,
-                contentDescription = stringResource(R.string.agent_btn_talk),
-                onClick = onToggleMic,
-                selected = isMicCapturing,
+            PttButtonHalo(
+                active = isMicCapturing,
                 accentColor = if (isMicCapturing) colors.accentCyan else colors.ledEmeraldActive,
-                size = 40.dp,
-            )
+                buttonSize = 40.dp,
+            ) {
+                SkeuoIconButton(
+                    icon = SkeuoIcons.Mic,
+                    contentDescription = stringResource(R.string.agent_btn_talk),
+                    onClick = onToggleMic,
+                    selected = isMicCapturing,
+                    accentColor = if (isMicCapturing) colors.accentCyan else colors.ledEmeraldActive,
+                    size = 40.dp,
+                )
+            }
         }
     }
 }

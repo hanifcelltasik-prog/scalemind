@@ -59,3 +59,19 @@ Perubahan *software-only*, 100% *backward-compatible* dengan paket telemetri v1.
 - `{"cmd":"SET_LOADCELL","type":0..5,"cap_g":5000,"preset":1,"flt":0..2,"res_g":0.01,"azt_g":0.08,"dz_g":0.05,"k_temp":0.0,"ovl_pct":105,"mv_v":2.0}\r\n` → menyimpan profil kapasitas/tipe loadcell ke NVS `cal_v3` dan langsung menerapkannya ke Core 1 DSP.
 - `SYS_INFO` diperluas dengan `"zero"`, `"nvs"`, `"cap_g"`, `"lc_type"`, `"flt"`, `"sps"`, `"rms_g"`, `"ovl"`, `"sat"`, `"scale"` (4 desimal).
 - Seluruh perintah konfigurasi loadcell & kalibrasi tetap **diblokir** dari AI/MCP (`ScaleToolRegistry`).
+
+---
+
+## 7. Ekstensi v1.3 (Scale-SamHL32D, Tombol GPIO 27, & Hardening — Aktif)
+- **Nama Bluetooth**: `DEVICE_NAME = "Scale-SamHL32D"` (SPP server: `ScaleSamHL32DSPP`, UUID BLE asli dipertahankan).
+- **Tombol Interaksi Fisik**: `GPIO 27` (`PIN_BTN_INTERACT`, Active-LOW ke GND, eksternal pull-up ke VCC → internal pull-up dimatikan).
+  - **Short press (40–600 ms)**: `{"ack":"BTN","ok":true,"act":"SHORT","ts":...,"cs":"XX"}\r\n` → memicu **Voice PTT** di APK.
+  - **Double press (≤ 350 ms)**: eksekusi **`TARE` lokal** langsung di Core 1 + `{"ack":"BTN","ok":true,"act":"DOUBLE","ts":...,"cs":"XX"}\r\n`.
+  - **Long press (1.5–4.0 s)**: `{"ack":"BTN","ok":true,"act":"LONG","ts":...,"cs":"XX"}\r\n` + mengaktifkan ulang discoverable/advertising bila sedang terputus.
+- **Flag Status Telemetri Opsional** (kompatibel mundur, hanya disertakan saat abnormal agar frame normal tetap ringkas):
+  - `"hx":0` saat HX711 terputus / no signal
+  - `"ovl":1` saat overload
+  - `"sat":1` saat saturasi ADC 24-bit
+- **ACK Diperluas**:
+  - `STREAM_RATE` menyertakan `"rate_hz":5|10|20`.
+  - `SYS_INFO` menyertakan `"name":"Scale-SamHL32D"` dan `"btn":true` (`fw: "1.3.0"`).

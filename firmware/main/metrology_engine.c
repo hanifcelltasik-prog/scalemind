@@ -500,6 +500,8 @@ static void metrology_task(void *arg) {
         if (atomic_exchange_explicit(&g_metrology_shared.cmd_tare, false, memory_order_acq_rel)) {
             if (!hx711_ready) {
                 publish_cmd_result(CMD_ACK_TARE, false, CMD_ERR_HX711_NO_SIGNAL, &cal, nvs_status);
+            } else if (!dsp.ema_initialized || dsp.startup_discard_left > 0) {
+                publish_cmd_result(CMD_ACK_TARE, false, CMD_ERR_BUSY, &cal, nvs_status);
             } else {
                 // Anchor tare to equilibrium EMA2 (last_w_final) and keep AZT pre-armed with zero blind window
                 dsp.tare_offset_g = dsp.last_w_final;
@@ -520,7 +522,7 @@ static void metrology_task(void *arg) {
         if (atomic_exchange_explicit(&g_metrology_shared.cmd_cal_zero, false, memory_order_acq_rel)) {
             if (!hx711_ready) {
                 publish_cmd_result(CMD_ACK_CAL_ZERO, false, CMD_ERR_HX711_NO_SIGNAL, &cal, nvs_status);
-            } else if (dsp.burst_mode != CAL_BURST_NONE) {
+            } else if (dsp.burst_mode != CAL_BURST_NONE || !dsp.ema_initialized || dsp.startup_discard_left > 0) {
                 publish_cmd_result(CMD_ACK_CAL_ZERO, false, CMD_ERR_BUSY, &cal, nvs_status);
             } else {
                 dsp.burst_mode = CAL_BURST_ZERO;
@@ -536,7 +538,7 @@ static void metrology_task(void *arg) {
             double ref_g = (double)target_centig / 100.0;
             if (!hx711_ready) {
                 publish_cmd_result(CMD_ACK_CAL_SPAN, false, CMD_ERR_HX711_NO_SIGNAL, &cal, nvs_status);
-            } else if (dsp.burst_mode != CAL_BURST_NONE) {
+            } else if (dsp.burst_mode != CAL_BURST_NONE || !dsp.ema_initialized || dsp.startup_discard_left > 0) {
                 publish_cmd_result(CMD_ACK_CAL_SPAN, false, CMD_ERR_BUSY, &cal, nvs_status);
             } else if (ref_g <= 0.0) {
                 publish_cmd_result(CMD_ACK_CAL_SPAN, false, CMD_ERR_INVALID_ARG, &cal, nvs_status);
@@ -904,7 +906,7 @@ esp_err_t metrology_engine_start(void) {
     BaseType_t ok = xTaskCreatePinnedToCore(
         metrology_task,
         "metrology_c1",
-        5120, // Extra stack headroom for double-precision DSP & 64-sample sort buffer
+        6144, // Extra stack headroom for double-precision DSP, 64-sample sort buffer, NVS & logging
         NULL,
         configMAX_PRIORITIES - 2,
         NULL,

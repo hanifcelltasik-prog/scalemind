@@ -212,7 +212,10 @@ esp_err_t nvs_storage_load_cal(cal_data_t *out, bool *used_defaults, nvs_cal_sta
         ESP_LOGI(TAG, "Migrated legacy cal_v2 -> cal_v3 (zero=%ld, scale=%.4f, k_temp=%.4f)",
                  (long)out->zero_offset, (double)out->scale_factor, (double)out->thermal_drift_coeff);
         // Persist migrated v3 so future boots see NVS_STATUS_OK directly
-        nvs_storage_save_cal(out);
+        esp_err_t mig_err = nvs_storage_save_cal(out);
+        if (mig_err != ESP_OK) {
+            ESP_LOGW(TAG, "Failed to persist migrated cal_v3: %s", esp_err_to_name(mig_err));
+        }
         return ESP_OK;
     }
 
@@ -229,6 +232,7 @@ esp_err_t nvs_storage_load_cal(cal_data_t *out, bool *used_defaults, nvs_cal_sta
 esp_err_t nvs_storage_save_cal(cal_data_t *cal) {
     if (cal == NULL) return ESP_ERR_INVALID_ARG;
     cal->version = CAL_STRUCT_VERSION;
+    cal->reserved = 0; // Deterministic padding before CRC32
     if (!nvs_storage_validate_cal(cal)) {
         return ESP_ERR_INVALID_ARG;
     }

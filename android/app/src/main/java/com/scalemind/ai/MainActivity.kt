@@ -8,6 +8,7 @@ import android.content.res.Configuration
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
+import android.util.Log
 import androidx.core.app.ActivityCompat
 import androidx.compose.ui.platform.LocalConfiguration
 import android.view.WindowManager
@@ -68,6 +69,7 @@ import com.scalemind.core.ui.components.SkeuoIconButton
 import com.scalemind.core.ui.components.SkeuoLedDot
 import com.scalemind.core.ui.icons.SkeuoIcons
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -135,6 +137,8 @@ import com.scalemind.core.ui.theme.ScaleMindSkeuoTheme
 import com.scalemind.core.ui.theme.SkeuoTypography
 import com.scalemind.feature.assistant.AssistantScreen
 import com.scalemind.feature.assistant.FloatingAgentMiniDock
+import com.scalemind.feature.assistant.PttHudPhase
+import com.scalemind.core.ui.haptics.HapticClickEngine
 import com.scalemind.feature.cockpit.CockpitScreen
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -1249,16 +1253,102 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
         showSettings = false
     }
 
-    val toggleMic: () -> Unit = {
-        if (isMicCapturing) {
-            app.agentController.stopVoiceCapture()
+    val pttHaptics = remember(context) { HapticClickEngine(context) }
+    var pttHudPhase by remember { mutableStateOf(PttHudPhase.HIDDEN) }
+    var pttSourceIsHw by remember { mutableStateOf(false) }
+    var pttStartJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    var pttHideJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    var wasMicCapturing by remember { mutableStateOf(false) }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            pttStartJob?.cancel()
+            pttHideJob?.cancel()
+        }
+    }
+
+    LaunchedEffect(isMicCapturing) {
+        if (wasMicCapturing && !isMicCapturing && pttHudPhase == PttHudPhase.LISTENING) {
+            pttHudPhase = PttHudPhase.STOPPED
+            pttHideJob?.cancel()
+            pttHideJob = scope.launch {
+                delay(1_100L)
+                if (pttHudPhase == PttHudPhase.STOPPED) pttHudPhase = PttHudPhase.HIDDEN
+            }
+        }
+        wasMicCapturing = isMicCapturing
+    }
+
+    val triggerPtt: (Boolean) -> Unit = { fromHardware ->
+        if (isMicCapturing || pttStartJob?.isActive == true) {
+            pttStartJob?.cancel()
+            pttStartJob = null
+            pttHaptics.tick(15L)
+            if (isMicCapturing) {
+                app.agentController.stopVoiceCapture()
+            }
+            emitBeep(ScaleBeepEvent.PTT_STOP)
+            pttHudPhase = PttHudPhase.STOPPED
+            pttHideJob?.cancel()
+            pttHideJob = scope.launch {
+                delay(1_100L)
+                if (pttHudPhase == PttHudPhase.STOPPED) pttHudPhase = PttHudPhase.HIDDEN
+            }
         } else {
             val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
                 PackageManager.PERMISSION_GRANTED
             if (granted) {
-                app.agentController.startVoiceCapture(ListenMode.AUTO)
+                pttSourceIsHw = fromHardware
+                pttHideJob?.cancel()
+                pttHaptics.tick(20L)
+                pttHudPhase = PttHudPhase.LISTENING
+                emitBeep(ScaleBeepEvent.PTT_START)
+                pttStartJob?.cancel()
+                pttStartJob = scope.launch {
+                    delay(140L) // Echo avoidance: open mic right after ~135 ms rising chirp finishes
+                    app.agentController.startVoiceCapture(ListenMode.AUTO)
+                    // Safety guard: read live StateFlow values so we never leave composer stuck
+                    delay(650L)
+                    if (!app.agentController.isMicCapturing.value &&
+                        app.agentController.state.value != AgentState.LISTENING &&
+                        pttHudPhase == PttHudPhase.LISTENING
+                    ) {
+                        pttHudPhase = PttHudPhase.HIDDEN
+                    }
+                }
             } else {
+                pttHaptics.alertPulse()
+                emitBeep(ScaleBeepEvent.PTT_DENIED)
+                pttHudPhase = PttHudPhase.DENIED
+                pttHideJob?.cancel()
+                pttHideJob = scope.launch {
+                    delay(1_800L)
+                    if (pttHudPhase == PttHudPhase.DENIED) pttHudPhase = PttHudPhase.HIDDEN
+                }
                 audioPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            }
+        }
+    }
+
+    val toggleMic: () -> Unit = { triggerPtt(false) }
+
+    // Listen for physical GPIO 27 button events from ESP32 (SHORT = PTT, DOUBLE = TARE, LONG = log/event)
+    LaunchedEffect(Unit) {
+        app.transport.acks.collect { ack ->
+            if (ack.command == "BTN" && ack.ok) {
+                when (ack.action) {
+                    "SHORT" -> {
+                        activeTab = MainTab.ASSISTANT
+                        triggerPtt(true)
+                    }
+                    "DOUBLE" -> {
+                        // Local TARE already executed directly on ESP32 Core 1
+                        Log.i("ScaleMind", "GPIO 27 DOUBLE press -> local TARE executed")
+                    }
+                    "LONG" -> {
+                        Log.i("ScaleMind", "GPIO 27 LONG press event received")
+                    }
+                }
             }
         }
     }
@@ -1464,14 +1554,27 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
                 }
             }
 
+            val pttHudLabel = when (pttHudPhase) {
+                PttHudPhase.LISTENING -> if (pttSourceIsHw) {
+                    stringResource(R.string.ptt_hud_listening_hw)
+                } else {
+                    stringResource(R.string.ptt_hud_listening)
+                }
+                PttHudPhase.STOPPED -> stringResource(R.string.ptt_hud_stopped)
+                PttHudPhase.DENIED -> stringResource(R.string.ptt_hud_denied)
+                PttHudPhase.HIDDEN -> ""
+            }
+
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 when (activeTab) {
                     MainTab.ASSISTANT -> AssistantScreen(
                         state = agentState,
                         emotion = agentEmotion,
                         backendType = agentBackend,
-                        audioLevel = maxOf(inputLevel, outputLevel),
+                        audioLevel = if (pttHudPhase == PttHudPhase.LISTENING) inputLevel else maxOf(inputLevel, outputLevel),
                         isMicCapturing = isMicCapturing,
+                        pttHudPhase = pttHudPhase,
+                        pttHudLabel = pttHudLabel,
                         transcript = transcript,
                         pendingConfirmation = pendingConfirm,
                         lastError = agentError,
@@ -1679,7 +1782,22 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
                             }
                         },
                         onToggleMic = toggleMic,
-                        onAbort = { app.agentController.abort() },
+                        onAbort = {
+                            val hadPttActive = isMicCapturing || pttStartJob?.isActive == true || pttHudPhase == PttHudPhase.LISTENING
+                            pttStartJob?.cancel()
+                            pttStartJob = null
+                            app.agentController.abort()
+                            if (hadPttActive) {
+                                pttHaptics.tick(15L)
+                                emitBeep(ScaleBeepEvent.PTT_STOP)
+                                pttHudPhase = PttHudPhase.STOPPED
+                                pttHideJob?.cancel()
+                                pttHideJob = scope.launch {
+                                    delay(1_100L)
+                                    if (pttHudPhase == PttHudPhase.STOPPED) pttHudPhase = PttHudPhase.HIDDEN
+                                }
+                            }
+                        },
                         onSendText = { txt -> app.agentController.sendText(txt) },
                         onResolveConfirmation = { app.agentController.resolveConfirmation(it) },
                         onReconnectBackend = connectConfiguredAgent,

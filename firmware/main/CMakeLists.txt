@@ -5,6 +5,7 @@ idf_component_register(
         "metrology_engine.c"
         "nvs_storage.c"
         "bsp_ds18b20_rmt.c"
+        "bsp_button.c"
         "bt_transport.c"
     INCLUDE_DIRS
         "include"

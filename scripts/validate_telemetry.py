@@ -163,6 +163,31 @@ def run_self_tests() -> bool:
     ok, msg = validate_ack_frame(set_lc_v12)
     assert ok, f"SET_LOADCELL v1.2 failed: {msg}"
 
+    # 7. v1.3 Scale-SamHL32D telemetry optional flags, BTN event ACK, STREAM_RATE & SYS_INFO
+    telem_flags = build_signed_frame('{"w":5100.00,"t":30.2,"st":0,"ts":171052800,"hx":0,"ovl":1,"sat":1')
+    ok, msg = validate_frame(telem_flags)
+    assert ok, f"v1.3 telemetry flags frame failed: {msg}"
+
+    for act in ("SHORT", "DOUBLE", "LONG"):
+        btn_ack = build_signed_frame(f'{{"ack":"BTN","ok":true,"act":"{act}","ts":171052810')
+        ok, msg = validate_ack_frame(btn_ack)
+        assert ok, f"BTN {act} ACK failed: {msg}"
+
+    rate_ack = build_signed_frame('{"ack":"STREAM_RATE","ok":true,"rate_hz":10,"ts":171052820')
+    ok, msg = validate_ack_frame(rate_ack)
+    assert ok, f"STREAM_RATE ACK failed: {msg}"
+
+    sys_info_v13 = build_signed_frame(
+        '{"ack":"SYS_INFO","ok":true,"fw":"1.3.0","name":"Scale-SamHL32D","btn":true,'
+        '"cal":true,"hx711":true,"temp_ok":true,"rate_hz":20,"heap_free":184320,'
+        '"raw":-8388608,"zero":-123456,"scale":421.3520,"t_off":-0.35,"nvs":"OK",'
+        '"cap_g":5000,"lc_type":1,"flt":0,"sps":80.0,"rms_g":0.004,"ovl":false,'
+        '"sat":false,"part":"ota_0","ts":171052830'
+    )
+    assert len(sys_info_v13.encode("utf-8")) < 512, f"SYS_INFO v1.3 exceeded TX buffer: {len(sys_info_v13)}"
+    ok, msg = validate_ack_frame(sys_info_v13)
+    assert ok, f"SYS_INFO v1.3 failed: {msg}"
+
     print("All telemetry & ACK protocol tests passed.")
     return True
 
