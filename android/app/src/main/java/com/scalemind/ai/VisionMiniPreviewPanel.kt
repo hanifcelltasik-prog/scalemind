@@ -35,6 +35,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.scalemind.core.ai.contract.AgentBackendType
 import com.scalemind.core.ai.contract.ImageAttachment
 import com.scalemind.core.ui.components.SkeuoSectionCard
 import com.scalemind.core.ui.components.SkeuoTactileButton
@@ -45,7 +46,11 @@ import com.scalemind.core.ui.vision.VisionBoundingBoxOverlay
 import com.scalemind.core.ui.vision.VisionOverlayBox
 import com.scalemind.core.vision.contract.VisionBackendStatus
 import com.scalemind.core.vision.contract.VisionTriggerMode
+import com.scalemind.core.vision.training.VisionPrototypeMatcher
+import com.scalemind.core.vision.training.VisionPrototypeStore
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.Locale
 
 /**
@@ -227,15 +232,101 @@ fun VisionMiniPreviewPanel(
                             try {
                                 val snap = coordinator.captureFreshSnapshot(cropTopObject = false, timeoutMs = 2_500L)
                                 val detSummary = coordinator.latestContextSummary() ?: "none"
+                                val liveWeightG = formattedWeight.replace(",", ".").toFloatOrNull()
+                                val protoMatches = if (snap != null) {
+                                    withContext(Dispatchers.Default) {
+                                        val store = VisionPrototypeStore(context.applicationContext)
+                                        val samples = store.loadAll()
+                                        val sig = VisionPrototypeMatcher.extractSignatureFromJpeg(snap.jpegBytes)
+                                        if (sig != null && samples.isNotEmpty()) {
+                                            VisionPrototypeMatcher.match(
+                                                queryVector = sig,
+                                                samples = samples,
+                                                liveWeightGrams = if (isScaleConnected) liveWeightG else null,
+                                            )
+                                        } else {
+                                            emptyList()
+                                        }
+                                    }
+                                } else {
+                                    emptyList()
+                                }
+                                val protoText = if (protoMatches.isNotEmpty()) {
+                                    protoMatches.take(2).joinToString(", ") {
+                                        "${it.label} (${(it.similarity * 100f).toInt()}%)"
+                                    }
+                                } else {
+                                    ""
+                                }
+                                val isOffline = app.agentController.backendType.value == AgentBackendType.OFFLINE_LOCAL
+                                val isId = DynamicLocaleManager.isIndonesian()
                                 val scaleCtx = if (isScaleConnected) {
                                     "weight=$formattedWeight$unitSymbol temp=${formattedTemp ?: "N/A"}"
                                 } else {
                                     "scale=disconnected"
                                 }
-                                val prompt = if (DynamicLocaleManager.isIndonesian()) {
-                                    "[ScaleContext $scaleCtx]\n[VisionLocal $detSummary]\nTolong identifikasi benda pada gambar ini dan jelaskan kaitannya dengan pembacaan timbangan."
+
+                                if (isOffline) {
+                                    val detObjects = coordinator.latestDetection.value?.objects.orEmpty()
+                                    val cocoText = detObjects.take(3).joinToString(", ") {
+                                        "${it.label} (${(it.confidence * 100f).toInt()}%)"
+                                    }
+                                    val userQ = if (isId) "Scan & cek objek (Offline)" else "Scan & check object (Offline)"
+                                    val reply = if (isId) {
+                                        buildString {
+                                            append("Hasil deteksi offline")
+                                            if (isScaleConnected) append(" (berat $formattedWeight $unitSymbol)")
+                                            append(": ")
+                                            when {
+                                                protoText.isNotEmpty() && cocoText.isNotEmpty() ->
+                                                    append("cocok dengan latihan Anda [$protoText], deteksi umum [$cocoText].")
+                                                protoText.isNotEmpty() ->
+                                                    append("cocok dengan latihan Anda [$protoText].")
+                                                cocoText.isNotEmpty() ->
+                                                    append("[$cocoText].")
+                                                else ->
+                                                    append("belum ada objek dikenali. Tambah contoh di Pustaka → Otak AI → Training Vision.")
+                                            }
+                                            append(" Untuk baca merek/kemasan detail, aktifkan AI online di Pengaturan.")
+                                        }
+                                    } else {
+                                        buildString {
+                                            append("Offline detection")
+                                            if (isScaleConnected) append(" (weight $formattedWeight $unitSymbol)")
+                                            append(": ")
+                                            when {
+                                                protoText.isNotEmpty() && cocoText.isNotEmpty() ->
+                                                    append("matched trained samples [$protoText], general model [$cocoText].")
+                                                protoText.isNotEmpty() ->
+                                                    append("matched trained samples [$protoText].")
+                                                cocoText.isNotEmpty() ->
+                                                    append("[$cocoText].")
+                                                else ->
+                                                    append("no objects recognized yet. Teach examples in Library → AI Brain → Vision Training.")
+                                            }
+                                            append(" For detailed packaging/brand reading, switch to an online AI backend.")
+                                        }
+                                    }
+                                    app.agentController.postOfflineVisionReply(userQ, reply)
+                                    return@launch
+                                }
+
+                                val prompt = if (isId) {
+                                    buildString {
+                                        append("[ScaleContext $scaleCtx]\n")
+                                        append("[VisionLocal $detSummary")
+                                        if (protoText.isNotEmpty()) append(" trained=\"$protoText\"")
+                                        append("]\n")
+                                        append("Tolong identifikasi benda pada gambar ini dan jelaskan kaitannya dengan pembacaan timbangan.")
+                                    }
                                 } else {
-                                    "[ScaleContext $scaleCtx]\n[VisionLocal $detSummary]\nPlease identify the object in this image and relate it to the scale reading."
+                                    buildString {
+                                        append("[ScaleContext $scaleCtx]\n")
+                                        append("[VisionLocal $detSummary")
+                                        if (protoText.isNotEmpty()) append(" trained=\"$protoText\"")
+                                        append("]\n")
+                                        append("Please identify the object in this image and relate it to the scale reading.")
+                                    }
                                 }
                                 val attachments = if (snap != null) {
                                     listOf(

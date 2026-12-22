@@ -2291,6 +2291,13 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
                         isScaleConnected = isConnected,
                         liveWeightLabel = "$formattedWeight ${unit.symbol}",
                         liveTempLabel = formattedTemp,
+                        visionTrainingSlot = {
+                            VisionTrainingSection(
+                                app = app,
+                                liveWeightGrams = if (isConnected) liveSnapshotRef.get().weightGrams else null,
+                                isScaleConnected = isConnected,
+                            )
+                        },
                         trainerStats = trainerStats,
                         availableIntents = availableIntents,
                         learnedExamples = learnedExamples,

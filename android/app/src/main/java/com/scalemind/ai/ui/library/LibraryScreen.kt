@@ -109,6 +109,7 @@ fun LibraryScreen(
     onExportOfflineAi: () -> Unit,
     onImportOfflineAi: () -> Unit,
     onResetOfflineAi: () -> Unit,
+    visionTrainingSlot: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalSkeuoColors.current
@@ -183,6 +184,7 @@ fun LibraryScreen(
                 onUpdateExample = onUpdateOfflineExample,
                 onDeleteExample = onDeleteOfflineExample,
                 onDiagnose = onDiagnoseOfflinePhrase,
+                visionTrainingSlot = visionTrainingSlot,
                 onExport = onExportOfflineAi,
                 onImport = onImportOfflineAi,
                 onReset = onResetOfflineAi,
@@ -788,6 +790,7 @@ private fun BrainClusterView(
     onExport: () -> Unit,
     onImport: () -> Unit,
     onReset: () -> Unit,
+    visionTrainingSlot: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalSkeuoColors.current
@@ -827,6 +830,12 @@ private fun BrainClusterView(
     }
 
     LazyColumn(modifier = modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        // 0. Optional Hybrid Vision Offline Training (fruits/objects + custom .tflite import)
+        if (visionTrainingSlot != null) {
+            item {
+                visionTrainingSlot()
+            }
+        }
         // 1. Health & Accuracy Overview
         item {
             SkeuoSectionCard {

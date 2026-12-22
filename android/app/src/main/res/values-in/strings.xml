@@ -495,4 +495,19 @@
     <string name="vision_panel_hint">Arahkan kamera ke benda di atas timbangan, lalu tekan Scan &amp; Tanya AI.</string>
     <string name="vision_panel_scan_ask">Scan &amp; Tanya AI</string>
     <string name="vision_panel_scanning">Mengambil…</string>
+    <string name="vision_train_title">TRAINING VISION (CONTOH OBJEK OFFLINE)</string>
+    <string name="vision_train_disabled_hint">Vision sedang nonaktif (Total Disable). Aktifkan di Pengaturan → Smart / Proactive → Vision Hybrid untuk melatih contoh objek.</string>
+    <string name="vision_train_subtitle">%1$d contoh tersimpan offline. Latih buah atau benda kustom dari warna/bentuk kamera + bobot timbangan.</string>
+    <string name="vision_train_label_hint">Label objek (mis. Apel Merah, Pisang, Jeruk)</string>
+    <string name="vision_cat_fruit">Buah</string>
+    <string name="vision_cat_kitchen">Dapur</string>
+    <string name="vision_cat_vessel">Wadah</string>
+    <string name="vision_train_capture_btn">Ambil &amp; Latih dari Kamera</string>
+    <string name="vision_train_capturing">Melatih…</string>
+    <string name="vision_train_need_label">Isi label objek terlebih dahulu.</string>
+    <string name="vision_train_no_frame">Belum ada frame kamera. Buka preview di tab Asisten dulu.</string>
+    <string name="vision_train_saved">Contoh latihan tersimpan untuk: %1$s</string>
+    <string name="vision_train_delete">Hapus</string>
+    <string name="vision_train_clear_all">Reset Contoh</string>
+    <string name="vision_train_cleared">Semua contoh training vision telah dihapus.</string>
 </resources>

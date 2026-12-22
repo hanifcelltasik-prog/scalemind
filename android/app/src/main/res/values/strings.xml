@@ -495,4 +495,19 @@
     <string name="vision_panel_hint">Point camera at the item on the scale, then tap Scan &amp; Ask AI.</string>
     <string name="vision_panel_scan_ask">Scan &amp; Ask AI</string>
     <string name="vision_panel_scanning">Capturing…</string>
+    <string name="vision_train_title">VISION TRAINING (OFFLINE OBJECT EXAMPLES)</string>
+    <string name="vision_train_disabled_hint">Vision is disabled (Total Disable). Enable it in Settings → Smart / Proactive → Hybrid Vision to train object examples.</string>
+    <string name="vision_train_subtitle">%1$d samples stored offline. Teach fruits or custom items using camera color/shape + scale weight.</string>
+    <string name="vision_train_label_hint">Object label (e.g. Red Apple, Banana, Orange)</string>
+    <string name="vision_cat_fruit">Fruit</string>
+    <string name="vision_cat_kitchen">Kitchen</string>
+    <string name="vision_cat_vessel">Vessel</string>
+    <string name="vision_train_capture_btn">Capture &amp; Train from Camera</string>
+    <string name="vision_train_capturing">Training…</string>
+    <string name="vision_train_need_label">Enter an object label first.</string>
+    <string name="vision_train_no_frame">No camera frame yet. Open Assistant tab preview first.</string>
+    <string name="vision_train_saved">Trained sample saved for: %1$s</string>
+    <string name="vision_train_delete">Del</string>
+    <string name="vision_train_clear_all">Reset Samples</string>
+    <string name="vision_train_cleared">All vision training samples cleared.</string>
 </resources>

@@ -478,6 +478,18 @@ class AgentSessionController(
         }
     }
 
+    fun postOfflineVisionReply(
+        userQuery: String,
+        reply: String,
+        emotion: AgentEmotion = AgentEmotion.HAPPY,
+    ) {
+        appendEntry(TranscriptEntry.Role.USER, userQuery.trim(), AgentEmotion.NEUTRAL)
+        appendEntry(TranscriptEntry.Role.ASSISTANT, reply.trim(), emotion)
+        _emotion.value = emotion
+        _state.value = AgentState.IDLE
+        speakLocally(reply.trim(), useAddQueue = false, emotion = emotion)
+    }
+
     fun sendMultimodal(
         text: String,
         attachments: List<com.scalemind.core.ai.contract.ImageAttachment>,
