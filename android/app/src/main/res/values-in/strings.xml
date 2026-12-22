@@ -474,7 +474,7 @@
     <string name="vision_settings_section">VISION HYBRID (OPSIONAL)</string>
     <string name="vision_settings_enable">Aktifkan Kamera &amp; Deteksi Objek</string>
     <string name="vision_settings_disabled_hint">Total Disable aktif: nol beban kamera, model, thread, maupun token.</string>
-    <string name="vision_settings_active_hint">Worker terisolasi aktif. Telemetri timbangan 20 Hz tetap aman.</string>
+    <string name="vision_settings_active_hint">Worker terisolasi siap. Buka tab Asisten untuk melihat preview kamera &amp; tombol Scan &amp; Tanya AI.</string>
     <string name="vision_settings_trigger_mode">Mode Pemicu</string>
     <string name="vision_mode_event_driven">Event-Driven</string>
     <string name="vision_mode_on_demand">On-Demand</string>
@@ -486,4 +486,13 @@
     <string name="vision_settings_model_imported">Model kustom berhasil diimpor.</string>
     <string name="vision_settings_model_import_failed">Gagal mengimpor file model.</string>
     <string name="vision_settings_model_reset">Kembali ke model default EfficientDet-Lite0 INT8.</string>
+    <string name="vision_panel_status_active">Deteksi live aktif</string>
+    <string name="vision_panel_status_starting">Membuka kamera…</string>
+    <string name="vision_panel_status_idle">Siaga</string>
+    <string name="vision_panel_hide">Tutup</string>
+    <string name="vision_panel_show">Kamera</string>
+    <string name="vision_panel_no_objects">Belum ada objek terdeteksi</string>
+    <string name="vision_panel_hint">Arahkan kamera ke benda di atas timbangan, lalu tekan Scan &amp; Tanya AI.</string>
+    <string name="vision_panel_scan_ask">Scan &amp; Tanya AI</string>
+    <string name="vision_panel_scanning">Mengambil…</string>
 </resources>

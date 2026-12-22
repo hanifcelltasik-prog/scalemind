@@ -474,7 +474,7 @@
     <string name="vision_settings_section">HYBRID VISION (OPTIONAL)</string>
     <string name="vision_settings_enable">Enable Camera &amp; Object Detection</string>
     <string name="vision_settings_disabled_hint">Total Disable active: zero camera, model, thread, or token overhead.</string>
-    <string name="vision_settings_active_hint">Isolated worker active. Scale 20 Hz telemetry remains untouched.</string>
+    <string name="vision_settings_active_hint">Isolated worker ready. Open the Assistant tab for the live camera preview and Scan &amp; Ask AI button.</string>
     <string name="vision_settings_trigger_mode">Trigger Mode</string>
     <string name="vision_mode_event_driven">Event-Driven</string>
     <string name="vision_mode_on_demand">On-Demand</string>
@@ -486,4 +486,13 @@
     <string name="vision_settings_model_imported">Custom model imported.</string>
     <string name="vision_settings_model_import_failed">Failed to import model file.</string>
     <string name="vision_settings_model_reset">Reverted to default EfficientDet-Lite0 INT8 model.</string>
+    <string name="vision_panel_status_active">Live detection active</string>
+    <string name="vision_panel_status_starting">Opening camera…</string>
+    <string name="vision_panel_status_idle">Standby</string>
+    <string name="vision_panel_hide">Hide</string>
+    <string name="vision_panel_show">Camera</string>
+    <string name="vision_panel_no_objects">No objects detected yet</string>
+    <string name="vision_panel_hint">Point camera at the item on the scale, then tap Scan &amp; Ask AI.</string>
+    <string name="vision_panel_scan_ask">Scan &amp; Ask AI</string>
+    <string name="vision_panel_scanning">Capturing…</string>
 </resources>

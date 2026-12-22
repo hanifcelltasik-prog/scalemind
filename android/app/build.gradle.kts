@@ -47,6 +47,10 @@ android {
         versionName = vName
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
+        ndk {
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+        }
+
         buildConfigField("String", "APP_BRAND_NAME", "\"$appBrandName\"")
         buildConfigField("String", "DEVELOPER_NAME", "\"$developerName\"")
         buildConfigField("String", "GIT_COMMIT", "\"$gitCommit\"")

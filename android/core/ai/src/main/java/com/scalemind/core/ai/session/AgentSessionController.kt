@@ -478,6 +478,64 @@ class AgentSessionController(
         }
     }
 
+    fun sendMultimodal(
+        text: String,
+        attachments: List<com.scalemind.core.ai.contract.ImageAttachment>,
+    ) {
+        val cleaned = text.trim()
+        if (cleaned.isEmpty()) return
+        if (attachments.isEmpty()) {
+            sendText(cleaned)
+            return
+        }
+        _lastError.value = null
+        lastUserTextSent = cleaned
+        lastFallbackHandledForText = ""
+        stopAllSpeech()
+        scope.launch {
+            val cfg = lastConfig ?: AgentConfig(
+                backendType = AgentBackendType.OFFLINE_LOCAL,
+                languageTag = DynamicLocaleManager.activeLanguageTag(),
+            )
+            var current = activeBackend
+            if (current == null || _state.value == AgentState.DISCONNECTED) {
+                disconnect()
+                _backendType.value = cfg.backendType
+                val backend = createBackend(cfg.backendType)
+                activeBackend = backend
+                eventJob = scope.launch {
+                    backend.events.collect { event -> handleEvent(event) }
+                }
+                val memoryCtx = runCatching { contextProvider?.invoke().orEmpty() }.getOrDefault("")
+                backend.connect(
+                    cfg.copy(
+                        languageTag = DynamicLocaleManager.activeLanguageTag(),
+                        activeClusterName = currentClusterProvider(),
+                        hasHardwareAec = audioPipeline.isHardwareAecAvailable,
+                        memoryContext = memoryCtx,
+                    ),
+                    toolRegistry.allTools(),
+                )
+                current = backend
+            } else if (current.backendType == AgentBackendType.OPENAI_COMPAT) {
+                current.injectSystemContext("[CLUSTER]${currentClusterProvider()}")
+                contextProvider?.let { cp ->
+                    val freshCtx = runCatching { cp.invoke() }.getOrDefault("")
+                    if (freshCtx.isNotBlank()) {
+                        current.injectSystemContext("[FULL_CONTEXT]\n$freshCtx")
+                    }
+                }
+            }
+            if (current.backendType == AgentBackendType.GEMINI_LIVE) {
+                val first = attachments.first()
+                current.sendImageJpegFrame(first.jpegBytes, first.mimeType)
+                current.sendTextMessage(cleaned)
+            } else {
+                current.sendMultimodalMessage(cleaned, attachments)
+            }
+        }
+    }
+
     private suspend fun tryHandleOfflineFastPath(text: String, isFallback: Boolean): Boolean {
         val lang = DynamicLocaleManager.activeLanguageTag()
         val isId = lang == "id" || lang == "in"

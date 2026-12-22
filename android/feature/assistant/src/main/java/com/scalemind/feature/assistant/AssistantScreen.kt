@@ -148,6 +148,7 @@ fun AssistantScreen(
     onExportOfflineAi: () -> Unit = {},
     onImportOfflineAi: () -> Unit = {},
     onResetOfflineAi: () -> Unit = {},
+    visionPanelSlot: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalSkeuoColors.current
@@ -215,6 +216,9 @@ fun AssistantScreen(
                 modifier = paneMod,
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                // Optional Hybrid Vision mini preview panel (null when Total Disable is active)
+                visionPanelSlot?.invoke()
+
                 // Error Banner
                 if (lastError != null) {
                     SkeuoSectionCard {

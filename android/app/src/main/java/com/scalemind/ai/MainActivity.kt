@@ -1604,6 +1604,19 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
                             app.proactiveEngine.clearActiveContainer()
                             app.agentController.setActiveContainer(null)
                         },
+                        visionPanelSlot = if (settings.visionEnabled) {
+                            {
+                                VisionMiniPreviewPanel(
+                                    app = app,
+                                    formattedWeight = formattedWeight,
+                                    unitSymbol = unit.symbol,
+                                    formattedTemp = formattedTemp,
+                                    isScaleConnected = isConnected,
+                                )
+                            }
+                        } else {
+                            null
+                        },
                         onProactiveAction = handleProactiveChip,
                         onSaveItemPrice = { name, amount, baseLabel ->
                             val baseG = when (baseLabel) {
