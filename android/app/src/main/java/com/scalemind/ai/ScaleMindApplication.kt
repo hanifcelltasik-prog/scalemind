@@ -38,6 +38,9 @@ import com.scalemind.core.ui.time.AppTimeConfig
 import com.scalemind.core.ui.time.AppTimeManager
 import com.scalemind.core.ui.time.HeaderClockMode
 import com.scalemind.core.ui.time.TimeZoneMode
+import com.scalemind.core.vision.VisionRuntimeCoordinator
+import com.scalemind.core.vision.contract.VisionConfig
+import com.scalemind.core.vision.contract.VisionTriggerMode
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -60,6 +63,56 @@ class ScaleMindApplication : Application() {
     val proactiveEngine: ScaleProactiveEngine by lazy { ScaleProactiveEngine() }
     val recipeRunner: RecipeRunnerEngine by lazy { RecipeRunnerEngine() }
     val offlineTrainer: OfflineIntentTrainer by lazy { OfflineIntentTrainer() }
+
+    // Lazy Total-Disable Vision Coordinator: never allocated until the user enables Vision in Settings.
+    @Volatile
+    private var visionCoordinatorInstance: VisionRuntimeCoordinator? = null
+
+    fun visionCoordinatorOrNull(): VisionRuntimeCoordinator? = visionCoordinatorInstance
+
+    @Synchronized
+    fun getOrCreateVisionCoordinator(): VisionRuntimeCoordinator {
+        val current = visionCoordinatorInstance
+        if (current != null) return current
+        val s = settingsStore.settings.value
+        val cfg = VisionConfig(
+            enabled = s.visionEnabled,
+            mode = VisionTriggerMode.fromName(s.visionTriggerMode),
+            stableWeightDeltaGrams = s.visionDeltaGrams,
+            eventCooldownMs = s.visionCooldownMs,
+            maxSnapshotDimensionPx = s.visionMaxSnapshotDimPx,
+        )
+        return VisionRuntimeCoordinator(applicationContext, initialConfig = cfg).also {
+            visionCoordinatorInstance = it
+        }
+    }
+
+    @Synchronized
+    fun syncVisionConfigFromSettings() {
+        val s = settingsStore.settings.value
+        if (!s.visionEnabled) {
+            releaseVisionIfActive()
+            return
+        }
+        val coord = getOrCreateVisionCoordinator()
+        coord.updateConfig(
+            VisionConfig(
+                enabled = true,
+                mode = VisionTriggerMode.fromName(s.visionTriggerMode),
+                stableWeightDeltaGrams = s.visionDeltaGrams,
+                eventCooldownMs = s.visionCooldownMs,
+                maxSnapshotDimensionPx = s.visionMaxSnapshotDimPx,
+            ),
+        )
+    }
+
+    @Synchronized
+    fun releaseVisionIfActive() {
+        val current = visionCoordinatorInstance ?: return
+        runCatching { current.releaseAll() }
+        visionCoordinatorInstance = null
+    }
+
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var cachedSeedExamples: List<TrainingExample> = emptyList()
     private val _trainerStats = MutableStateFlow(offlineTrainer.getStats())
@@ -271,6 +324,11 @@ class ScaleMindApplication : Application() {
                 ms = System.currentTimeMillis(),
                 locale = if (lang == "id" || lang == "in") java.util.Locale("id", "ID") else java.util.Locale.US,
             ),
+            activeVisionSummary = if (settingsStore.settings.value.visionEnabled) {
+                visionCoordinatorInstance?.latestContextSummary()
+            } else {
+                null
+            },
         )
     }
 

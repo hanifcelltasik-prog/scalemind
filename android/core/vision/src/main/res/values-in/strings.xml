@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="vision_status_disabled">Vision nonaktif</string>
+    <string name="vision_status_idle">Vision siaga</string>
+    <string name="vision_status_permission_required">Izin kamera diperlukan</string>
+    <string name="vision_status_starting">Menyiapkan kamera…</string>
+    <string name="vision_status_active">Vision aktif</string>
+    <string name="vision_status_model_fallback">Model kustom tidak valid, kembali ke default</string>
+    <string name="vision_status_camera_unavailable">Kamera tidak tersedia</string>
+    <string name="vision_error_file_too_large">Ukuran file model melebihi batas 100 MB</string>
+    <string name="vision_error_invalid_tensor">Bentuk atau format tensor model tidak didukung</string>
+    <string name="vision_error_load_failed">Gagal memuat file model</string>
+</resources>

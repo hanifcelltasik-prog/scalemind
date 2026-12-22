@@ -175,6 +175,33 @@ data class TranscriptEntry(
     enum class Role { USER, ASSISTANT, TOOL, SYSTEM }
 }
 
+data class ImageAttachment(
+    val jpegBytes: ByteArray,
+    val mimeType: String = "image/jpeg",
+    val width: Int,
+    val height: Int,
+    val source: String = "camera_snapshot",
+) {
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is ImageAttachment) return false
+        return mimeType == other.mimeType &&
+            width == other.width &&
+            height == other.height &&
+            source == other.source &&
+            jpegBytes.contentEquals(other.jpegBytes)
+    }
+
+    override fun hashCode(): Int {
+        var result = jpegBytes.contentHashCode()
+        result = 31 * result + mimeType.hashCode()
+        result = 31 * result + width
+        result = 31 * result + height
+        result = 31 * result + source.hashCode()
+        return result
+    }
+}
+
 data class AgentConfig(
     val backendType: AgentBackendType = AgentBackendType.OFFLINE_LOCAL,
     val languageTag: String = "id",
@@ -200,6 +227,7 @@ data class AgentConfig(
     val hasHardwareAec: Boolean = false,
     val systemPrompt: String = "",
     val memoryContext: String = "",
+    val visionEnabled: Boolean = false,
 )
 
 sealed interface AgentEvent {
@@ -246,6 +274,11 @@ interface AgentBackend {
     suspend fun stopListening()
     suspend fun sendAudioPcm16(samples: ByteArray)
     suspend fun sendTextMessage(text: String)
+    suspend fun sendMultimodalMessage(
+        text: String,
+        attachments: List<ImageAttachment> = emptyList(),
+    ) = sendTextMessage(text)
+    suspend fun sendImageJpegFrame(jpegBytes: ByteArray, mimeType: String = "image/jpeg") {}
     suspend fun injectSystemContext(contextNote: String)
     suspend fun sendToolResult(callId: String, toolName: String, resultJson: String)
     suspend fun abort(reason: String)

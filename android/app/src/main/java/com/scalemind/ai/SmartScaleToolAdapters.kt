@@ -19,6 +19,7 @@ import com.scalemind.core.scalelink.protocol.ScaleProtocolCodec
 import com.scalemind.core.scalelink.transport.ScaleTransportManager
 import com.scalemind.core.ui.i18n.MassUnit
 import com.scalemind.core.ui.i18n.ScaleFormatting
+import com.scalemind.core.vision.VisionRuntimeCoordinator
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -73,6 +74,7 @@ object SmartScaleToolAdapters {
         onCommerceCartClear: (() -> Unit)? = null,
         onCommerceCartCheckout: (suspend () -> Int)? = null,
         onNavigateTab: ((String) -> Boolean)? = null,
+        visionCoordinatorProvider: (() -> VisionRuntimeCoordinator?) = { null },
     ): List<AgentTool> = listOf(
         object : AgentTool {
             override val name = "scale_get_status"
@@ -1184,6 +1186,80 @@ object SmartScaleToolAdapters {
                 val intent = args.optString("intent", "").trim()
                 val ok = teach(text, intent)
                 return JSONObject().put("ok", ok).put("intent", intent).toString()
+            }
+        },
+        object : AgentTool {
+            override val name = "vision_get_latest_detections"
+            override val description = "Read the latest on-device camera object detections (labels, confidence, normalized boxes) when Vision is enabled."
+            override val parametersJsonSchema = "{\"type\":\"OBJECT\",\"properties\":{}}"
+            override val safetyLevel = ToolSafetyLevel.READ
+            override suspend fun execute(argsJson: String): String {
+                val coord = visionCoordinatorProvider()
+                    ?: return JSONObject()
+                        .put("ok", false)
+                        .put("error", "VISION_DISABLED")
+                        .put("message", "Vision is currently disabled in Settings.")
+                        .toString()
+                val det = coord.latestDetection.value
+                    ?: return JSONObject()
+                        .put("ok", true)
+                        .put("available", false)
+                        .put("mode", coord.config.value.mode.name)
+                        .put("objects", JSONArray())
+                        .toString()
+                val ageMs = (System.currentTimeMillis() - det.timestampMs).coerceAtLeast(0L)
+                val items = JSONArray()
+                for (obj in det.objects) {
+                    items.put(
+                        JSONObject()
+                            .put("label", obj.label)
+                            .put("confidence", round2(obj.confidence))
+                            .put("area_ratio", round2(obj.box.areaRatio)),
+                    )
+                }
+                return JSONObject()
+                    .put("ok", true)
+                    .put("available", true)
+                    .put("model", det.modelLabel)
+                    .put("mode", coord.config.value.mode.name)
+                    .put("age_ms", ageMs)
+                    .put("count", det.objects.size)
+                    .put("objects", items)
+                    .toString()
+            }
+        },
+        object : AgentTool {
+            override val name = "vision_capture_snapshot"
+            override val description = "Capture a fresh compressed camera snapshot when Vision is enabled (optionally cropped to the top detected object)."
+            override val parametersJsonSchema = "{\"type\":\"OBJECT\",\"properties\":{\"crop_top_object\":{\"type\":\"BOOLEAN\",\"description\":\"Crop tightly around top detected object.\"}}}"
+            override val safetyLevel = ToolSafetyLevel.READ
+            override suspend fun execute(argsJson: String): String {
+                val coord = visionCoordinatorProvider()
+                    ?: return JSONObject()
+                        .put("ok", false)
+                        .put("error", "VISION_DISABLED")
+                        .put("message", "Vision is currently disabled in Settings.")
+                        .toString()
+                val args = runCatching { JSONObject(argsJson) }.getOrNull() ?: JSONObject()
+                val cropTop = args.optBoolean("crop_top_object", false)
+                val snap = coord.captureFreshSnapshot(cropTopObject = cropTop)
+                    ?: return JSONObject()
+                        .put("ok", false)
+                        .put("captured", false)
+                        .put("error", "NO_FRAME_AVAILABLE")
+                        .toString()
+                val det = coord.latestDetection.value
+                val labels = JSONArray()
+                det?.objects?.take(5)?.forEach { labels.put("${it.label}(${round2(it.confidence)})") }
+                return JSONObject()
+                    .put("ok", true)
+                    .put("captured", true)
+                    .put("width", snap.width)
+                    .put("height", snap.height)
+                    .put("byte_size", snap.jpegBytes.size)
+                    .put("cropped", snap.croppedToTopObject)
+                    .put("local_objects", labels)
+                    .toString()
             }
         },
     )

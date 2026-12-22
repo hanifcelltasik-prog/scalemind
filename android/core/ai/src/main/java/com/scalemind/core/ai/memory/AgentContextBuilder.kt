@@ -61,6 +61,7 @@ object AgentContextBuilder {
         topPrices: List<ItemPriceInfo> = emptyList(),
         activeRecipeSummary: String? = null,
         localTimeAnchor: String? = null,
+        activeVisionSummary: String? = null,
     ): String {
         val isId = languageTag == "id" || languageTag == "in"
         val sections = mutableListOf<String>()
@@ -78,6 +79,11 @@ object AgentContextBuilder {
         if (!activeRecipeSummary.isNullOrBlank()) {
             val header = if (isId) "[RESEP AKTIF]" else "[ACTIVE RECIPE]"
             sections.add("$header ${activeRecipeSummary.trim().take(160)}")
+        }
+
+        if (!activeVisionSummary.isNullOrBlank()) {
+            val header = if (isId) "[VISUAL]" else "[VISION]"
+            sections.add("$header ${activeVisionSummary.trim().take(200)}")
         }
 
         if (topPrices.isNotEmpty()) {

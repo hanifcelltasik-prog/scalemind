@@ -114,7 +114,12 @@ class GeminiLiveBackend(
         activeConfig = config
         activeTools = tools
         val setupScopeMode = if (config.toolScopeMode == ToolScopeMode.CORE) ToolScopeMode.CORE else ToolScopeMode.ALL
-        activeToolCount = ToolScopeFilter.selectTools(tools, setupScopeMode, config.activeClusterName).size
+        activeToolCount = ToolScopeFilter.selectTools(
+            tools,
+            setupScopeMode,
+            config.activeClusterName,
+            visionEnabled = config.visionEnabled,
+        ).size
         _events.tryEmit(AgentEvent.StateChanged(AgentState.THINKING))
 
         val url = GeminiLiveProtocolCodec.buildEndpointUrl(cred, useEphemeral)
@@ -440,6 +445,26 @@ class GeminiLiveBackend(
         ws.send(payload)
     }
 
+    override suspend fun sendImageJpegFrame(jpegBytes: ByteArray, mimeType: String) {
+        val cfg = activeConfig ?: return
+        if (!cfg.visionEnabled) return
+        val ws = webSocket ?: return
+        if (!isSetupComplete.get() || jpegBytes.isEmpty()) return
+        val b64 = base64Encoder(jpegBytes)
+        val payload = JSONObject()
+            .put(
+                "realtimeInput",
+                JSONObject().put(
+                    "video",
+                    JSONObject()
+                        .put("data", b64)
+                        .put("mimeType", mimeType),
+                ),
+            )
+            .toString()
+        ws.send(payload)
+    }
+
     override suspend fun sendTextMessage(text: String) {
         val ws = webSocket
         if (ws == null) {
@@ -669,6 +694,7 @@ object GeminiLiveProtocolCodec {
             allTools = tools,
             mode = effectiveScopeMode,
             activeCluster = config.activeClusterName,
+            visionEnabled = config.visionEnabled,
         )
         val fnDecls = registry.buildGeminiFunctionDeclarations(
             toolsSubset = scopedTools,

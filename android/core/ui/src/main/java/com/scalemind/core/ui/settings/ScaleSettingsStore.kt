@@ -77,6 +77,12 @@ data class ScaleMindSettings(
     // Smart Connection Notifications
     val connectionAlertsEnabled: Boolean = true,
     val connectionAlertsTtsEnabled: Boolean = false,
+    // Optional Hybrid 2-Tier Vision (default OFF = Total Disable)
+    val visionEnabled: Boolean = false,
+    val visionTriggerMode: String = "EVENT_DRIVEN", // EVENT_DRIVEN | ON_DEMAND
+    val visionDeltaGrams: Float = 5.0f,
+    val visionCooldownMs: Long = 1800L,
+    val visionMaxSnapshotDimPx: Int = 640, // 512 | 640 | 768
 ) {
     fun presetBaseUrl(presetId: String, defaultBaseUrl: String = ""): String {
         val norm = presetId.trim().uppercase(Locale.US)
@@ -438,6 +444,31 @@ class ScaleSettingsStore(context: Context) {
             putBoolean(KEY_CONN_ALERTS_TTS, enabled)
         }
 
+    fun setVisionEnabled(enabled: Boolean) =
+        update({ it.copy(visionEnabled = enabled) }) {
+            putBoolean(KEY_VISION_ENABLED, enabled)
+        }
+
+    fun setVisionTriggerMode(mode: String) =
+        update({ it.copy(visionTriggerMode = mode) }) {
+            putString(KEY_VISION_TRIGGER_MODE, mode)
+        }
+
+    fun setVisionDeltaGrams(grams: Float) {
+        val clamped = grams.coerceIn(1.0f, 100.0f)
+        update({ it.copy(visionDeltaGrams = clamped) }) { putFloat(KEY_VISION_DELTA_G, clamped) }
+    }
+
+    fun setVisionCooldownMs(ms: Long) {
+        val clamped = ms.coerceIn(500L, 10_000L)
+        update({ it.copy(visionCooldownMs = clamped) }) { putLong(KEY_VISION_COOLDOWN_MS, clamped) }
+    }
+
+    fun setVisionMaxSnapshotDimPx(dim: Int) {
+        val safe = if (dim in setOf(512, 640, 768)) dim else 640
+        update({ it.copy(visionMaxSnapshotDimPx = safe) }) { putInt(KEY_VISION_MAX_DIM, safe) }
+    }
+
     fun saveCalibrationSnapshot(
         timestampMs: Long = System.currentTimeMillis(),
         scaleFactor: Float? = null,
@@ -580,6 +611,11 @@ class ScaleSettingsStore(context: Context) {
             headerClockMode = prefs.getString(KEY_HEADER_CLOCK_MODE, "DATE_TIME") ?: "DATE_TIME",
             connectionAlertsEnabled = prefs.getBoolean(KEY_CONN_ALERTS_ENABLED, true),
             connectionAlertsTtsEnabled = prefs.getBoolean(KEY_CONN_ALERTS_TTS, false),
+            visionEnabled = prefs.getBoolean(KEY_VISION_ENABLED, false),
+            visionTriggerMode = prefs.getString(KEY_VISION_TRIGGER_MODE, "EVENT_DRIVEN") ?: "EVENT_DRIVEN",
+            visionDeltaGrams = prefs.getFloat(KEY_VISION_DELTA_G, 5.0f).coerceIn(1.0f, 100.0f),
+            visionCooldownMs = prefs.getLong(KEY_VISION_COOLDOWN_MS, 1800L).coerceIn(500L, 10_000L),
+            visionMaxSnapshotDimPx = prefs.getInt(KEY_VISION_MAX_DIM, 640).let { if (it in setOf(512, 640, 768)) it else 640 },
         )
     }
 
@@ -645,6 +681,11 @@ class ScaleSettingsStore(context: Context) {
         private const val KEY_HEADER_CLOCK_MODE = "header_clock_mode"
         private const val KEY_CONN_ALERTS_ENABLED = "connection_alerts_enabled"
         private const val KEY_CONN_ALERTS_TTS = "connection_alerts_tts"
+        private const val KEY_VISION_ENABLED = "vision_enabled"
+        private const val KEY_VISION_TRIGGER_MODE = "vision_trigger_mode"
+        private const val KEY_VISION_DELTA_G = "vision_delta_grams"
+        private const val KEY_VISION_COOLDOWN_MS = "vision_cooldown_ms"
+        private const val KEY_VISION_MAX_DIM = "vision_max_snapshot_dim_px"
     }
 }
 

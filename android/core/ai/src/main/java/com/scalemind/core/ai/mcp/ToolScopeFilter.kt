@@ -79,6 +79,11 @@ object ToolScopeFilter {
         "app_navigate",
     )
 
+    val VISION_TOOLS = setOf(
+        "vision_get_latest_detections",
+        "vision_capture_snapshot",
+    )
+
     private val ASSISTANT_CORE_TOOLS = setOf(
         "maker_get_thermal_risk",
         "measurement_log_save",
@@ -118,6 +123,10 @@ object ToolScopeFilter {
     )
     private val RECIPE_KEYWORDS = listOf("resep", "recipe", "seduh", "brew", "step", "langkah", "v60", "mulai resep", "lanjut")
     private val DIAG_KEYWORDS = listOf("ping", "koneksi", "connection", "health", "diagnostik", "firmware", "stream", "hz", "rtt", "heap", "sensor", "baterai", "buka", "menu", "tab")
+    private val VISION_KEYWORDS = listOf(
+        "lihat", "kamera", "foto", "scan", "deteksi", "objek", "benda apa", "gambar",
+        "see", "camera", "photo", "snapshot", "detect", "object", "vision", "look",
+    )
 
     fun selectTools(
         allTools: List<AgentTool>,
@@ -125,8 +134,12 @@ object ToolScopeFilter {
         activeCluster: String,
         userQuery: String = "",
         recentContextText: String = "",
+        visionEnabled: Boolean = false,
     ): List<AgentTool> {
-        val safeTools = allTools.filterNot { ScaleToolRegistry.isBlockedName(it.name) }
+        val safeTools = allTools.filterNot {
+            ScaleToolRegistry.isBlockedName(it.name) ||
+                (!visionEnabled && it.name in VISION_TOOLS)
+        }
         return when (mode) {
             ToolScopeMode.ALL -> safeTools
             ToolScopeMode.CORE -> safeTools.filter { it.name in CORE_TOOLS }
@@ -173,6 +186,7 @@ object ToolScopeFilter {
                         allowed.addAll(listOf("note_save", "note_get", "note_list"))
                     }
                     if (DIAG_KEYWORDS.any { q.contains(it) }) allowed.addAll(DIAG_TOOLS)
+                    if (visionEnabled && VISION_KEYWORDS.any { q.contains(it) }) allowed.addAll(VISION_TOOLS)
                 }
 
                 safeTools.filter { it.name in allowed }

@@ -523,6 +523,14 @@ class OfflineCommandBackend : AgentBackend {
                 return ParsedIntent("help")
             }
 
+            // Local Vision inspection intent (works offline from latest detection snapshot)
+            if (q.contains("lihat apa") || q.contains("ada berapa benda") || q.contains("deteksi apa") ||
+                q.contains("benda apa") || q.contains("objek apa") || q.contains("what do you see") ||
+                q.contains("how many objects") || q.contains("what is on the scale")
+            ) {
+                return ParsedIntent("vision_get_latest_detections")
+            }
+
             // Safety policy: explain refusal immediately for calibration / factory reset / OTA
             if (q.contains("kalibrasi") || q.contains("calibrate") ||
                 q.contains("factory reset") || q.contains("reset pabrik") ||

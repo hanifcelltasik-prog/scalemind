@@ -471,4 +471,19 @@
     <string name="conn_alert_perm_title">Bluetooth Permission Missing</string>
     <string name="conn_alert_error_title">Scale Connection Error</string>
     <string name="conn_alert_action_open_bt">Connect</string>
+    <string name="vision_settings_section">HYBRID VISION (OPTIONAL)</string>
+    <string name="vision_settings_enable">Enable Camera &amp; Object Detection</string>
+    <string name="vision_settings_disabled_hint">Total Disable active: zero camera, model, thread, or token overhead.</string>
+    <string name="vision_settings_active_hint">Isolated worker active. Scale 20 Hz telemetry remains untouched.</string>
+    <string name="vision_settings_trigger_mode">Trigger Mode</string>
+    <string name="vision_mode_event_driven">Event-Driven</string>
+    <string name="vision_mode_on_demand">On-Demand</string>
+    <string name="vision_settings_snapshot_res">Cloud Snapshot Size</string>
+    <string name="vision_settings_active_model">Active model: %1$s</string>
+    <string name="vision_settings_import_model">Import .tflite</string>
+    <string name="vision_settings_reset_model">Reset Default</string>
+    <string name="vision_settings_perm_denied">Camera permission denied. Vision remains disabled.</string>
+    <string name="vision_settings_model_imported">Custom model imported.</string>
+    <string name="vision_settings_model_import_failed">Failed to import model file.</string>
+    <string name="vision_settings_model_reset">Reverted to default EfficientDet-Lite0 INT8 model.</string>
 </resources>

@@ -612,6 +612,7 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
             geminiTtsModel = s.geminiTtsModel,
             conversationStyle = ConversationStyle.fromName(s.conversationStyle),
             activeClusterName = currentActiveTab.toCluster().name,
+            visionEnabled = s.visionEnabled,
         )
     }
 
@@ -1070,6 +1071,13 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
                         false
                     }
                 },
+                visionCoordinatorProvider = {
+                    if (app.settingsStore.settings.value.visionEnabled) {
+                        app.visionCoordinatorOrNull()
+                    } else {
+                        null
+                    }
+                },
             ),
         )
         // Hydrate last 50 persisted messages so chat & context continue cleanly across restarts.
@@ -1113,6 +1121,9 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
                     )?.let { beepEv -> app.beepPlayer.play(beepEv) }
                 }
                 // Feed RAW live sensor weight (never frozen HOLD weight!) so vessel/object detection stays accurate!
+                if (app.settingsStore.settings.value.visionEnabled) {
+                    app.visionCoordinatorOrNull()?.onScaleReading(frame.weightGrams, frame.isStable, now)
+                }
                 if (app.recipeRunner.isRecipeActive()) {
                     app.recipeRunner.evaluateLive(frame.weightGrams, frame.temperatureCelsius, computedFlow, now)
                 }

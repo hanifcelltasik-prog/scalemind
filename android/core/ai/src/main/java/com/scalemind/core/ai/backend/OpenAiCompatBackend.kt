@@ -13,6 +13,7 @@ import com.scalemind.core.ai.contract.AgentState
 import com.scalemind.core.ai.contract.AgentTool
 import com.scalemind.core.ai.contract.ConnectionTestResult
 import com.scalemind.core.ai.contract.ConversationStyle
+import com.scalemind.core.ai.contract.ImageAttachment
 import com.scalemind.core.ai.contract.ListenMode
 import com.scalemind.core.ai.contract.LiveSessionDiagnostics
 import com.scalemind.core.ai.contract.OpenAiProviderPreset
@@ -84,6 +85,9 @@ class OpenAiCompatBackend(
 
     @Volatile
     private var pendingUserQuery: String = ""
+
+    @Volatile
+    private var pendingAttachments: List<ImageAttachment> = emptyList()
 
     private val historyLock = Any()
     private val conversationHistory = ArrayList<JSONObject>()
@@ -233,6 +237,10 @@ class OpenAiCompatBackend(
     }
 
     override suspend fun sendTextMessage(text: String) {
+        sendMultimodalMessage(text, emptyList())
+    }
+
+    override suspend fun sendMultimodalMessage(text: String, attachments: List<ImageAttachment>) {
         val cfg = activeConfig ?: run {
             _events.tryEmit(AgentEvent.Error("AI backend is not connected", kind = AgentErrorKind.INVALID_CONFIG))
             return
@@ -246,12 +254,18 @@ class OpenAiCompatBackend(
 
         resetToolRoundState()
         pendingUserQuery = cleaned
+        pendingAttachments = if (cfg.visionEnabled) attachments else emptyList()
         _events.tryEmit(AgentEvent.UserTranscript(cleaned, isFinal = true))
         synchronized(historyLock) {
+            // Keep history strictly text-only so base64 image payloads never bloat the 16-turn window.
             conversationHistory.add(JSONObject().put("role", "user").put("content", cleaned))
             trimHistoryLocked(maxTurns = if (cfg.lowTokenMode) LOW_TOKEN_HISTORY_TURNS else STANDARD_HISTORY_TURNS)
         }
-        executeChatRequest(cfg)
+        try {
+            executeChatRequest(cfg)
+        } finally {
+            pendingAttachments = emptyList()
+        }
     }
 
     override suspend fun injectSystemContext(contextNote: String) {
@@ -352,6 +366,28 @@ class OpenAiCompatBackend(
         _events.tryEmit(AgentEvent.StateChanged(if (readyFlag) AgentState.IDLE else AgentState.DISCONNECTED))
     }
 
+    private fun attachImagesToLastUserMessage(messages: JSONArray, attachments: List<ImageAttachment>) {
+        for (idx in messages.length() - 1 downTo 0) {
+            val obj = messages.optJSONObject(idx) ?: continue
+            if (obj.optString("role") != "user") continue
+            val textContent = obj.optString("content")
+            val parts = JSONArray().put(JSONObject().put("type", "text").put("text", textContent))
+            for (att in attachments.take(2)) {
+                val b64 = java.util.Base64.getEncoder().encodeToString(att.jpegBytes)
+                parts.put(
+                    JSONObject()
+                        .put("type", "image_url")
+                        .put(
+                            "image_url",
+                            JSONObject().put("url", "data:${att.mimeType};base64,$b64"),
+                        ),
+                )
+            }
+            messages.put(idx, JSONObject().put("role", "user").put("content", parts))
+            return
+        }
+    }
+
     override suspend fun disconnect() {
         readyFlag = false
         activeCall?.cancel()
@@ -375,6 +411,10 @@ class OpenAiCompatBackend(
         val requestModel = profile.normalizeModelForRequest(cfg.openAiModel)
         val endpoint = "${cfg.openAiBaseUrl.trimEnd('/')}/chat/completions"
         val messages = buildMessagesSnapshot(cfg)
+        val turnAttachments = pendingAttachments
+        if (cfg.visionEnabled && turnAttachments.isNotEmpty()) {
+            attachImagesToLastUserMessage(messages, turnAttachments)
+        }
         val recentContextText = synchronized(historyLock) {
             conversationHistory.takeLast(6).joinToString(" ") { msg ->
                 val c = msg.opt("content")
@@ -390,6 +430,7 @@ class OpenAiCompatBackend(
             activeCluster = cfg.activeClusterName,
             userQuery = pendingUserQuery,
             recentContextText = recentContextText,
+            visionEnabled = cfg.visionEnabled,
         )
         val registry = ScaleToolRegistry()
         registry.registerAll(activeTools.filterNot { ScaleToolRegistry.isBlockedName(it.name) })
@@ -616,7 +657,7 @@ class OpenAiCompatBackend(
     private fun emitDiagnostics(errorKind: AgentErrorKind = AgentErrorKind.NONE, errorHint: String? = null) {
         val cfg = activeConfig ?: return
         val preset = OpenAiProviderPreset.fromId(cfg.openAiPresetId)
-        val scoped = ToolScopeFilter.selectTools(activeTools, cfg.toolScopeMode, cfg.activeClusterName, pendingUserQuery)
+        val scoped = ToolScopeFilter.selectTools(activeTools, cfg.toolScopeMode, cfg.activeClusterName, pendingUserQuery, visionEnabled = cfg.visionEnabled)
         _events.tryEmit(
             AgentEvent.DiagnosticsUpdated(
                 LiveSessionDiagnostics(

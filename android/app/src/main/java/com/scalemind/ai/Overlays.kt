@@ -514,6 +514,12 @@ fun SettingsOverlayScreen(
                         }
                     }
 
+                    VisionSettingsSection(
+                        settings = settings,
+                        settingsStore = settingsStore,
+                        onVisionToggled = { onReconnectAgent() },
+                    )
+
                     SkeuoSectionCard {
                         Text(stringResource(R.string.settings_proactive_tts), style = SkeuoTypography.microLabel, color = colors.labelEngraved)
                         Spacer(Modifier.height(6.dp))

@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="vision_status_disabled">Vision disabled</string>
+    <string name="vision_status_idle">Vision idle</string>
+    <string name="vision_status_permission_required">Camera permission required</string>
+    <string name="vision_status_starting">Starting camera…</string>
+    <string name="vision_status_active">Vision active</string>
+    <string name="vision_status_model_fallback">Custom model invalid, reverted to default</string>
+    <string name="vision_status_camera_unavailable">Camera unavailable</string>
+    <string name="vision_error_file_too_large">Model file exceeds 100 MB limit</string>
+    <string name="vision_error_invalid_tensor">Model tensor shape or format is not supported</string>
+    <string name="vision_error_load_failed">Failed to load model file</string>
+</resources>

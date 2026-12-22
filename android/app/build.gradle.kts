@@ -78,6 +78,7 @@ dependencies {
     implementation(project(":core:scale-link"))
     implementation(project(":core:ui"))
     implementation(project(":core:ai"))
+    implementation(project(":core:vision"))
     implementation(project(":core:data"))
     implementation(project(":feature:assistant"))
     implementation(project(":feature:cockpit"))
