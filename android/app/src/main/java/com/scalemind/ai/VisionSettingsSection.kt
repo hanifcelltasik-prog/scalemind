@@ -42,6 +42,7 @@ fun VisionSettingsSection(
     settings: ScaleMindSettings,
     settingsStore: ScaleSettingsStore,
     onVisionToggled: (Boolean) -> Unit,
+    onOpenVisionStudio: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val app = context.applicationContext as ScaleMindApplication
@@ -197,6 +198,17 @@ fun VisionSettingsSection(
                 style = SkeuoTypography.body,
                 color = colors.lcdDigitPrimary,
             )
+            Spacer(Modifier.height(6.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                SkeuoTactileButton(
+                    label = stringResource(R.string.vision_studio_open_btn),
+                    onClick = onOpenVisionStudio,
+                    selected = false,
+                    accentColor = colors.ledEmeraldActive,
+                    modifier = Modifier.weight(1f),
+                    height = 38.dp,
+                )
+            }
             Spacer(Modifier.height(6.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
                 SkeuoTactileButton(

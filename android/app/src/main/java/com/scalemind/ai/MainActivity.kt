@@ -310,6 +310,7 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
     }
 
     var activeTab by rememberSaveable { mutableStateOf(MainTab.ASSISTANT) }
+    var showVisionStudio by rememberSaveable { mutableStateOf(false) }
     var showBt by rememberSaveable { mutableStateOf(false) }
     var showCal by rememberSaveable { mutableStateOf(false) }
     var showSettings by rememberSaveable { mutableStateOf(false) }
@@ -1608,10 +1609,14 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
                             {
                                 VisionMiniPreviewPanel(
                                     app = app,
+                                    rawWeightGrams = liveSnapshotRef.get().weightGrams,
                                     formattedWeight = formattedWeight,
                                     unitSymbol = unit.symbol,
                                     formattedTemp = formattedTemp,
                                     isScaleConnected = isConnected,
+                                    isScaleStable = isStable,
+                                    pausedForStudio = showVisionStudio,
+                                    onOpenStudio = { showVisionStudio = true },
                                 )
                             }
                         } else {
@@ -2294,8 +2299,7 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
                         visionTrainingSlot = {
                             VisionTrainingSection(
                                 app = app,
-                                liveWeightGrams = if (isConnected) liveSnapshotRef.get().weightGrams else null,
-                                isScaleConnected = isConnected,
+                                onOpenStudio = { showVisionStudio = true },
                             )
                         },
                         trainerStats = trainerStats,
@@ -2654,9 +2658,20 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
                 offlineVoices = offlineVoices,
                 onTestOfflineVoice = { app.agentController.previewOfflineTts() },
                 onRefreshOfflineVoices = { app.agentController.refreshOfflineVoices(forceApply = true) },
+                onOpenVisionStudio = { showVisionStudio = true },
                 onClose = { showSettings = false },
             )
         }
+    }
+
+    if (showVisionStudio) {
+        VisionStudioScreen(
+            app = app,
+            rawWeightGrams = liveSnapshotRef.get().weightGrams,
+            isScaleConnected = isConnected,
+            isScaleStable = isStable,
+            onClose = { showVisionStudio = false },
+        )
     }
 }
 

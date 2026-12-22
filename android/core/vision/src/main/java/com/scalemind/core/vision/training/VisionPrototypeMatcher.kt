@@ -2,7 +2,7 @@ package com.scalemind.core.vision.training
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.Color
+import android.graphics.BitmapFactory
 import com.scalemind.core.vision.contract.NormalizedBox
 import org.json.JSONArray
 import org.json.JSONObject
@@ -11,12 +11,36 @@ import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.sqrt
 
+enum class VisionMatchSensitivity(
+    val minSimilarity: Float,
+    val minMargin: Float,
+) {
+    STRICT(minSimilarity = 0.78f, minMargin = 0.08f),
+    BALANCED(minSimilarity = 0.68f, minMargin = 0.04f),
+    RELAXED(minSimilarity = 0.58f, minMargin = 0.02f),
+    ;
+
+    companion object {
+        fun fromName(raw: String?): VisionMatchSensitivity =
+            entries.firstOrNull { it.name.equals(raw?.trim(), ignoreCase = true) } ?: BALANCED
+    }
+}
+
+enum class MatchDecision {
+    MATCHED_HIGH,
+    MATCHED_BORDERLINE,
+    UNKNOWN_REJECTED,
+}
+
 data class VisionPrototypeSample(
     val id: String,
     val label: String,
     val category: String = "BUAH",
     val featureVector: FloatArray,
+    val embeddingType: String = VisionPrototypeMatcher.EMBEDDING_TYPE_HSV28,
     val typicalWeightGrams: Float? = null,
+    val qualityScore: Float = 1.0f,
+    val thumbnailPath: String? = null,
     val createdAtMs: Long = System.currentTimeMillis(),
 )
 
@@ -24,23 +48,34 @@ data class VisionPrototypeMatch(
     val label: String,
     val category: String,
     val similarity: Float,
+    val visualScore: Float,
+    val weightBonus: Float,
     val sampleCount: Int,
+    val decision: MatchDecision = MatchDecision.MATCHED_HIGH,
+)
+
+data class VisionMatchResult(
+    val topMatches: List<VisionPrototypeMatch>,
+    val decision: MatchDecision,
+    val margin: Float,
 )
 
 /**
- * Lightweight, 100% offline few-shot object recognizer (ideal for fruits like Apel, Pisang, Jeruk,
- * or custom kitchen/maker items). Uses a compact 28-dim HSV+shape signature + optional scale weight prior.
- * Pure Kotlin matching runs in < 2 ms with zero backpropagation or heavy NDK overhead.
+ * Lightweight, 100% offline few-shot object recognizer supporting:
+ * - Semantic 1024-D MobileNetV3-Small embeddings (preferred) AND 28-D HSV fallback
+ * - Outlier-resistant weighted multi-shot L2 centroids
+ * - Open-set unknown rejection (minimum similarity + top1-top2 margin)
+ * - Gaussian scale-weight late sensor fusion (using raw Float grams)
  */
 object VisionPrototypeMatcher {
+    const val EMBEDDING_TYPE_HSV28 = "HSV_28"
+    const val EMBEDDING_TYPE_MOBILENET_V3 = "MOBILENET_V3_1024"
+
     const val HUE_BINS = 12
     const val SAT_BINS = 6
     const val VAL_BINS = 6
     const val FEATURE_DIM = HUE_BINS + SAT_BINS + VAL_BINS + 4 // 28
 
-    /**
-     * Pure-JVM feature extraction from ARGB pixels so unit tests run without Android runtime.
-     */
     fun extractSignatureFromArgb(
         pixels: IntArray,
         width: Int,
@@ -78,7 +113,6 @@ object VisionPrototypeMatcher {
             val sBin = (s * SAT_BINS).toInt().coerceIn(0, SAT_BINS - 1)
             val vBin = (v * VAL_BINS).toInt().coerceIn(0, VAL_BINS - 1)
 
-            // Weight hue by saturation so neutral shadows/backgrounds don't dominate fruit colors.
             vec[hBin] += 0.2f + s * 0.8f
             vec[HUE_BINS + sBin] += 1f
             vec[HUE_BINS + SAT_BINS + vBin] += 1f
@@ -126,25 +160,26 @@ object VisionPrototypeMatcher {
         }
 
         val pixels = IntArray(targetW * targetH)
-        scaled.getPixels(pixels, 0, targetW, 0, 0, targetW, targetH)
-        if (scaled !== cropped && scaled !== bitmap) scaled.recycle()
-        if (cropped !== bitmap) cropped.recycle()
-
-        return extractSignatureFromArgb(
-            pixels = pixels,
-            width = targetW,
-            height = targetH,
-            areaRatio = c?.areaRatio ?: 1.0f,
-        )
+        return try {
+            scaled.getPixels(pixels, 0, targetW, 0, 0, targetW, targetH)
+            extractSignatureFromArgb(
+                pixels = pixels,
+                width = targetW,
+                height = targetH,
+                areaRatio = c?.areaRatio ?: 1.0f,
+            )
+        } finally {
+            if (scaled !== cropped && scaled !== bitmap) scaled.recycle()
+            if (cropped !== bitmap) cropped.recycle()
+        }
     }
 
     fun extractSignatureFromJpeg(jpegBytes: ByteArray): FloatArray? = runCatching {
-        val opts = android.graphics.BitmapFactory.Options().apply {
+        val opts = BitmapFactory.Options().apply {
             inSampleSize = 4
             inPreferredConfig = Bitmap.Config.ARGB_8888
         }
-        val bmp = android.graphics.BitmapFactory.decodeByteArray(jpegBytes, 0, jpegBytes.size, opts)
-            ?: return null
+        val bmp = BitmapFactory.decodeByteArray(jpegBytes, 0, jpegBytes.size, opts) ?: return null
         try {
             extractSignatureFromBitmap(bmp, null)
         } finally {
@@ -152,40 +187,135 @@ object VisionPrototypeMatcher {
         }
     }.getOrNull()
 
+    /**
+     * Evaluates query vector against compatible trained classes using:
+     * 1. Quality- & intra-class-consistency-weighted L2 centroid per class
+     * 2. Optional Gaussian scale-weight bonus (max +0.08) when live weight is valid
+     * 3. Threshold + top1-top2 margin gate for open-set unknown rejection
+     */
+    fun evaluateWithRejection(
+        queryVector: FloatArray,
+        embeddingType: String,
+        samples: List<VisionPrototypeSample>,
+        liveWeightGrams: Float? = null,
+        weightFusionEnabled: Boolean = true,
+        sensitivity: VisionMatchSensitivity = VisionMatchSensitivity.BALANCED,
+    ): VisionMatchResult {
+        val compatible = samples.filter {
+            it.embeddingType == embeddingType && it.featureVector.size == queryVector.size
+        }
+        if (compatible.isEmpty() || queryVector.isEmpty()) {
+            return VisionMatchResult(emptyList(), MatchDecision.UNKNOWN_REJECTED, 0f)
+        }
+
+        val normQuery = l2Normalize(queryVector)
+        val grouped = compatible.groupBy { it.label.trim().lowercase() }
+
+        val ranked = grouped.map { (_, classSamples) ->
+            val first = classSamples.first()
+            val centroid = computeWeightedCentroid(classSamples)
+            val visualScore = cosineSimilarity(normQuery, centroid)
+            val weightBonus = if (weightFusionEnabled && liveWeightGrams != null && liveWeightGrams > 1f) {
+                computeGaussianWeightBonus(liveWeightGrams, classSamples)
+            } else {
+                0f
+            }
+            val totalScore = (visualScore + weightBonus).coerceIn(0f, 1f)
+            VisionPrototypeMatch(
+                label = first.label,
+                category = first.category,
+                similarity = totalScore,
+                visualScore = visualScore,
+                weightBonus = weightBonus,
+                sampleCount = classSamples.size,
+            )
+        }.sortedByDescending { it.similarity }
+
+        val top1 = ranked.first()
+        val margin = if (ranked.size >= 2) (top1.similarity - ranked[1].similarity).coerceAtLeast(0f) else 1f
+        val decision = when {
+            top1.similarity < sensitivity.minSimilarity -> MatchDecision.UNKNOWN_REJECTED
+            ranked.size >= 2 && margin < sensitivity.minMargin -> MatchDecision.MATCHED_BORDERLINE
+            top1.similarity >= (sensitivity.minSimilarity + 0.08f).coerceAtMost(0.95f) -> MatchDecision.MATCHED_HIGH
+            else -> MatchDecision.MATCHED_BORDERLINE
+        }
+
+        val annotated = ranked.take(3).mapIndexed { index, item ->
+            item.copy(decision = if (index == 0) decision else MatchDecision.UNKNOWN_REJECTED)
+        }
+        return VisionMatchResult(
+            topMatches = annotated,
+            decision = decision,
+            margin = margin,
+        )
+    }
+
+    /**
+     * Backward-compatible convenience wrapper returning only accepted matches.
+     */
     fun match(
         queryVector: FloatArray,
         samples: List<VisionPrototypeSample>,
         liveWeightGrams: Float? = null,
         minSimilarity: Float = 0.68f,
+        embeddingType: String = EMBEDDING_TYPE_HSV28,
     ): List<VisionPrototypeMatch> {
-        if (samples.isEmpty() || queryVector.size != FEATURE_DIM) return emptyList()
-        val normQuery = l2Normalize(queryVector)
-        val grouped = samples.groupBy { it.label.trim().lowercase() }
+        val sens = when {
+            minSimilarity >= 0.76f -> VisionMatchSensitivity.STRICT
+            minSimilarity <= 0.60f -> VisionMatchSensitivity.RELAXED
+            else -> VisionMatchSensitivity.BALANCED
+        }
+        val result = evaluateWithRejection(
+            queryVector = queryVector,
+            embeddingType = embeddingType,
+            samples = samples,
+            liveWeightGrams = liveWeightGrams,
+            sensitivity = sens,
+        )
+        return if (result.decision == MatchDecision.UNKNOWN_REJECTED) {
+            emptyList()
+        } else {
+            result.topMatches.filter { it.similarity >= minSimilarity }
+        }
+    }
 
-        return grouped.mapNotNull { (_, labelSamples) ->
-            val first = labelSamples.first()
-            val bestScore = labelSamples.maxOf { sample ->
-                val cos = cosineSimilarity(normQuery, sample.featureVector)
-                val weightBonus = if (liveWeightGrams != null && liveWeightGrams > 1f && sample.typicalWeightGrams != null && sample.typicalWeightGrams > 1f) {
-                    val relDiff = abs(liveWeightGrams - sample.typicalWeightGrams) / maxOf(liveWeightGrams, sample.typicalWeightGrams)
-                    // Gentle bonus up to +0.08 when scale weight closely matches trained sample
-                    (0.08f * exp(-relDiff * 3.0)).toFloat()
-                } else {
-                    0f
-                }
-                (cos + weightBonus).coerceIn(0f, 1f)
-            }
-            if (bestScore >= minSimilarity) {
-                VisionPrototypeMatch(
-                    label = first.label,
-                    category = first.category,
-                    similarity = bestScore,
-                    sampleCount = labelSamples.size,
-                )
-            } else {
-                null
-            }
-        }.sortedByDescending { it.similarity }
+    fun computeWeightedCentroid(samples: List<VisionPrototypeSample>): FloatArray {
+        val dim = samples.first().featureVector.size
+        if (samples.size == 1) return l2Normalize(samples.first().featureVector)
+
+        // Step 1: initial quality-weighted mean
+        val initial = FloatArray(dim)
+        for (s in samples) {
+            val w = s.qualityScore.coerceIn(0.25f, 1.0f)
+            val norm = l2Normalize(s.featureVector)
+            for (i in 0 until dim) initial[i] += norm[i] * w
+        }
+        val meanInit = l2Normalize(initial)
+
+        // Step 2: down-weight outlier shots that disagree strongly with the class cluster
+        val refined = FloatArray(dim)
+        for (s in samples) {
+            val norm = l2Normalize(s.featureVector)
+            val consistency = cosineSimilarity(norm, meanInit).coerceIn(0.1f, 1.0f)
+            val w = s.qualityScore.coerceIn(0.25f, 1.0f) * consistency
+            for (i in 0 until dim) refined[i] += norm[i] * w
+        }
+        return l2Normalize(refined)
+    }
+
+    private fun computeGaussianWeightBonus(liveWeightG: Float, samples: List<VisionPrototypeSample>): Float {
+        val weights = samples.mapNotNull { it.typicalWeightGrams }.filter { it > 1f }
+        if (weights.isEmpty()) return 0f
+        val mean = weights.average().toFloat()
+        val std = if (weights.size >= 2) {
+            val variance = weights.sumOf { ((it - mean) * (it - mean)).toDouble() } / weights.size
+            sqrt(variance.toFloat()).coerceAtLeast(mean * 0.12f)
+        } else {
+            (mean * 0.20f).coerceAtLeast(5f)
+        }
+        val z = abs(liveWeightG - mean) / std
+        // Smooth Gaussian likelihood bonus up to +0.08
+        return (0.08f * exp(-(z * z) * 0.5)).toFloat()
     }
 
     fun cosineSimilarity(a: FloatArray, b: FloatArray): Float {
@@ -212,41 +342,58 @@ object VisionPrototypeMatcher {
 }
 
 /**
- * Tiny JSON file store for offline Vision prototypes (`filesDir/vision_models/vision_prototypes.json`).
- * Requires zero Room migration and zero background threads.
+ * Local JSON v2 store (`filesDir/vision_models/vision_prototypes.json`) + small 96px JPEG thumbnails
+ * in `filesDir/vision_models/thumbs/`. Backward-compatible with v1 records.
  */
 class VisionPrototypeStore(context: Context) {
-    private val file = File(File(context.applicationContext.filesDir, "vision_models").apply { mkdirs() }, "vision_prototypes.json")
+    private val modelsDir = File(context.applicationContext.filesDir, "vision_models").apply { mkdirs() }
+    private val thumbsDir = File(modelsDir, "thumbs").apply { mkdirs() }
+    private val file = File(modelsDir, "vision_prototypes.json")
 
     @Synchronized
     fun loadAll(): List<VisionPrototypeSample> {
         if (!file.exists()) return emptyList()
         return runCatching {
-            val arr = JSONArray(file.readText())
-            (0 until arr.length()).mapNotNull { i ->
-                val obj = arr.optJSONObject(i) ?: return@mapNotNull null
-                val vecArr = obj.optJSONArray("vec") ?: return@mapNotNull null
-                val vec = FloatArray(vecArr.length()) { idx -> vecArr.optDouble(idx, 0.0).toFloat() }
-                if (vec.size != VisionPrototypeMatcher.FEATURE_DIM) return@mapNotNull null
-                VisionPrototypeSample(
-                    id = obj.optString("id"),
-                    label = obj.optString("label"),
-                    category = obj.optString("category", "BUAH"),
-                    featureVector = vec,
-                    typicalWeightGrams = if (obj.has("weight_g") && !obj.isNull("weight_g")) {
-                        obj.optDouble("weight_g").toFloat()
-                    } else {
-                        null
-                    },
-                    createdAtMs = obj.optLong("created_at_ms", 0L),
-                )
+            val raw = file.readText().trim()
+            val arr = if (raw.startsWith("{")) {
+                JSONObject(raw).optJSONArray("samples") ?: JSONArray()
+            } else {
+                JSONArray(raw)
             }
+            parseSamplesArray(arr)
         }.getOrDefault(emptyList())
     }
 
     @Synchronized
+    fun saveThumbnail(sampleId: String, jpegBytes: ByteArray): String? = runCatching {
+        thumbsDir.mkdirs()
+        val dst = File(thumbsDir, "$sampleId.jpg")
+        dst.writeBytes(jpegBytes)
+        dst.absolutePath
+    }.getOrNull()
+
+    @Synchronized
     fun addSample(sample: VisionPrototypeSample): List<VisionPrototypeSample> {
-        val next = (loadAll() + sample).takeLast(MAX_SAMPLES)
+        val current = loadAll()
+        val combined = current + sample
+        val trimmed = if (combined.size > MAX_SAMPLES) {
+            val dropped = combined.take(combined.size - MAX_SAMPLES)
+            dropped.forEach { d -> d.thumbnailPath?.let { p -> runCatching { File(p).delete() } } }
+            combined.takeLast(MAX_SAMPLES)
+        } else {
+            combined
+        }
+        saveAll(trimmed)
+        return trimmed
+    }
+
+    @Synchronized
+    fun deleteById(sampleId: String): List<VisionPrototypeSample> {
+        val current = loadAll()
+        current.filter { it.id == sampleId }.forEach { s ->
+            s.thumbnailPath?.let { p -> runCatching { File(p).delete() } }
+        }
+        val next = current.filterNot { it.id == sampleId }
         saveAll(next)
         return next
     }
@@ -254,17 +401,75 @@ class VisionPrototypeStore(context: Context) {
     @Synchronized
     fun deleteByLabel(label: String): List<VisionPrototypeSample> {
         val target = label.trim().lowercase()
-        val next = loadAll().filterNot { it.label.trim().lowercase() == target }
+        val current = loadAll()
+        current.filter { it.label.trim().lowercase() == target }.forEach { s ->
+            s.thumbnailPath?.let { p -> runCatching { File(p).delete() } }
+        }
+        val next = current.filterNot { it.label.trim().lowercase() == target }
         saveAll(next)
         return next
     }
 
     @Synchronized
+    fun exportDatasetJson(): String {
+        val root = JSONObject()
+            .put("version", SCHEMA_VERSION)
+            .put("exported_at_ms", System.currentTimeMillis())
+            .put("samples", serializeSamples(loadAll()))
+        return root.toString()
+    }
+
+    @Synchronized
+    fun importDatasetJson(jsonText: String): Result<Int> = runCatching {
+        val trimmed = jsonText.trim()
+        val arr = if (trimmed.startsWith("{")) {
+            JSONObject(trimmed).optJSONArray("samples") ?: JSONArray()
+        } else {
+            JSONArray(trimmed)
+        }
+        val imported = parseSamplesArray(arr)
+        val merged = (loadAll() + imported).distinctBy { it.id }.takeLast(MAX_SAMPLES)
+        saveAll(merged)
+        imported.size
+    }
+
+    @Synchronized
     fun clearAll() {
+        runCatching { thumbsDir.deleteRecursively() }
         runCatching { file.delete() }
     }
 
-    private fun saveAll(list: List<VisionPrototypeSample>) {
+    private fun parseSamplesArray(arr: JSONArray): List<VisionPrototypeSample> =
+        (0 until arr.length()).mapNotNull { i ->
+            val obj = arr.optJSONObject(i) ?: return@mapNotNull null
+            val vecArr = obj.optJSONArray("vec") ?: return@mapNotNull null
+            val vec = FloatArray(vecArr.length()) { idx -> vecArr.optDouble(idx, 0.0).toFloat() }
+            if (vec.isEmpty()) return@mapNotNull null
+            val inferredType = if (obj.has("emb_type")) {
+                obj.optString("emb_type", VisionPrototypeMatcher.EMBEDDING_TYPE_HSV28)
+            } else if (vec.size == 1024) {
+                VisionPrototypeMatcher.EMBEDDING_TYPE_MOBILENET_V3
+            } else {
+                VisionPrototypeMatcher.EMBEDDING_TYPE_HSV28
+            }
+            VisionPrototypeSample(
+                id = obj.optString("id"),
+                label = obj.optString("label"),
+                category = obj.optString("category", "BUAH"),
+                featureVector = vec,
+                embeddingType = inferredType,
+                typicalWeightGrams = if (obj.has("weight_g") && !obj.isNull("weight_g")) {
+                    obj.optDouble("weight_g").toFloat()
+                } else {
+                    null
+                },
+                qualityScore = obj.optDouble("quality", 1.0).toFloat().coerceIn(0.1f, 1.0f),
+                thumbnailPath = obj.optString("thumb_path", "").takeIf { it.isNotBlank() && File(it).exists() },
+                createdAtMs = obj.optLong("created_at_ms", 0L),
+            )
+        }
+
+    private fun serializeSamples(list: List<VisionPrototypeSample>): JSONArray {
         val arr = JSONArray()
         for (s in list) {
             val vecArr = JSONArray()
@@ -273,17 +478,26 @@ class VisionPrototypeStore(context: Context) {
                 .put("id", s.id)
                 .put("label", s.label)
                 .put("category", s.category)
+                .put("emb_type", s.embeddingType)
+                .put("quality", s.qualityScore.toDouble())
                 .put("vec", vecArr)
                 .put("created_at_ms", s.createdAtMs)
-            if (s.typicalWeightGrams != null) {
-                obj.put("weight_g", s.typicalWeightGrams.toDouble())
-            }
+            if (s.typicalWeightGrams != null) obj.put("weight_g", s.typicalWeightGrams.toDouble())
+            if (s.thumbnailPath != null) obj.put("thumb_path", s.thumbnailPath)
             arr.put(obj)
         }
-        runCatching { file.writeText(arr.toString()) }
+        return arr
+    }
+
+    private fun saveAll(list: List<VisionPrototypeSample>) {
+        val root = JSONObject()
+            .put("version", SCHEMA_VERSION)
+            .put("samples", serializeSamples(list))
+        runCatching { file.writeText(root.toString()) }
     }
 
     companion object {
-        const val MAX_SAMPLES = 80
+        const val SCHEMA_VERSION = 2
+        const val MAX_SAMPLES = 120
     }
 }

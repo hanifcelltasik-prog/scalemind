@@ -2,12 +2,14 @@ package com.scalemind.core.vision
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Matrix
 import androidx.camera.view.PreviewView
 import androidx.lifecycle.LifecycleOwner
 import com.scalemind.core.vision.camera.CameraCaptureEngine
 import com.scalemind.core.vision.camera.CameraPort
 import com.scalemind.core.vision.camera.FrameCompressor
 import com.scalemind.core.vision.contract.ImageSnapshot
+import com.scalemind.core.vision.contract.NormalizedBox
 import com.scalemind.core.vision.contract.TriggerReason
 import com.scalemind.core.vision.contract.VisionBackendStatus
 import com.scalemind.core.vision.contract.VisionConfig
@@ -16,6 +18,11 @@ import com.scalemind.core.vision.contract.VisionModelSpec
 import com.scalemind.core.vision.detector.LiteRtObjectDetector
 import com.scalemind.core.vision.detector.VisionDetectorPort
 import com.scalemind.core.vision.model.VisionModelManager
+import com.scalemind.core.vision.training.FrameQualityAnalyzer
+import com.scalemind.core.vision.training.FrameQualityReport
+import com.scalemind.core.vision.training.MobileNetV3Embedder
+import com.scalemind.core.vision.training.VisionPrototypeMatcher
+import com.scalemind.core.vision.trigger.VisionTriggerController
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -24,6 +31,25 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+
+data class TrainingCaptureResult(
+    val embedding: FloatArray,
+    val embeddingType: String,
+    val thumbnailJpeg: ByteArray?,
+    val quality: FrameQualityReport,
+    val cropBox: NormalizedBox,
+)
+
+private class PendingCaptureRequest(
+    val cropTopObject: Boolean,
+    val deferred: CompletableDeferred<ImageSnapshot?>,
+)
+
+private class PendingTrainingRequest(
+    val roiBox: NormalizedBox,
+    val deferred: CompletableDeferred<TrainingCaptureResult?>,
+)
 
 /**
  * Single orchestrator for :core:vision enforcing strict Total Disable:
@@ -34,6 +60,7 @@ class VisionRuntimeCoordinator(
     private val modelManager: VisionModelManager,
     private val detectorFactory: () -> VisionDetectorPort,
     private val cameraFactory: () -> CameraPort,
+    private val embedderFactory: (() -> MobileNetV3Embedder)? = null,
     private val clockMs: () -> Long = { System.currentTimeMillis() },
     initialConfig: VisionConfig = VisionConfig(),
 ) {
@@ -44,11 +71,14 @@ class VisionRuntimeCoordinator(
         modelManager = VisionModelManager(context.applicationContext),
         detectorFactory = { LiteRtObjectDetector(context.applicationContext) },
         cameraFactory = { CameraCaptureEngine(context.applicationContext) },
+        embedderFactory = { MobileNetV3Embedder(context.applicationContext) },
         initialConfig = initialConfig,
     )
 
-    private val triggerController = com.scalemind.core.vision.trigger.VisionTriggerController(initialConfig)
+    private val triggerController = VisionTriggerController(initialConfig)
     private val isActiveFlag = AtomicBoolean(initialConfig.enabled)
+    private val pendingCaptureRef = AtomicReference<PendingCaptureRequest?>(null)
+    private val pendingTrainingRef = AtomicReference<PendingTrainingRequest?>(null)
 
     private val _config = MutableStateFlow(initialConfig)
     val config: StateFlow<VisionConfig> = _config.asStateFlow()
@@ -64,6 +94,15 @@ class VisionRuntimeCoordinator(
     private val _latestSnapshot = MutableStateFlow<ImageSnapshot?>(null)
     val latestSnapshot: StateFlow<ImageSnapshot?> = _latestSnapshot.asStateFlow()
 
+    private val _latestQuality = MutableStateFlow<FrameQualityReport?>(null)
+    val latestQuality: StateFlow<FrameQualityReport?> = _latestQuality.asStateFlow()
+
+    private val _latestEmbedding = MutableStateFlow<Pair<FloatArray, String>?>(null)
+    val latestEmbedding: StateFlow<Pair<FloatArray, String>?> = _latestEmbedding.asStateFlow()
+
+    private val _embedderReady = MutableStateFlow(false)
+    val embedderReady: StateFlow<Boolean> = _embedderReady.asStateFlow()
+
     val activeModelSpec: StateFlow<VisionModelSpec> = modelManager.activeModelSpec
     val lastFallbackReason: StateFlow<String?> = modelManager.lastFallbackReason
 
@@ -74,18 +113,20 @@ class VisionRuntimeCoordinator(
     private var detector: VisionDetectorPort? = null
 
     @Volatile
+    private var embedder: MobileNetV3Embedder? = null
+
+    @Volatile
     private var cameraPort: CameraPort? = null
 
     @Volatile
-    private var pendingCaptureDeferred: CompletableDeferred<ImageSnapshot?>? = null
+    private var liveEmbeddingRoi: NormalizedBox? = null
 
     @Volatile
-    private var pendingCropTopObject: Boolean = false
+    private var lastAnalyzedReason: TriggerReason? = null
 
     @Synchronized
     fun setEnabled(enabled: Boolean) {
-        val next = _config.value.copy(enabled = enabled)
-        updateConfig(next)
+        updateConfig(_config.value.copy(enabled = enabled))
     }
 
     @Synchronized
@@ -105,6 +146,10 @@ class VisionRuntimeCoordinator(
         if (!wasEnabled) {
             _status.value = VisionBackendStatus.IDLE
         }
+    }
+
+    fun setLiveEmbeddingRoi(roi: NormalizedBox?) {
+        liveEmbeddingRoi = roi?.clamped()
     }
 
     fun onPermissionMissing() {
@@ -132,7 +177,23 @@ class VisionRuntimeCoordinator(
             lifecycleOwner = lifecycleOwner,
             previewView = previewView,
             executor = exec,
-            onFrame = { bmp, rotDeg -> handleFrame(bmp, rotDeg) },
+            shouldAnalyze = { nowMs ->
+                if (!isActiveFlag.get()) {
+                    false
+                } else if (pendingTrainingRef.get() != null || pendingCaptureRef.get() != null) {
+                    lastAnalyzedReason = TriggerReason.MANUAL_CAPTURE
+                    true
+                } else {
+                    val reason = triggerController.evaluateFrameGate(nowMs)
+                    lastAnalyzedReason = reason
+                    reason != null
+                }
+            },
+            onFrame = { bmp, rotDeg, nowMs ->
+                val reason = lastAnalyzedReason ?: TriggerReason.LIVE_THROTTLED
+                lastAnalyzedReason = null
+                handleFrameWithReason(bmp, rotDeg, reason, nowMs)
+            },
             onError = { err ->
                 if (!isActiveFlag.get()) return@bind
                 if (err is OutOfMemoryError) {
@@ -146,6 +207,7 @@ class VisionRuntimeCoordinator(
 
     @Synchronized
     fun detachUiSurface() {
+        liveEmbeddingRoi = null
         runCatching { cameraPort?.unbind() }
         if (isActiveFlag.get()) {
             _status.value = VisionBackendStatus.IDLE
@@ -164,20 +226,37 @@ class VisionRuntimeCoordinator(
         timeoutMs: Long = 2_500L,
     ): ImageSnapshot? {
         if (!isActiveFlag.get()) return null
-        val deferred = CompletableDeferred<ImageSnapshot?>()
-        pendingCropTopObject = cropTopObject
-        pendingCaptureDeferred?.cancel()
-        pendingCaptureDeferred = deferred
+        val req = PendingCaptureRequest(
+            cropTopObject = cropTopObject,
+            deferred = CompletableDeferred(),
+        )
+        pendingCaptureRef.getAndSet(req)?.deferred?.cancel()
         triggerController.requestToolCapture()
 
-        val fresh = withTimeoutOrNull(timeoutMs) { deferred.await() }
-        if (pendingCaptureDeferred === deferred) pendingCaptureDeferred = null
+        val fresh = withTimeoutOrNull(timeoutMs) { req.deferred.await() }
+        pendingCaptureRef.compareAndSet(req, null)
         return fresh ?: _latestSnapshot.value
+    }
+
+    suspend fun captureTrainingSample(
+        roiBox: NormalizedBox = DEFAULT_CENTER_RETICLE,
+        timeoutMs: Long = 2_500L,
+    ): TrainingCaptureResult? {
+        if (!isActiveFlag.get()) return null
+        val req = PendingTrainingRequest(
+            roiBox = roiBox.clamped(),
+            deferred = CompletableDeferred(),
+        )
+        pendingTrainingRef.getAndSet(req)?.deferred?.cancel()
+        val result = withTimeoutOrNull(timeoutMs) { req.deferred.await() }
+        pendingTrainingRef.compareAndSet(req, null)
+        return result
     }
 
     fun requestManualCapture(cropTopObject: Boolean = false) {
         if (!isActiveFlag.get()) return
-        pendingCropTopObject = cropTopObject
+        val req = PendingCaptureRequest(cropTopObject, CompletableDeferred())
+        pendingCaptureRef.getAndSet(req)?.deferred?.cancel()
         triggerController.requestManualCapture()
     }
 
@@ -196,12 +275,63 @@ class VisionRuntimeCoordinator(
     fun handleFrame(bitmap: Bitmap, rotationDegrees: Int, nowMs: Long = clockMs()) {
         if (!isActiveFlag.get()) return
         val reason = triggerController.evaluateFrameGate(nowMs) ?: return
+        handleFrameWithReason(bitmap, rotationDegrees, reason, nowMs)
+    }
+
+    private fun handleFrameWithReason(
+        rawBitmap: Bitmap,
+        rotationDegrees: Int,
+        reason: TriggerReason,
+        nowMs: Long,
+    ) {
+        if (!isActiveFlag.get()) return
         val cfg = _config.value
+        var upright: Bitmap? = null
 
         try {
+            // Rotate ONCE into an upright bitmap so detector boxes, embedder ROI, and JPEG match PreviewView
+            val frame = if (rotationDegrees % 360 != 0) {
+                val matrix = Matrix().apply { postRotate(rotationDegrees.toFloat()) }
+                Bitmap.createBitmap(rawBitmap, 0, 0, rawBitmap.width, rawBitmap.height, matrix, true)
+                    .also { upright = it }
+            } else {
+                rawBitmap
+            }
+
+            // Update frame quality when live training ROI is active or capturing training sample
+            val trainReq = pendingTrainingRef.getAndSet(null)
+            val needsQuality = liveEmbeddingRoi != null || trainReq != null
+            val quality = if (needsQuality) {
+                FrameQualityAnalyzer.analyzeBitmap(frame).also { _latestQuality.value = it }
+            } else {
+                null
+            }
+
+            // Handle one-shot training sample capture (uses semantic MobileNetV3 embedding if loaded)
+            if (trainReq != null && isActiveFlag.get()) {
+                val vecPair = computeEmbeddingPair(frame, trainReq.roiBox)
+                val thumb = FrameCompressor.compressBitmapToJpeg(
+                    source = frame,
+                    rotationDegrees = 0,
+                    maxDimensionPx = 96,
+                    jpegQuality = 72,
+                    cropBox = trainReq.roiBox,
+                )?.first
+                trainReq.deferred.complete(
+                    TrainingCaptureResult(
+                        embedding = vecPair.first,
+                        embeddingType = vecPair.second,
+                        thumbnailJpeg = thumb,
+                        quality = quality ?: FrameQualityAnalyzer.analyzeBitmap(frame),
+                        cropBox = trainReq.roiBox,
+                    ),
+                )
+            }
+
+            // Run object detector on the upright frame
             val det = detector
             val snapshot = det?.detect(
-                bitmap = bitmap,
+                bitmap = frame,
                 triggerReason = reason,
                 minConfidence = cfg.minConfidence,
                 maxDetections = cfg.maxDetections,
@@ -214,19 +344,28 @@ class VisionRuntimeCoordinator(
                 }
             }
 
-            val wantsJpeg = reason == TriggerReason.SCALE_STABLE_CHANGE ||
+            // Compute live semantic embedding when Vision Studio Uji/Sandbox is active
+            val roi = liveEmbeddingRoi
+            if (roi != null && isActiveFlag.get()) {
+                val targetBox = snapshot?.objects?.maxByOrNull { it.confidence }?.box ?: roi
+                _latestEmbedding.value = computeEmbeddingPair(frame, targetBox)
+            }
+
+            // Handle one-shot JPEG capture request
+            val capReq = pendingCaptureRef.getAndSet(null)
+            val wantsJpeg = capReq != null ||
+                reason == TriggerReason.SCALE_STABLE_CHANGE ||
                 reason == TriggerReason.MANUAL_CAPTURE ||
                 reason == TriggerReason.AI_TOOL_REQUEST
             if (wantsJpeg && isActiveFlag.get()) {
-                val cropBox = if (pendingCropTopObject) {
+                val cropBox = if (capReq?.cropTopObject == true) {
                     snapshot?.objects?.maxByOrNull { it.confidence }?.box
                 } else {
                     null
                 }
-                pendingCropTopObject = false
                 val compressed = FrameCompressor.compressBitmapToJpeg(
-                    source = bitmap,
-                    rotationDegrees = rotationDegrees,
+                    source = frame,
+                    rotationDegrees = 0,
                     maxDimensionPx = cfg.maxSnapshotDimensionPx,
                     jpegQuality = cfg.jpegQuality,
                     cropBox = cropBox,
@@ -241,20 +380,41 @@ class VisionRuntimeCoordinator(
                         croppedToTopObject = cropBox != null,
                     )
                     _latestSnapshot.value = img
-                    pendingCaptureDeferred?.complete(img)
+                    capReq?.deferred?.complete(img)
                 } else {
-                    pendingCaptureDeferred?.complete(null)
+                    capReq?.deferred?.complete(null)
                 }
             }
         } catch (_: OutOfMemoryError) {
             _latestSnapshot.value = null
-            pendingCaptureDeferred?.complete(null)
+            pendingCaptureRef.getAndSet(null)?.deferred?.complete(null)
+            pendingTrainingRef.getAndSet(null)?.deferred?.complete(null)
         } catch (t: Throwable) {
             if (!isActiveFlag.get()) return
-            modelManager.rollbackToDefault(t.message ?: "Detector runtime error")
-            _status.value = VisionBackendStatus.MODEL_ERROR_FALLBACK
-            pendingCaptureDeferred?.complete(null)
+            // Only rollback custom models; never falsely report fallback for the bundled default.
+            if (!modelManager.activeModelSpec.value.isBundled) {
+                modelManager.rollbackToDefault(t.message ?: "Detector runtime error")
+                _status.value = VisionBackendStatus.MODEL_ERROR_FALLBACK
+            }
+            pendingCaptureRef.getAndSet(null)?.deferred?.complete(null)
+            pendingTrainingRef.getAndSet(null)?.deferred?.complete(null)
+        } finally {
+            if (upright != null && upright !== rawBitmap && !upright!!.isRecycled) {
+                upright!!.recycle()
+            }
         }
+    }
+
+    private fun computeEmbeddingPair(frame: Bitmap, roiBox: NormalizedBox): Pair<FloatArray, String> {
+        val emb = embedder
+        if (emb != null && emb.isLoaded) {
+            val vec = emb.embed(frame, roiBox)
+            if (vec != null && vec.isNotEmpty()) {
+                return vec to VisionPrototypeMatcher.EMBEDDING_TYPE_MOBILENET_V3
+            }
+        }
+        val fallback = VisionPrototypeMatcher.extractSignatureFromBitmap(frame, roiBox)
+        return fallback to VisionPrototypeMatcher.EMBEDDING_TYPE_HSV28
     }
 
     private fun ensureExecutorLocked(): ExecutorService {
@@ -271,6 +431,19 @@ class VisionRuntimeCoordinator(
     private fun ensureDetectorLoadedAsync(exec: ExecutorService, spec: VisionModelSpec) {
         exec.execute {
             if (!isActiveFlag.get()) return@execute
+            // Load semantic embedder once (MobileNetV3-Small Float32 XNNPACK)
+            if (embedderFactory != null && embedder == null) {
+                val e = embedderFactory.invoke()
+                val ok = e.load()
+                if (ok && isActiveFlag.get()) {
+                    embedder = e
+                    _embedderReady.value = true
+                } else {
+                    e.close()
+                    _embedderReady.value = false
+                }
+            }
+
             val det = detector ?: detectorFactory().also { detector = it }
             val result = det.load(spec)
             if (result.isSuccess) {
@@ -289,7 +462,6 @@ class VisionRuntimeCoordinator(
                         }
                     }
                 } else if (isActiveFlag.get()) {
-                    // Graceful cloud-only fallback when bundled asset is missing/unreadable
                     _status.value = VisionBackendStatus.IDLE
                 }
             }
@@ -297,27 +469,44 @@ class VisionRuntimeCoordinator(
     }
 
     private fun teardownLocked() {
-        pendingCaptureDeferred?.cancel()
-        pendingCaptureDeferred = null
-        pendingCropTopObject = false
+        pendingCaptureRef.getAndSet(null)?.deferred?.cancel()
+        pendingTrainingRef.getAndSet(null)?.deferred?.cancel()
+        liveEmbeddingRoi = null
+        lastAnalyzedReason = null
 
         runCatching { cameraPort?.unbind() }
         cameraPort = null
 
         val detToClose = detector
         detector = null
+        val embToClose = embedder
+        embedder = null
+        _embedderReady.value = false
+
         val execToStop = executor
         executor = null
 
         if (execToStop != null && !execToStop.isShutdown) {
-            runCatching { execToStop.execute { runCatching { detToClose?.close() } } }
+            runCatching {
+                execToStop.execute {
+                    runCatching { detToClose?.close() }
+                    runCatching { embToClose?.close() }
+                }
+            }
             runCatching { execToStop.shutdownNow() }
         } else {
             runCatching { detToClose?.close() }
+            runCatching { embToClose?.close() }
         }
 
         _latestDetection.value = null
         _latestSnapshot.value = null
+        _latestQuality.value = null
+        _latestEmbedding.value = null
         triggerController.reset()
+    }
+
+    companion object {
+        val DEFAULT_CENTER_RETICLE = NormalizedBox(0.18f, 0.14f, 0.82f, 0.86f)
     }
 }

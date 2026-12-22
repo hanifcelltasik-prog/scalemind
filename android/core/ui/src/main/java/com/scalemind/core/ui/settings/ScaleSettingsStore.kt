@@ -83,6 +83,8 @@ data class ScaleMindSettings(
     val visionDeltaGrams: Float = 5.0f,
     val visionCooldownMs: Long = 1800L,
     val visionMaxSnapshotDimPx: Int = 640, // 512 | 640 | 768
+    val visionMatchSensitivity: String = "BALANCED", // STRICT | BALANCED | RELAXED
+    val visionWeightFusionEnabled: Boolean = true,
 ) {
     fun presetBaseUrl(presetId: String, defaultBaseUrl: String = ""): String {
         val norm = presetId.trim().uppercase(Locale.US)
@@ -469,6 +471,18 @@ class ScaleSettingsStore(context: Context) {
         update({ it.copy(visionMaxSnapshotDimPx = safe) }) { putInt(KEY_VISION_MAX_DIM, safe) }
     }
 
+    fun setVisionMatchSensitivity(value: String) {
+        update({ it.copy(visionMatchSensitivity = value) }) {
+            putString(KEY_VISION_SENSITIVITY, value)
+        }
+    }
+
+    fun setVisionWeightFusionEnabled(enabled: Boolean) {
+        update({ it.copy(visionWeightFusionEnabled = enabled) }) {
+            putBoolean(KEY_VISION_WEIGHT_FUSION, enabled)
+        }
+    }
+
     fun saveCalibrationSnapshot(
         timestampMs: Long = System.currentTimeMillis(),
         scaleFactor: Float? = null,
@@ -616,6 +630,8 @@ class ScaleSettingsStore(context: Context) {
             visionDeltaGrams = prefs.getFloat(KEY_VISION_DELTA_G, 5.0f).coerceIn(1.0f, 100.0f),
             visionCooldownMs = prefs.getLong(KEY_VISION_COOLDOWN_MS, 1800L).coerceIn(500L, 10_000L),
             visionMaxSnapshotDimPx = prefs.getInt(KEY_VISION_MAX_DIM, 640).let { if (it in setOf(512, 640, 768)) it else 640 },
+            visionMatchSensitivity = prefs.getString(KEY_VISION_SENSITIVITY, "BALANCED") ?: "BALANCED",
+            visionWeightFusionEnabled = prefs.getBoolean(KEY_VISION_WEIGHT_FUSION, true),
         )
     }
 
@@ -686,6 +702,8 @@ class ScaleSettingsStore(context: Context) {
         private const val KEY_VISION_DELTA_G = "vision_delta_grams"
         private const val KEY_VISION_COOLDOWN_MS = "vision_cooldown_ms"
         private const val KEY_VISION_MAX_DIM = "vision_max_snapshot_dim_px"
+        private const val KEY_VISION_SENSITIVITY = "vision_match_sensitivity"
+        private const val KEY_VISION_WEIGHT_FUSION = "vision_weight_fusion_enabled"
     }
 }
 

@@ -46,6 +46,8 @@ import com.scalemind.core.ui.vision.VisionBoundingBoxOverlay
 import com.scalemind.core.ui.vision.VisionOverlayBox
 import com.scalemind.core.vision.contract.VisionBackendStatus
 import com.scalemind.core.vision.contract.VisionTriggerMode
+import com.scalemind.core.vision.training.MatchDecision
+import com.scalemind.core.vision.training.VisionMatchSensitivity
 import com.scalemind.core.vision.training.VisionPrototypeMatcher
 import com.scalemind.core.vision.training.VisionPrototypeStore
 import kotlinx.coroutines.Dispatchers
@@ -61,10 +63,14 @@ import java.util.Locale
 @Composable
 fun VisionMiniPreviewPanel(
     app: ScaleMindApplication,
+    rawWeightGrams: Float,
     formattedWeight: String,
     unitSymbol: String,
     formattedTemp: String?,
     isScaleConnected: Boolean,
+    isScaleStable: Boolean,
+    pausedForStudio: Boolean = false,
+    onOpenStudio: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -93,8 +99,8 @@ fun VisionMiniPreviewPanel(
         }
     }
 
-    DisposableEffect(lifecycleOwner, expanded, hasCameraPermission, settings.visionEnabled) {
-        if (settings.visionEnabled && expanded) {
+    DisposableEffect(lifecycleOwner, expanded, hasCameraPermission, settings.visionEnabled, pausedForStudio) {
+        if (settings.visionEnabled && expanded && !pausedForStudio) {
             if (hasCameraPermission) {
                 app.syncVisionConfigFromSettings()
                 coordinator.attachUiSurface(lifecycleOwner, previewView)
@@ -150,13 +156,21 @@ fun VisionMiniPreviewPanel(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            SkeuoTactileButton(
-                label = if (expanded) stringResource(R.string.vision_panel_hide) else stringResource(R.string.vision_panel_show),
-                onClick = { expanded = !expanded },
-                selected = expanded,
-                accentColor = colors.accentCyan,
-                height = 32.dp,
-            )
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                SkeuoTactileButton(
+                    label = stringResource(R.string.vision_studio_short_btn),
+                    onClick = onOpenStudio,
+                    accentColor = colors.ledEmeraldActive,
+                    height = 32.dp,
+                )
+                SkeuoTactileButton(
+                    label = if (expanded) stringResource(R.string.vision_panel_hide) else stringResource(R.string.vision_panel_show),
+                    onClick = { expanded = !expanded },
+                    selected = expanded,
+                    accentColor = colors.accentCyan,
+                    height = 32.dp,
+                )
+            }
         }
 
         if (expanded) {
@@ -232,31 +246,36 @@ fun VisionMiniPreviewPanel(
                             try {
                                 val snap = coordinator.captureFreshSnapshot(cropTopObject = false, timeoutMs = 2_500L)
                                 val detSummary = coordinator.latestContextSummary() ?: "none"
-                                val liveWeightG = formattedWeight.replace(",", ".").toFloatOrNull()
-                                val protoMatches = if (snap != null) {
-                                    withContext(Dispatchers.Default) {
-                                        val store = VisionPrototypeStore(context.applicationContext)
-                                        val samples = store.loadAll()
-                                        val sig = VisionPrototypeMatcher.extractSignatureFromJpeg(snap.jpegBytes)
-                                        if (sig != null && samples.isNotEmpty()) {
-                                            VisionPrototypeMatcher.match(
-                                                queryVector = sig,
-                                                samples = samples,
-                                                liveWeightGrams = if (isScaleConnected) liveWeightG else null,
-                                            )
-                                        } else {
-                                            emptyList()
+                                val sens = VisionMatchSensitivity.fromName(settings.visionMatchSensitivity)
+                                val protoRes = withContext(Dispatchers.Default) {
+                                    val store = VisionPrototypeStore(context.applicationContext)
+                                    val samples = store.loadAll()
+                                    val embPair = coordinator.latestEmbedding.value
+                                        ?: snap?.let {
+                                            VisionPrototypeMatcher.extractSignatureFromJpeg(it.jpegBytes)?.let { v ->
+                                                v to VisionPrototypeMatcher.EMBEDDING_TYPE_HSV28
+                                            }
                                         }
+                                    if (embPair != null && samples.isNotEmpty()) {
+                                        VisionPrototypeMatcher.evaluateWithRejection(
+                                            queryVector = embPair.first,
+                                            embeddingType = embPair.second,
+                                            samples = samples,
+                                            liveWeightGrams = if (isScaleConnected && rawWeightGrams > 1f) rawWeightGrams else null,
+                                            weightFusionEnabled = settings.visionWeightFusionEnabled,
+                                            sensitivity = sens,
+                                        )
+                                    } else {
+                                        null
                                     }
+                                }
+                                val acceptedProtos = if (protoRes != null && protoRes.decision != MatchDecision.UNKNOWN_REJECTED) {
+                                    protoRes.topMatches.take(2)
                                 } else {
                                     emptyList()
                                 }
-                                val protoText = if (protoMatches.isNotEmpty()) {
-                                    protoMatches.take(2).joinToString(", ") {
-                                        "${it.label} (${(it.similarity * 100f).toInt()}%)"
-                                    }
-                                } else {
-                                    ""
+                                val protoText = acceptedProtos.joinToString(", ") {
+                                    "${it.label} (${(it.similarity * 100f).toInt()}%)"
                                 }
                                 val isOffline = app.agentController.backendType.value == AgentBackendType.OFFLINE_LOCAL
                                 val isId = DynamicLocaleManager.isIndonesian()

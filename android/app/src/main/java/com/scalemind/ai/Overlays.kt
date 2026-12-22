@@ -90,6 +90,7 @@ fun SettingsOverlayScreen(
     offlineVoices: List<OfflineVoiceOption> = emptyList(),
     onTestOfflineVoice: () -> Unit = {},
     onRefreshOfflineVoices: () -> Unit = {},
+    onOpenVisionStudio: () -> Unit = {},
     onClose: () -> Unit,
 ) {
     val colors = LocalSkeuoColors.current
@@ -518,6 +519,10 @@ fun SettingsOverlayScreen(
                         settings = settings,
                         settingsStore = settingsStore,
                         onVisionToggled = { onReconnectAgent() },
+                        onOpenVisionStudio = {
+                            onClose()
+                            onOpenVisionStudio()
+                        },
                     )
 
                     SkeuoSectionCard {
