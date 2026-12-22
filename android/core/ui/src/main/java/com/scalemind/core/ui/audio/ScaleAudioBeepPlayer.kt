@@ -119,6 +119,14 @@ class ScaleAudioBeepPlayer(context: Context) {
                 ToneSegment.silence(45),
                 ToneSegment(1760.0, 100, 0.48),
             )
+            ScaleBeepEvent.LINK_CONNECTED -> listOf(
+                ToneSegment(880.0, 65, 0.28),
+                ToneSegment.silence(30),
+                ToneSegment(1320.0, 90, 0.30),
+            )
+            ScaleBeepEvent.STREAM_STALE -> listOf(
+                ToneSegment(587.0, 95, 0.28),
+            )
             ScaleBeepEvent.LINK_LOST -> listOf(
                 ToneSegment(660.0, 115, 0.40),
                 ToneSegment.silence(45),

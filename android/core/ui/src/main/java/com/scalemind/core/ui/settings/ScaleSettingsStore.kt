@@ -68,6 +68,15 @@ data class ScaleMindSettings(
     val lastBtName: String = "",
     val lastBtMode: String = "",
     val autoConnectLastScale: Boolean = false,
+    // Time & Timezone settings
+    val timeZoneMode: String = "AUTO_DEVICE", // AUTO_DEVICE | WIB | WITA | WIT | UTC | MANUAL_OFFSET
+    val timeManualOffsetMinutes: Int = 420,
+    val timeUse24Hour: Boolean = true,
+    val timeShowSeconds: Boolean = false,
+    val headerClockMode: String = "DATE_TIME", // OFF | TIME_ONLY | DATE_TIME
+    // Smart Connection Notifications
+    val connectionAlertsEnabled: Boolean = true,
+    val connectionAlertsTtsEnabled: Boolean = false,
 ) {
     fun presetBaseUrl(presetId: String, defaultBaseUrl: String = ""): String {
         val norm = presetId.trim().uppercase(Locale.US)
@@ -384,6 +393,51 @@ class ScaleSettingsStore(context: Context) {
             putBoolean(KEY_AUTO_CONNECT_LAST, enabled)
         }
 
+    fun setTimeZoneMode(mode: String) {
+        val norm = mode.trim().uppercase(Locale.US)
+        update({ it.copy(timeZoneMode = norm) }) {
+            putString(KEY_TIME_ZONE_MODE, norm)
+        }
+    }
+
+    fun setTimeManualOffsetMinutes(minutes: Int) {
+        val clamped = minutes.coerceIn(-720, 840)
+        update({ it.copy(timeManualOffsetMinutes = clamped) }) {
+            putInt(KEY_TIME_MANUAL_OFFSET, clamped)
+        }
+    }
+
+    fun setTimeUse24Hour(enabled: Boolean) =
+        update({ it.copy(timeUse24Hour = enabled) }) {
+            putBoolean(KEY_TIME_24H, enabled)
+        }
+
+    fun setTimeShowSeconds(enabled: Boolean) =
+        update({ it.copy(timeShowSeconds = enabled) }) {
+            putBoolean(KEY_TIME_SECONDS, enabled)
+        }
+
+    fun setHeaderClockMode(mode: String) {
+        val norm = when (mode.trim().uppercase(Locale.US)) {
+            "OFF" -> "OFF"
+            "TIME_ONLY" -> "TIME_ONLY"
+            else -> "DATE_TIME"
+        }
+        update({ it.copy(headerClockMode = norm) }) {
+            putString(KEY_HEADER_CLOCK_MODE, norm)
+        }
+    }
+
+    fun setConnectionAlertsEnabled(enabled: Boolean) =
+        update({ it.copy(connectionAlertsEnabled = enabled) }) {
+            putBoolean(KEY_CONN_ALERTS_ENABLED, enabled)
+        }
+
+    fun setConnectionAlertsTtsEnabled(enabled: Boolean) =
+        update({ it.copy(connectionAlertsTtsEnabled = enabled) }) {
+            putBoolean(KEY_CONN_ALERTS_TTS, enabled)
+        }
+
     fun saveCalibrationSnapshot(
         timestampMs: Long = System.currentTimeMillis(),
         scaleFactor: Float? = null,
@@ -519,6 +573,13 @@ class ScaleSettingsStore(context: Context) {
             lastBtName = prefs.getString(KEY_LAST_BT_NAME, "") ?: "",
             lastBtMode = prefs.getString(KEY_LAST_BT_MODE, "") ?: "",
             autoConnectLastScale = prefs.getBoolean(KEY_AUTO_CONNECT_LAST, false),
+            timeZoneMode = prefs.getString(KEY_TIME_ZONE_MODE, "AUTO_DEVICE") ?: "AUTO_DEVICE",
+            timeManualOffsetMinutes = prefs.getInt(KEY_TIME_MANUAL_OFFSET, 420).coerceIn(-720, 840),
+            timeUse24Hour = prefs.getBoolean(KEY_TIME_24H, true),
+            timeShowSeconds = prefs.getBoolean(KEY_TIME_SECONDS, false),
+            headerClockMode = prefs.getString(KEY_HEADER_CLOCK_MODE, "DATE_TIME") ?: "DATE_TIME",
+            connectionAlertsEnabled = prefs.getBoolean(KEY_CONN_ALERTS_ENABLED, true),
+            connectionAlertsTtsEnabled = prefs.getBoolean(KEY_CONN_ALERTS_TTS, false),
         )
     }
 
@@ -577,6 +638,13 @@ class ScaleSettingsStore(context: Context) {
         private const val KEY_LAST_BT_NAME = "last_bt_name"
         private const val KEY_LAST_BT_MODE = "last_bt_mode"
         private const val KEY_AUTO_CONNECT_LAST = "auto_connect_last_scale"
+        private const val KEY_TIME_ZONE_MODE = "time_zone_mode"
+        private const val KEY_TIME_MANUAL_OFFSET = "time_manual_offset_min"
+        private const val KEY_TIME_24H = "time_use_24h"
+        private const val KEY_TIME_SECONDS = "time_show_seconds"
+        private const val KEY_HEADER_CLOCK_MODE = "header_clock_mode"
+        private const val KEY_CONN_ALERTS_ENABLED = "connection_alerts_enabled"
+        private const val KEY_CONN_ALERTS_TTS = "connection_alerts_tts"
     }
 }
 

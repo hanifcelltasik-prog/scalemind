@@ -60,9 +60,15 @@ object AgentContextBuilder {
         activeContainer: ContainerProfileInfo? = null,
         topPrices: List<ItemPriceInfo> = emptyList(),
         activeRecipeSummary: String? = null,
+        localTimeAnchor: String? = null,
     ): String {
         val isId = languageTag == "id" || languageTag == "in"
         val sections = mutableListOf<String>()
+
+        if (!localTimeAnchor.isNullOrBlank()) {
+            val header = if (isId) "[WAKTU LOKAL]" else "[LOCAL TIME]"
+            sections.add("$header ${localTimeAnchor.trim()}")
+        }
 
         if (activeContainer != null) {
             val header = if (isId) "[WADAH AKTIF]" else "[ACTIVE CONTAINER]"

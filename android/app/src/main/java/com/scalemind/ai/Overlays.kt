@@ -5,6 +5,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -15,10 +17,12 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -44,6 +48,7 @@ import com.scalemind.core.ai.contract.TokenUsageStats
 import com.scalemind.core.ai.security.AgentCredentialStore
 import com.scalemind.core.ai.vendor.ModelCatalogCache
 import com.scalemind.core.scalelink.protocol.ScaleCommand
+import com.scalemind.core.ui.components.SkeuoChip
 import com.scalemind.core.ui.components.SkeuoIconButton
 import com.scalemind.core.ui.components.SkeuoSectionCard
 import com.scalemind.core.ui.components.SkeuoSegmentedBar
@@ -55,7 +60,14 @@ import com.scalemind.core.ui.settings.ScaleSettingsStore
 import com.scalemind.core.ui.theme.InstrumentThemeMode
 import com.scalemind.core.ui.theme.LocalSkeuoColors
 import com.scalemind.core.ui.theme.SkeuoTypography
+import com.scalemind.core.ui.time.AppTimeConfig
+import com.scalemind.core.ui.time.AppTimeManager
+import com.scalemind.core.ui.time.HeaderClockMode
+import com.scalemind.core.ui.time.TimeZoneMode
+import kotlinx.coroutines.delay
+import java.util.Locale
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsOverlayScreen(
     settings: ScaleMindSettings,
@@ -260,6 +272,125 @@ fun SettingsOverlayScreen(
                         ToggleRow(stringResource(R.string.settings_overlay), settings.aiOverlayEnabled) { settingsStore.setAiOverlayEnabled(it) }
                         ToggleRow(stringResource(R.string.settings_keep_on), settings.keepScreenOn) { settingsStore.setKeepScreenOn(it) }
                         ToggleRow(stringResource(R.string.settings_led_sync), settings.ledPulseSyncEnabled) { settingsStore.setLedPulseSyncEnabled(it) }
+                    }
+
+                    // Time, Timezone & Minimal Header Clock Settings
+                    SkeuoSectionCard {
+                        val activeTimeConfig = AppTimeConfig(
+                            timeZoneMode = TimeZoneMode.fromName(settings.timeZoneMode),
+                            manualOffsetMinutes = settings.timeManualOffsetMinutes,
+                            use24Hour = settings.timeUse24Hour,
+                            showSeconds = settings.timeShowSeconds,
+                            headerClockMode = HeaderClockMode.fromName(settings.headerClockMode),
+                        )
+                        var previewNowMs by remember { mutableStateOf(System.currentTimeMillis()) }
+                        LaunchedEffect(settings.timeShowSeconds) {
+                            while (true) {
+                                previewNowMs = System.currentTimeMillis()
+                                delay(AppTimeManager.nextDelayToTickMs(previewNowMs, settings.timeShowSeconds))
+                            }
+                        }
+                        val previewLocale = if (DynamicLocaleManager.isIndonesian()) Locale("id", "ID") else Locale.US
+                        Text(
+                            text = stringResource(R.string.settings_time_section),
+                            style = SkeuoTypography.microLabel,
+                            color = colors.cyanText,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = stringResource(
+                                R.string.settings_time_preview_fmt,
+                                AppTimeManager.formatAiTimeAnchor(previewNowMs, previewLocale, activeTimeConfig),
+                            ),
+                            style = SkeuoTypography.body.copy(fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold),
+                            color = colors.emeraldText,
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = stringResource(R.string.settings_time_zone_label),
+                            style = SkeuoTypography.microLabel,
+                            color = colors.labelEngraved,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        val zoneOptions = listOf(
+                            TimeZoneMode.AUTO_DEVICE to stringResource(R.string.settings_time_auto),
+                            TimeZoneMode.WIB to "WIB (+7)",
+                            TimeZoneMode.WITA to "WITA (+8)",
+                            TimeZoneMode.WIT to "WIT (+9)",
+                            TimeZoneMode.UTC to "UTC (+0)",
+                            TimeZoneMode.MANUAL_OFFSET to stringResource(R.string.settings_time_manual),
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            zoneOptions.forEach { (mode, label) ->
+                                SkeuoChip(
+                                    label = label,
+                                    selected = activeTimeConfig.timeZoneMode == mode,
+                                    accentColor = if (mode == TimeZoneMode.AUTO_DEVICE) colors.ledEmeraldActive else colors.accentCyan,
+                                    onClick = { settingsStore.setTimeZoneMode(mode.name) },
+                                )
+                            }
+                        }
+                        if (activeTimeConfig.timeZoneMode == TimeZoneMode.MANUAL_OFFSET) {
+                            val offsetTz = AppTimeManager.resolveTimeZone(TimeZoneMode.MANUAL_OFFSET, settings.timeManualOffsetMinutes)
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = stringResource(
+                                    R.string.settings_time_offset_fmt,
+                                    AppTimeManager.formatOffsetLabel(offsetTz, previewNowMs),
+                                ),
+                                style = SkeuoTypography.microLabel,
+                                color = colors.labelEngraved,
+                            )
+                            Slider(
+                                value = (settings.timeManualOffsetMinutes / 60).toFloat().coerceIn(-12f, 14f),
+                                onValueChange = { h -> settingsStore.setTimeManualOffsetMinutes(kotlin.math.round(h).toInt() * 60) },
+                                valueRange = -12f..14f,
+                                steps = 25,
+                            )
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        ToggleRow(stringResource(R.string.settings_time_24h), settings.timeUse24Hour) {
+                            settingsStore.setTimeUse24Hour(it)
+                        }
+                        ToggleRow(stringResource(R.string.settings_time_seconds), settings.timeShowSeconds) {
+                            settingsStore.setTimeShowSeconds(it)
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = stringResource(R.string.settings_time_header_label),
+                            style = SkeuoTypography.microLabel,
+                            color = colors.labelEngraved,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        val headerModes = listOf(HeaderClockMode.OFF, HeaderClockMode.TIME_ONLY, HeaderClockMode.DATE_TIME)
+                        SkeuoSegmentedBar(
+                            items = listOf(
+                                stringResource(R.string.settings_time_header_off),
+                                stringResource(R.string.settings_time_header_time),
+                                stringResource(R.string.settings_time_header_datetime),
+                            ),
+                            selectedIndex = headerModes.indexOf(activeTimeConfig.headerClockMode).coerceAtLeast(0),
+                            onSelect = { settingsStore.setHeaderClockMode(headerModes[it].name) },
+                        )
+                    }
+
+                    // Smart Connection Alert Settings
+                    SkeuoSectionCard {
+                        Text(
+                            text = stringResource(R.string.settings_conn_alerts_section),
+                            style = SkeuoTypography.microLabel,
+                            color = colors.cyanText,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        ToggleRow(stringResource(R.string.settings_conn_alerts_enabled), settings.connectionAlertsEnabled) {
+                            settingsStore.setConnectionAlertsEnabled(it)
+                        }
+                        ToggleRow(stringResource(R.string.settings_conn_alerts_tts), settings.connectionAlertsTtsEnabled) {
+                            settingsStore.setConnectionAlertsTtsEnabled(it)
+                        }
                     }
 
                     // Hardware ESP32 Bluetooth telemetry rate belongs cleanly under General/Hardware, not AI.

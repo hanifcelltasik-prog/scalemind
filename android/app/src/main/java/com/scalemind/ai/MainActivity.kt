@@ -33,12 +33,24 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.sp
 import com.scalemind.ai.ui.bluetooth.BluetoothManagerScreen
 import com.scalemind.ai.ui.commerce.CommerceCartItem
 import com.scalemind.ai.ui.commerce.CommerceScreen
+import com.scalemind.ai.ui.components.ConnectionNotificationBanner
 import com.scalemind.ai.ui.components.GlobalProactiveBanner
 import com.scalemind.ai.ui.components.HistoryFormatters
 import com.scalemind.ai.ui.components.SnapshotHistorySheet
+import com.scalemind.core.ui.connection.ConnectionAlertEvent
+import com.scalemind.core.ui.connection.ConnectionAlertKind
+import com.scalemind.core.ui.connection.ConnectionAlertTracker
+import com.scalemind.core.ui.connection.ConnectionSnapshot
+import com.scalemind.core.ui.connection.ConnectionSnapshotStatus
+import com.scalemind.core.ui.time.AppTimeConfig
+import com.scalemind.core.ui.time.AppTimeManager
+import com.scalemind.core.ui.time.HeaderClockMode
+import com.scalemind.core.ui.time.TimeZoneMode
 import com.scalemind.ai.ui.library.LibraryScreen
 import com.scalemind.core.ai.contract.ConversationStyle
 import com.scalemind.core.ai.contract.TtsEngineMode
@@ -260,7 +272,19 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
         settings.offlineTtsVoiceId,
         settings.offlineTtsVoiceEn,
         settings.offlineTtsEmotionProsody,
+        settings.timeZoneMode,
+        settings.timeManualOffsetMinutes,
+        settings.timeUse24Hour,
+        settings.timeShowSeconds,
+        settings.headerClockMode,
     ) {
+        AppTimeManager.currentConfig = AppTimeConfig(
+            timeZoneMode = TimeZoneMode.fromName(settings.timeZoneMode),
+            manualOffsetMinutes = settings.timeManualOffsetMinutes,
+            use24Hour = settings.timeUse24Hour,
+            showSeconds = settings.timeShowSeconds,
+            headerClockMode = HeaderClockMode.fromName(settings.headerClockMode),
+        )
         app.proactiveEngine.itemPrices = itemPrices
         app.proactiveEngine.containers = containers
         app.proactiveEngine.autoTareMode = AutoTareMode.fromName(settings.autoTareMode)
@@ -416,7 +440,9 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
     val currentThermalThreshold by rememberUpdatedState(settings.thermalAlertThresholdC)
     val currentProactiveEnabled by rememberUpdatedState(settings.proactiveAutoRespondEnabled)
     val currentAgentSpeaking by rememberUpdatedState(agentState == AgentState.SPEAKING)
-    var wasScaleConnected by remember { mutableStateOf(false) }
+    val connectionAlertTracker = remember { ConnectionAlertTracker() }
+    var connectionBannerEvent by remember { mutableStateOf<ConnectionAlertEvent?>(null) }
+    var dismissedNotConnectedOnTab by rememberSaveable { mutableStateOf(false) }
 
     val emitBeep: (ScaleBeepEvent) -> Unit = { event ->
         if (app.beepEngine.shouldPlay(event, agentSpeaking = currentAgentSpeaking)) {
@@ -424,11 +450,68 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
         }
     }
 
-    LaunchedEffect(isConnected) {
-        if (wasScaleConnected && !isConnected) {
-            emitBeep(ScaleBeepEvent.LINK_LOST)
+    // Smart connection notification state machine (connecting, reconnecting, connected, link lost, stale, error)
+    LaunchedEffect(connState, linkDiagnostics.isStreamStale, settings.connectionAlertsEnabled, settings.connectionAlertsTtsEnabled) {
+        val snap = when (val cs = connState) {
+            is ScaleConnectionState.Disconnected -> ConnectionSnapshot(status = ConnectionSnapshotStatus.DISCONNECTED)
+            is ScaleConnectionState.Connecting -> ConnectionSnapshot(
+                status = ConnectionSnapshotStatus.CONNECTING,
+                deviceName = cs.deviceName.orEmpty(),
+                modeLabel = if (cs.mode == TransportMode.SPP_CLASSIC) "SPP" else "BLE",
+                stageLabel = cs.stage.name.replace('_', ' ').lowercase(Locale.US)
+                    .replaceFirstChar { it.titlecase(Locale.getDefault()) },
+            )
+            is ScaleConnectionState.Reconnecting -> ConnectionSnapshot(
+                status = ConnectionSnapshotStatus.RECONNECTING,
+                deviceName = cs.deviceName.orEmpty(),
+                modeLabel = cs.mode?.let { if (it == TransportMode.SPP_CLASSIC) "SPP" else "BLE" }.orEmpty(),
+                attempt = cs.attempt,
+                nextDelaySeconds = ((cs.nextDelayMs + 999L) / 1_000L).toInt().coerceAtLeast(1),
+            )
+            is ScaleConnectionState.Connected -> ConnectionSnapshot(
+                status = ConnectionSnapshotStatus.CONNECTED,
+                deviceName = cs.deviceName,
+                modeLabel = if (cs.mode == TransportMode.SPP_CLASSIC) "SPP" else "BLE",
+                isStreamStale = linkDiagnostics.isStreamStale,
+            )
+            is ScaleConnectionState.Error -> ConnectionSnapshot(
+                status = ConnectionSnapshotStatus.ERROR,
+                errorCode = cs.reason.name,
+            )
         }
-        wasScaleConnected = isConnected
+        val ev = connectionAlertTracker.onSnapshot(snap, System.currentTimeMillis())
+        if (ev != null) {
+            if (ev.kind == ConnectionAlertKind.CONNECTED) {
+                dismissedNotConnectedOnTab = false
+            }
+            if (ev.shouldBeepConnected) emitBeep(ScaleBeepEvent.LINK_CONNECTED)
+            if (ev.shouldBeepStale) emitBeep(ScaleBeepEvent.STREAM_STALE)
+            if (ev.shouldBeepLinkLost) emitBeep(ScaleBeepEvent.LINK_LOST)
+            if (ev.shouldSpeak && settings.connectionAlertsTtsEnabled && !settings.quietModeEnabled) {
+                val isId = DynamicLocaleManager.isIndonesian()
+                val msg = when (ev.kind) {
+                    ConnectionAlertKind.CONNECTED -> if (isId) {
+                        "Timbangan ${ev.deviceName.ifBlank { "SmartScale" }} berhasil tersambung."
+                    } else {
+                        "Scale ${ev.deviceName.ifBlank { "SmartScale" }} connected."
+                    }
+                    ConnectionAlertKind.LINK_LOST, ConnectionAlertKind.RECONNECTING -> if (isId) {
+                        "Koneksi timbangan terputus."
+                    } else {
+                        "Scale connection lost."
+                    }
+                    else -> ""
+                }
+                if (msg.isNotBlank()) app.agentController.speakProactiveNotice(msg)
+            }
+            connectionBannerEvent = if (ev.kind == ConnectionAlertKind.NONE) null else ev
+        }
+    }
+
+    LaunchedEffect(connectionBannerEvent) {
+        val autoMs = connectionBannerEvent?.autoDismissMs ?: return@LaunchedEffect
+        delay(autoMs)
+        connectionBannerEvent = null
     }
 
     LaunchedEffect(isConnected, displayWeight, liveTemp, isStable, flowRateGs, unit, isHeld, timerRunning, settings.thermalAlertThresholdC) {
@@ -1193,40 +1276,128 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
             .safeDrawingPadding(),
     ) {
         val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+        val headerClockMode = HeaderClockMode.fromName(settings.headerClockMode)
+        val activeTimeConfig = AppTimeConfig(
+            timeZoneMode = TimeZoneMode.fromName(settings.timeZoneMode),
+            manualOffsetMinutes = settings.timeManualOffsetMinutes,
+            use24Hour = settings.timeUse24Hour,
+            showSeconds = settings.timeShowSeconds,
+            headerClockMode = headerClockMode,
+        )
+        var headerClockNowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+        LaunchedEffect(headerClockMode, settings.timeShowSeconds) {
+            if (headerClockMode == HeaderClockMode.OFF) return@LaunchedEffect
+            while (isActive) {
+                headerClockNowMs = System.currentTimeMillis()
+                delay(AppTimeManager.nextDelayToTickMs(headerClockNowMs, settings.timeShowSeconds))
+            }
+        }
+        val headerLocale = if (DynamicLocaleManager.isIndonesian()) Locale("id", "ID") else Locale.US
+        val headerClockText = remember(
+            headerClockNowMs,
+            headerLocale,
+            settings.timeZoneMode,
+            settings.timeManualOffsetMinutes,
+            settings.timeUse24Hour,
+            settings.timeShowSeconds,
+            headerClockMode,
+        ) {
+            AppTimeManager.formatHeaderClock(headerClockNowMs, headerLocale, activeTimeConfig)
+        }
+        val headerLedColor = when (connState) {
+            is ScaleConnectionState.Connected -> if (linkDiagnostics.isStreamStale) colors.ledAmberThermal else colors.ledEmeraldActive
+            is ScaleConnectionState.Connecting, is ScaleConnectionState.Reconnecting -> colors.accentCyan
+            is ScaleConnectionState.Error -> colors.ledCrimsonAlert
+            ScaleConnectionState.Disconnected -> colors.ledAmberThermal
+        }
         Column(modifier = Modifier.fillMaxSize()) {
-            // Minimal Top Instrument Bar (compact height in landscape)
+            // Minimal Top Instrument Bar (compact height in landscape, proportional clock near ScaleMind)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(if (isLandscape) 44.dp else 52.dp)
+                    .height(if (isLandscape) 44.dp else 54.dp)
                     .padding(horizontal = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Row(
                     modifier = Modifier
+                        .weight(1f)
                         .clip(RoundedCornerShape(10.dp))
                         .clickable { activeTab = MainTab.COCKPIT }
-                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                        .padding(horizontal = 6.dp, vertical = 3.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     SkeuoLedDot(
-                        color = if (isConnected) colors.ledEmeraldActive else colors.ledAmberThermal,
+                        color = headerLedColor,
                         active = true,
                         size = 8.dp,
                     )
-                    Text(
-                        text = if (activeTab != MainTab.COCKPIT && isConnected) {
-                            "$formattedWeight ${unit.symbol}"
-                        } else {
-                            stringResource(R.string.app_name)
-                        },
-                        style = SkeuoTypography.cardTitle.copy(fontWeight = FontWeight.Bold),
-                        color = colors.lcdDigitPrimary,
-                    )
+                    if (isLandscape && headerClockText.isNotEmpty()) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f, fill = false),
+                        ) {
+                            Text(
+                                text = if (activeTab != MainTab.COCKPIT && isConnected) {
+                                    "$formattedWeight ${unit.symbol}"
+                                } else {
+                                    stringResource(R.string.app_name)
+                                },
+                                style = SkeuoTypography.cardTitle.copy(fontWeight = FontWeight.Bold, fontSize = 15.sp),
+                                color = colors.lcdDigitPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = "· $headerClockText",
+                                style = SkeuoTypography.microLabel.copy(
+                                    fontSize = 11.sp,
+                                    fontFeatureSettings = "tnum",
+                                ),
+                                color = colors.labelEngraved,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    } else {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(1.dp),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text(
+                                text = if (activeTab != MainTab.COCKPIT && isConnected) {
+                                    "$formattedWeight ${unit.symbol}"
+                                } else {
+                                    stringResource(R.string.app_name)
+                                },
+                                style = SkeuoTypography.cardTitle.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 16.5.sp,
+                                    lineHeight = 18.sp,
+                                ),
+                                color = colors.lcdDigitPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (headerClockText.isNotEmpty()) {
+                                Text(
+                                    text = headerClockText,
+                                    style = SkeuoTypography.microLabel.copy(
+                                        fontSize = 11.sp,
+                                        lineHeight = 13.sp,
+                                        fontFeatureSettings = "tnum",
+                                    ),
+                                    color = colors.labelEngraved,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
                 }
-                Spacer(Modifier.weight(1f))
                 SkeuoIconButton(
                     icon = SkeuoIcons.Bluetooth,
                     contentDescription = stringResource(R.string.bt_label),
@@ -1235,23 +1406,62 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
                         showBt = true
                     },
                     selected = isConnected,
-                    accentColor = if (isConnected) colors.ledEmeraldActive else colors.ledAmberThermal,
+                    accentColor = headerLedColor,
                     showBadgeDot = true,
-                    badgeColor = if (isConnected) colors.ledEmeraldActive else colors.ledAmberThermal,
-                    size = 42.dp,
+                    badgeColor = headerLedColor,
+                    size = 40.dp,
                 )
                 SkeuoIconButton(
                     icon = SkeuoIcons.Calibration,
                     contentDescription = stringResource(R.string.cal_label),
                     onClick = { showCal = true },
-                    size = 42.dp,
+                    size = 40.dp,
                 )
                 SkeuoIconButton(
                     icon = SkeuoIcons.Settings,
                     contentDescription = stringResource(R.string.set_label),
                     onClick = { showSettings = true },
-                    size = 42.dp,
+                    size = 40.dp,
                 )
+            }
+
+            if (settings.connectionAlertsEnabled) {
+                val activeConnBanner = connectionBannerEvent ?: if (
+                    connState is ScaleConnectionState.Disconnected &&
+                    !dismissedNotConnectedOnTab &&
+                    (activeTab == MainTab.COCKPIT || activeTab == MainTab.COMMERCE)
+                ) {
+                    ConnectionAlertEvent(kind = ConnectionAlertKind.NOT_CONNECTED)
+                } else {
+                    null
+                }
+                if (activeConnBanner != null && activeConnBanner.kind != ConnectionAlertKind.NONE) {
+                    ConnectionNotificationBanner(
+                        event = activeConnBanner,
+                        onOpenBluetooth = {
+                            app.transport.refreshBondedDevices()
+                            showBt = true
+                        },
+                        onRetryConnect = {
+                            if (!app.transport.retryLastConnection()) {
+                                app.transport.refreshBondedDevices()
+                                showBt = true
+                            }
+                        },
+                        onCancelReconnect = {
+                            connectionAlertTracker.markManualDisconnect()
+                            app.transport.disconnect()
+                            connectionBannerEvent = null
+                        },
+                        onDismiss = {
+                            if (activeConnBanner.kind == ConnectionAlertKind.NOT_CONNECTED) {
+                                dismissedNotConnectedOnTab = true
+                            } else {
+                                connectionBannerEvent = null
+                            }
+                        },
+                    )
+                }
             }
 
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
@@ -2193,7 +2403,10 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
                     app.transport.setPreferredDevice(null, null, null)
                 },
                 onAutoConnectToggle = { enabled -> app.settingsStore.setAutoConnectLastScale(enabled) },
-                onDisconnect = { app.transport.disconnect() },
+                onDisconnect = {
+                    connectionAlertTracker.markManualDisconnect()
+                    app.transport.disconnect()
+                },
                 onClose = {
                     app.transport.stopDiscovery()
                     showBt = false

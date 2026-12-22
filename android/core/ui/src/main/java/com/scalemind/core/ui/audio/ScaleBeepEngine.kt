@@ -22,6 +22,8 @@ enum class ScaleBeepEvent(
     RECIPE_STEP_DONE(BeepPriority.ACTION, 1_000L),
     TARE_ERROR(BeepPriority.URGENT, 1_000L),
     THERMAL_CRITICAL(BeepPriority.URGENT, 8_000L),
+    LINK_CONNECTED(BeepPriority.ACTION, 2_000L),
+    STREAM_STALE(BeepPriority.MEDIUM, 15_000L),
     LINK_LOST(BeepPriority.URGENT, 3_000L),
 }
 

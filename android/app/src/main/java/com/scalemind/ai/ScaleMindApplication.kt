@@ -34,6 +34,10 @@ import com.scalemind.core.ui.audio.ScaleBeepEngine
 import com.scalemind.core.ui.audio.ScaleBeepEvent
 import com.scalemind.core.ui.i18n.DynamicLocaleManager
 import com.scalemind.core.ui.settings.ScaleSettingsStore
+import com.scalemind.core.ui.time.AppTimeConfig
+import com.scalemind.core.ui.time.AppTimeManager
+import com.scalemind.core.ui.time.HeaderClockMode
+import com.scalemind.core.ui.time.TimeZoneMode
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -83,6 +87,14 @@ class ScaleMindApplication : Application() {
         super.onCreate()
         // Enable TLS 1.3 via Conscrypt on Android 6.0-9 (API 23-28)
         runCatching { Security.insertProviderAt(Conscrypt.newProvider(), 1) }
+        val initSettings = settingsStore.settings.value
+        AppTimeManager.currentConfig = AppTimeConfig(
+            timeZoneMode = TimeZoneMode.fromName(initSettings.timeZoneMode),
+            manualOffsetMinutes = initSettings.timeManualOffsetMinutes,
+            use24Hour = initSettings.timeUse24Hour,
+            showSeconds = initSettings.timeShowSeconds,
+            headerClockMode = HeaderClockMode.fromName(initSettings.headerClockMode),
+        )
         proactiveEngine.recipeHook = recipeRunner
         appScope.launch {
             initializeOfflineTrainer()
@@ -255,6 +267,10 @@ class ScaleMindApplication : Application() {
             activeContainer = proactiveEngine.activeContainer,
             topPrices = topPrices,
             activeRecipeSummary = recipeRunner.buildPromptSummary(lang == "id" || lang == "in"),
+            localTimeAnchor = AppTimeManager.formatAiTimeAnchor(
+                ms = System.currentTimeMillis(),
+                locale = if (lang == "id" || lang == "in") java.util.Locale("id", "ID") else java.util.Locale.US,
+            ),
         )
     }
 
@@ -272,7 +288,7 @@ class ScaleMindApplication : Application() {
         val normKey = PatternLearnerEngine.normalizeKey("${domain.lowercase()}:$label")
         val existing = database.scalePatternDao().getByKey(normKey)?.toDomain()
         val existingMem = database.agentMemoryDao().getByKey("pattern:$normKey")?.toDomain()
-        val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+        val hour = AppTimeManager.hourOfDay(System.currentTimeMillis())
         val result = PatternLearnerEngine.applyObservation(
             existing = existing,
             obs = PatternLearnerEngine.Observation(

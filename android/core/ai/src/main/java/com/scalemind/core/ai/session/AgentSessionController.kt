@@ -1151,6 +1151,11 @@ class AgentSessionController(
         }
     }
 
+    fun speakProactiveNotice(text: String) {
+        if (quietModeEnabled || text.isBlank()) return
+        speakLocally(text = text.trim(), useAddQueue = false, forceSpeak = true, emotion = AgentEmotion.NEUTRAL)
+    }
+
     private fun speakLocally(
         text: String,
         useAddQueue: Boolean = false,

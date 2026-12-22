@@ -57,6 +57,7 @@ import com.scalemind.core.ui.icons.SkeuoIcons
 import com.scalemind.core.ui.settings.ScaleSettingsStore
 import com.scalemind.core.ui.theme.LocalSkeuoColors
 import com.scalemind.core.ui.theme.SkeuoTypography
+import com.scalemind.core.ui.time.AppTimeManager
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -65,8 +66,6 @@ import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
-import java.text.SimpleDateFormat
-import java.util.Date
 import java.util.Locale
 
 private val CAPACITY_PRESETS_G = listOf(500f, 1000f, 2000f, 5000f, 10_000f, 20_000f, 50_000f, 150_000f)
@@ -1058,7 +1057,12 @@ private fun StatusTabContent(
 
     if (lastCalTsMs > 0L) {
         val dateStr = remember(lastCalTsMs) {
-            SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date(lastCalTsMs))
+            AppTimeManager.formatTimestamp(
+                ms = lastCalTsMs,
+                locale = Locale.getDefault(),
+                includeSeconds = false,
+                includeZone = true,
+            )
         }
         SkeuoSectionCard {
             Text(stringResource(R.string.cal_local_history_title), style = SkeuoTypography.microLabel, color = colors.labelEngraved)
