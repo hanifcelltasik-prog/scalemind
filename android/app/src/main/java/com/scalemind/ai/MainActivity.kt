@@ -232,6 +232,7 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
     val recipeState by app.recipeRunner.state.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
     val trainerStats by app.trainerStats.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
     val offlineTtsStatus by app.agentController.offlineTtsStatus.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
+    val offlineVoices by app.agentController.offlineVoices.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
     val learnedExamples by app.database.offlineTrainingDao().observeAll()
         .collectAsStateWithLifecycle(initialValue = emptyList(), context = Dispatchers.Main.immediate)
     val availableIntents = remember(trainerStats.totalClasses) {
@@ -284,6 +285,11 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
     var showBt by rememberSaveable { mutableStateOf(false) }
     var showCal by rememberSaveable { mutableStateOf(false) }
     var showSettings by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(showSettings) {
+        if (showSettings) {
+            app.agentController.refreshOfflineVoices()
+        }
+    }
     var showSnapshotSheet by rememberSaveable { mutableStateOf(false) }
     var libraryInitialSubTab by rememberSaveable { mutableIntStateOf(0) }
     var snapshotFeedback by remember { mutableStateOf<String?>(null) }
@@ -2283,8 +2289,9 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
                     scope.launch(Dispatchers.IO) { app.database.agentMessageDao().clearAll() }
                 },
                 offlineTtsStatus = offlineTtsStatus,
-                offlineVoices = app.agentController.listOfflineVoices(),
+                offlineVoices = offlineVoices,
                 onTestOfflineVoice = { app.agentController.previewOfflineTts() },
+                onRefreshOfflineVoices = { app.agentController.refreshOfflineVoices(forceApply = true) },
                 onClose = { showSettings = false },
             )
         }

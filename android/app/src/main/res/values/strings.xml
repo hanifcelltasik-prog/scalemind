@@ -420,6 +420,8 @@
     <string name="offline_tts_emotion_prosody">Emotion-Aware Intonation</string>
     <string name="offline_tts_btn_test">Test Voice</string>
     <string name="offline_tts_btn_download">Download Voice Pack</string>
+    <string name="offline_tts_refresh">Refresh Voices</string>
+    <string name="offline_tts_fallback_title">Offline Voice Tuning (Local / Fallback)</string>
     <string name="brain_sandbox_title">Live Test Sandbox</string>
     <string name="brain_sandbox_hint">Test any phrase (e.g. "nol in mangkok")…</string>
     <string name="brain_sandbox_btn_test">Test</string>

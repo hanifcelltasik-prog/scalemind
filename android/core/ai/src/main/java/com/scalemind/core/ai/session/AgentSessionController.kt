@@ -2,6 +2,10 @@ package com.scalemind.core.ai.session
 
 import android.content.Context
 import android.content.Intent
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
+import android.os.Build
 import android.os.Bundle
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
@@ -14,6 +18,8 @@ import com.scalemind.core.ai.audio.GeminiNeuralTtsClient
 import com.scalemind.core.ai.audio.OfflineSpeechNormalizer
 import com.scalemind.core.ai.audio.OfflineTtsVoiceSelector
 import com.scalemind.core.ai.audio.OfflineVoiceOption
+import com.scalemind.core.ai.audio.SpeechArbiter
+import com.scalemind.core.ai.audio.SpeechOwner
 import com.scalemind.core.ai.audio.TtsAvailabilityStatus
 import com.scalemind.core.ai.backend.GeminiLiveBackend
 import com.scalemind.core.ai.backend.OfflineCommandBackend
@@ -72,14 +78,18 @@ class AgentSessionController(
     val modelCatalogCache = ModelCatalogCache(appContext)
 
     private val geminiTtsClient = GeminiNeuralTtsClient()
+    private val speechArbiter = SpeechArbiter()
+    private val localUtteranceSeq = AtomicLong(1L)
+    private val audioManager by lazy { appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager }
+    private var audioFocusRequest: Any? = null
+    @Volatile
+    private var hasAudioFocus = false
     private data class TtsUtterance(
         val generation: Long,
         val text: String,
         val emotion: AgentEmotion,
         val isFinalSegment: Boolean,
     )
-    @Volatile
-    private var ttsGeneration: Long = 0L
     @Volatile
     private var playbackEndEstimatedMs: Long = 0L
     private var localQueueStartedForTurn = false
@@ -137,6 +147,9 @@ class AgentSessionController(
     private val _offlineTtsStatus = MutableStateFlow(TtsAvailabilityStatus())
     val offlineTtsStatus: StateFlow<TtsAvailabilityStatus> = _offlineTtsStatus.asStateFlow()
 
+    private val _offlineVoices = MutableStateFlow<List<OfflineVoiceOption>>(emptyList())
+    val offlineVoices: StateFlow<List<OfflineVoiceOption>> = _offlineVoices.asStateFlow()
+
     var ttsReadoutEnabled: Boolean = true
     var bargeInEnabled: Boolean = true
     var proactiveTtsMode: ProactiveTtsMode = ProactiveTtsMode.MANUAL
@@ -155,45 +168,77 @@ class AgentSessionController(
             tts = TextToSpeech(appContext) { status ->
                 if (status == TextToSpeech.SUCCESS) {
                     ttsReady = true
+                    runCatching {
+                        tts?.setAudioAttributes(
+                            AudioAttributes.Builder()
+                                .setUsage(AudioAttributes.USAGE_MEDIA)
+                                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                                .build(),
+                        )
+                    }
                     tts?.setOnUtteranceProgressListener(
                         object : UtteranceProgressListener() {
                             override fun onStart(utteranceId: String?) {
+                                val gen = parseUtteranceGen(utteranceId) ?: return
                                 scope.launch {
-                                    if (!_isMicCapturing.value && _state.value != AgentState.LISTENING) {
+                                    if (gen == speechArbiter.currentGeneration() &&
+                                        speechArbiter.currentOwner() == SpeechOwner.LOCAL_TTS &&
+                                        !_isMicCapturing.value &&
+                                        _state.value != AgentState.LISTENING
+                                    ) {
                                         _state.value = AgentState.SPEAKING
                                     }
                                 }
                             }
 
                             override fun onDone(utteranceId: String?) {
+                                val gen = parseUtteranceGen(utteranceId) ?: return
                                 scope.launch {
-                                    if (_state.value == AgentState.SPEAKING) {
-                                        _state.value = if (activeBackend?.isReady == true) AgentState.IDLE else AgentState.DISCONNECTED
+                                    if (speechArbiter.releaseIfCurrent(SpeechOwner.LOCAL_TTS, gen)) {
+                                        abandonSpeechAudioFocus()
+                                        if (_state.value == AgentState.SPEAKING) {
+                                            _state.value = if (activeBackend?.isReady == true) AgentState.IDLE else AgentState.DISCONNECTED
+                                        }
                                     }
                                 }
                             }
 
                             @Deprecated("Deprecated in Java")
                             override fun onError(utteranceId: String?) {
+                                val gen = parseUtteranceGen(utteranceId) ?: return
                                 scope.launch {
-                                    if (_state.value == AgentState.SPEAKING) {
-                                        _state.value = if (activeBackend?.isReady == true) AgentState.IDLE else AgentState.DISCONNECTED
+                                    if (speechArbiter.releaseIfCurrent(SpeechOwner.LOCAL_TTS, gen)) {
+                                        abandonSpeechAudioFocus()
+                                        if (_state.value == AgentState.SPEAKING) {
+                                            _state.value = if (activeBackend?.isReady == true) AgentState.IDLE else AgentState.DISCONNECTED
+                                        }
                                     }
                                 }
                             }
                         },
                     )
-                    syncLanguage()
+                    refreshOfflineVoices(forceApply = true)
                 }
             }
         }
     }
 
     fun syncLanguage() {
+        refreshOfflineVoices(forceApply = true)
+    }
+
+    fun refreshOfflineVoices(forceApply: Boolean = false) {
         if (!ttsReady) return
         val lang = DynamicLocaleManager.activeLanguageTag()
         val preferred = if (DynamicLocaleManager.isIndonesian(lang)) offlineTtsVoiceId else offlineTtsVoiceEn
-        _offlineTtsStatus.value = OfflineTtsVoiceSelector.applyBestOfflineVoice(tts, lang, preferred)
+        if (forceApply) OfflineTtsVoiceSelector.invalidateCache()
+        _offlineVoices.value = OfflineTtsVoiceSelector.listOfflineVoices(tts, lang)
+        _offlineTtsStatus.value = OfflineTtsVoiceSelector.applyBestOfflineVoice(
+            tts = tts,
+            targetLanguageTag = lang,
+            preferredVoiceName = preferred,
+            forceApply = forceApply,
+        )
     }
 
     fun listOfflineVoices(languageTag: String = DynamicLocaleManager.activeLanguageTag()): List<OfflineVoiceOption> =
@@ -206,12 +251,15 @@ class AgentSessionController(
         voiceEn: String,
         emotionProsody: Boolean,
     ) {
+        val voiceChanged = voiceId.trim() != offlineTtsVoiceId || voiceEn.trim() != offlineTtsVoiceEn
         offlineTtsRate = rate.coerceIn(0.75f, 1.35f)
         offlineTtsPitch = pitch.coerceIn(0.85f, 1.25f)
         offlineTtsVoiceId = voiceId.trim()
         offlineTtsVoiceEn = voiceEn.trim()
         offlineTtsEmotionProsody = emotionProsody
-        syncLanguage()
+        if (voiceChanged || _offlineVoices.value.isEmpty()) {
+            refreshOfflineVoices(forceApply = true)
+        }
     }
 
     fun previewOfflineTts(sampleText: String? = null) {
@@ -228,9 +276,7 @@ class AgentSessionController(
     fun updateTtsReadoutEnabled(enabled: Boolean) {
         ttsReadoutEnabled = enabled
         if (!enabled) {
-            cancelNeuralTts()
-            audioPipeline.stopPlaybackImmediately()
-            runCatching { tts?.stop() }
+            stopAllSpeech()
             if (_state.value == AgentState.SPEAKING) {
                 _state.value = if (activeBackend?.isReady == true) AgentState.IDLE else AgentState.DISCONNECTED
             }
@@ -385,8 +431,7 @@ class AgentSessionController(
         _lastError.value = null
         lastUserTextSent = cleaned
         lastFallbackHandledForText = ""
-        cancelNeuralTts()
-        localQueueStartedForTurn = false
+        stopAllSpeech()
         scope.launch {
             val cfg = lastConfig ?: AgentConfig(
                 backendType = AgentBackendType.OFFLINE_LOCAL,
@@ -745,13 +790,11 @@ class AgentSessionController(
     }
 
     fun abort(reason: String = "user_interrupt") {
-        cancelNeuralTts()
+        stopAllSpeech()
         stopSpeechRecognizer()
         usingSpeechRecognizer = false
         audioPipeline.stopCapture()
-        audioPipeline.stopPlaybackImmediately()
         _isMicCapturing.value = false
-        runCatching { tts?.stop() }
         scope.launch { activeBackend?.abort(reason) }
     }
 
@@ -846,13 +889,11 @@ class AgentSessionController(
     }
 
     fun disconnect() {
-        cancelNeuralTts()
+        stopAllSpeech()
         flushPendingAssistantPersist()
         stopSpeechRecognizer()
         usingSpeechRecognizer = false
         audioPipeline.stopCapture()
-        audioPipeline.stopPlaybackImmediately()
-        runCatching { tts?.stop() }
         _isMicCapturing.value = false
         eventJob?.cancel()
         eventJob = null
@@ -904,10 +945,23 @@ class AgentSessionController(
                 }
             }
             // Non-blocking enqueue to IO playback queue (safe on Main thread).
-            is AgentEvent.AudioPcmOut -> audioPipeline.writePlaybackPcm24k(event.pcm24kMonoLe)
-            AgentEvent.AudioOutputStarted -> Unit
+            is AgentEvent.AudioPcmOut -> {
+                val claim = speechArbiter.claim(SpeechOwner.LIVE_PCM, resetTurn = false)
+                if (claim.shouldStopNeural) geminiTtsClient.cancelActive()
+                if (claim.shouldStopLocal) runCatching { tts?.stop() }
+                requestSpeechAudioFocus()
+                audioPipeline.writePlaybackPcm24k(event.pcm24kMonoLe)
+            }
+            AgentEvent.AudioOutputStarted -> {
+                val claim = speechArbiter.claim(SpeechOwner.LIVE_PCM, resetTurn = false)
+                if (claim.shouldStopNeural) geminiTtsClient.cancelActive()
+                if (claim.shouldStopLocal) runCatching { tts?.stop() }
+                requestSpeechAudioFocus()
+            }
             AgentEvent.AudioOutputStopped -> {
+                speechArbiter.releaseIfCurrent(SpeechOwner.LIVE_PCM, speechArbiter.currentGeneration())
                 audioPipeline.stopPlaybackImmediately()
+                abandonSpeechAudioFocus()
                 flushPendingAssistantPersist()
             }
             is AgentEvent.ToolCallRequested -> executeTool(event)
@@ -960,27 +1014,30 @@ class AgentSessionController(
     }
 
     private fun shouldUseNeuralTts(): Boolean {
-        if (!ttsReadoutEnabled) return false
         val cfg = lastConfig ?: return false
-        if (cfg.backendType == AgentBackendType.GEMINI_LIVE) return false
-        if (cfg.backendType == AgentBackendType.OFFLINE_LOCAL && cfg.ttsEngineMode != TtsEngineMode.GEMINI_NEURAL) {
-            return false
-        }
-        return when (cfg.ttsEngineMode) {
-            TtsEngineMode.LOCAL_ANDROID -> false
-            TtsEngineMode.GEMINI_NEURAL,
-            TtsEngineMode.AUTO_NEURAL -> cfg.geminiApiKey.isNotBlank()
-        }
+        return SpeechArbiter.resolveShouldUseNeural(
+            backendType = cfg.backendType,
+            ttsEngineMode = cfg.ttsEngineMode,
+            ttsReadoutEnabled = ttsReadoutEnabled,
+            hasGeminiKey = cfg.geminiApiKey.isNotBlank(),
+        )
     }
 
-    private fun cancelNeuralTts() {
-        ttsGeneration++
+    private fun stopAllSpeech() {
+        speechArbiter.stopAll()
         playbackEndEstimatedMs = 0L
         localQueueStartedForTurn = false
         geminiTtsClient.cancelActive()
         while (ttsQueue.tryReceive().isSuccess) {
             // drain queued sentences immediately
         }
+        audioPipeline.stopPlaybackImmediately()
+        runCatching { tts?.stop() }
+        abandonSpeechAudioFocus()
+    }
+
+    private fun cancelNeuralTts() {
+        stopAllSpeech()
     }
 
     private fun enqueueNeuralSpeech(
@@ -989,13 +1046,22 @@ class AgentSessionController(
         isFinalSegment: Boolean,
         resetPrevious: Boolean,
     ) {
+        val claim = speechArbiter.claim(SpeechOwner.NEURAL_PCM, resetTurn = resetPrevious)
+        if (claim.shouldStopNeural) geminiTtsClient.cancelActive()
+        if (claim.shouldStopPcm) audioPipeline.stopPlaybackImmediately()
+        if (claim.shouldStopLocal) runCatching { tts?.stop() }
         if (resetPrevious) {
-            cancelNeuralTts()
+            playbackEndEstimatedMs = 0L
+            localQueueStartedForTurn = false
+            while (ttsQueue.tryReceive().isSuccess) {
+                // drain stale queued sentences
+            }
         }
+        requestSpeechAudioFocus()
         ensureTtsWorker()
         ttsQueue.trySend(
             TtsUtterance(
-                generation = ttsGeneration,
+                generation = claim.generation,
                 text = text,
                 emotion = emotion,
                 isFinalSegment = isFinalSegment,
@@ -1008,49 +1074,77 @@ class AgentSessionController(
         ttsWorkerJob = scope.launch {
             var neuralAudioEmittedForGen = -1L
             for (item in ttsQueue) {
-                if (item.generation != ttsGeneration) continue
+                val activeGen = speechArbiter.currentGeneration()
+                if (item.generation != activeGen) continue
                 val cfg = lastConfig
                 val clean = item.text.trim()
-                if (clean.isNotEmpty() && cfg != null && cfg.geminiApiKey.isNotBlank()) {
-                    _state.value = AgentState.SPEAKING
-                    val ok = geminiTtsClient.streamToPcm24k(
-                        text = clean,
-                        apiKey = cfg.geminiApiKey,
-                        model = cfg.geminiTtsModel,
-                        voiceName = cfg.geminiVoiceName,
-                        emotion = item.emotion,
-                        isIndonesian = DynamicLocaleManager.isIndonesian(),
-                        onPcmChunk = { chunk ->
-                            if (item.generation == ttsGeneration) {
-                                val now = System.currentTimeMillis()
-                                playbackEndEstimatedMs = maxOf(playbackEndEstimatedMs, now) + ((chunk.size * 1000L) / 48_000L)
-                                audioPipeline.writePlaybackPcm24k(chunk)
-                            }
-                        },
-                        onError = { msg ->
-                            runCatching { Log.w(TAG, "Gemini TTS fallback: $msg") }
-                        },
-                    )
-                    if (item.generation != ttsGeneration) continue
-                    if (ok) {
-                        neuralAudioEmittedForGen = item.generation
+                if (clean.isNotEmpty() && cfg != null) {
+                    val lockedToLocal = speechArbiter.isTurnLockedToLocal(item.generation)
+                    if (!lockedToLocal && cfg.geminiApiKey.isNotBlank()) {
+                        _state.value = AgentState.SPEAKING
+                        val ok = geminiTtsClient.streamToPcm24k(
+                            text = clean,
+                            apiKey = cfg.geminiApiKey,
+                            model = cfg.geminiTtsModel,
+                            voiceName = cfg.geminiVoiceName,
+                            emotion = item.emotion,
+                            isIndonesian = DynamicLocaleManager.isIndonesian(),
+                            onPcmChunk = { chunk ->
+                                if (item.generation == speechArbiter.currentGeneration() &&
+                                    !speechArbiter.isTurnLockedToLocal(item.generation)
+                                ) {
+                                    val now = System.currentTimeMillis()
+                                    playbackEndEstimatedMs = maxOf(playbackEndEstimatedMs, now) + ((chunk.size * 1000L) / 48_000L)
+                                    audioPipeline.writePlaybackPcm24k(chunk)
+                                }
+                            },
+                            onError = { msg ->
+                                runCatching { Log.w(TAG, "Gemini TTS fallback: $msg") }
+                            },
+                        )
+                        if (item.generation != speechArbiter.currentGeneration()) continue
+                        if (ok) {
+                            neuralAudioEmittedForGen = item.generation
+                        } else {
+                            // Hard-stop any residual Neural PCM and lock the REST of this turn to Local TTS
+                            // so voices NEVER overlap or ping-pong mid-answer.
+                            audioPipeline.stopPlaybackImmediately()
+                            playbackEndEstimatedMs = 0L
+                            speechArbiter.lockTurnToLocal(item.generation)
+                            speakLocallyInternal(
+                                text = clean,
+                                useAddQueue = false,
+                                forceSpeak = false,
+                                emotion = item.emotion,
+                                generation = item.generation,
+                            )
+                            localQueueStartedForTurn = true
+                        }
                     } else {
-                        // Fallback cleanly to local Android TTS without dropping buffered sentences.
-                        speakLocally(clean, useAddQueue = localQueueStartedForTurn)
+                        speakLocallyInternal(
+                            text = clean,
+                            useAddQueue = localQueueStartedForTurn,
+                            forceSpeak = false,
+                            emotion = item.emotion,
+                            generation = item.generation,
+                        )
                         localQueueStartedForTurn = true
                     }
                 }
-                if (item.isFinalSegment && item.generation == ttsGeneration) {
+                if (item.isFinalSegment && item.generation == speechArbiter.currentGeneration()) {
                     localQueueStartedForTurn = false
                     flushPendingAssistantPersist()
-                    if (neuralAudioEmittedForGen == item.generation) {
+                    if (!speechArbiter.isTurnLockedToLocal(item.generation) && neuralAudioEmittedForGen == item.generation) {
                         val remainingMs = (playbackEndEstimatedMs - System.currentTimeMillis()).coerceIn(0L, 12_000L)
                         if (remainingMs > 0L) {
                             withContext(Dispatchers.IO) { delay(remainingMs) }
                         }
-                    }
-                    if (item.generation == ttsGeneration && _state.value == AgentState.SPEAKING) {
-                        _state.value = if (activeBackend?.isReady == true) AgentState.IDLE else AgentState.DISCONNECTED
+                        if (speechArbiter.releaseIfCurrent(SpeechOwner.NEURAL_PCM, item.generation)) {
+                            abandonSpeechAudioFocus()
+                            if (_state.value == AgentState.SPEAKING) {
+                                _state.value = if (activeBackend?.isReady == true) AgentState.IDLE else AgentState.DISCONNECTED
+                            }
+                        }
                     }
                 }
             }
@@ -1064,11 +1158,40 @@ class AgentSessionController(
         emotion: AgentEmotion = _emotion.value,
     ) {
         if ((!ttsReadoutEnabled && !forceSpeak) || !ttsReady) return
+        val claim = speechArbiter.claim(SpeechOwner.LOCAL_TTS, resetTurn = !useAddQueue)
+        if (claim.shouldStopNeural) {
+            geminiTtsClient.cancelActive()
+            while (ttsQueue.tryReceive().isSuccess) {
+                // drain pending neural sentences
+            }
+        }
+        if (claim.shouldStopPcm) {
+            audioPipeline.stopPlaybackImmediately()
+            playbackEndEstimatedMs = 0L
+        }
+        speakLocallyInternal(
+            text = text,
+            useAddQueue = useAddQueue,
+            forceSpeak = forceSpeak,
+            emotion = emotion,
+            generation = claim.generation,
+        )
+    }
+
+    private fun speakLocallyInternal(
+        text: String,
+        useAddQueue: Boolean,
+        forceSpeak: Boolean,
+        emotion: AgentEmotion,
+        generation: Long,
+    ) {
+        if ((!ttsReadoutEnabled && !forceSpeak) || !ttsReady) return
         val engine = tts ?: return
         val lang = DynamicLocaleManager.activeLanguageTag()
         val isId = DynamicLocaleManager.isIndonesian(lang)
         val preferred = if (isId) offlineTtsVoiceId else offlineTtsVoiceEn
-        _offlineTtsStatus.value = OfflineTtsVoiceSelector.applyBestOfflineVoice(engine, lang, preferred)
+        // Uses cached voice selection — only calls setVoice() when locale/preference actually changed!
+        _offlineTtsStatus.value = OfflineTtsVoiceSelector.applyBestOfflineVoice(engine, lang, preferred, forceApply = false)
         val (rate, pitch) = OfflineSpeechNormalizer.prosodyForEmotion(
             emotion = emotion,
             baseRate = offlineTtsRate,
@@ -1081,8 +1204,58 @@ class AgentSessionController(
         }
         val spoken = OfflineSpeechNormalizer.normalize(text, isId)
         if (spoken.isBlank()) return
+        requestSpeechAudioFocus()
         val queueMode = if (useAddQueue) TextToSpeech.QUEUE_ADD else TextToSpeech.QUEUE_FLUSH
-        runCatching { engine.speak(spoken, queueMode, null, "sm_${System.currentTimeMillis()}") }
+        val uttId = "sm_${generation}_${localUtteranceSeq.getAndIncrement()}"
+        runCatching { engine.speak(spoken, queueMode, null, uttId) }
+    }
+
+    private fun parseUtteranceGen(utteranceId: String?): Long? {
+        if (utteranceId.isNullOrBlank() || !utteranceId.startsWith("sm_")) return null
+        return utteranceId.removePrefix("sm_").substringBefore('_').toLongOrNull()
+    }
+
+    private fun requestSpeechAudioFocus() {
+        val am = audioManager ?: return
+        if (hasAudioFocus) return
+        val granted = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build(),
+                    )
+                    .setOnAudioFocusChangeListener { /* graceful transient ducking */ }
+                    .build()
+                audioFocusRequest = req
+                am.requestAudioFocus(req) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+            } else {
+                @Suppress("DEPRECATION")
+                am.requestAudioFocus(
+                    null,
+                    AudioManager.STREAM_MUSIC,
+                    AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK,
+                ) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+            }
+        }.getOrDefault(false)
+        hasAudioFocus = granted
+    }
+
+    private fun abandonSpeechAudioFocus() {
+        if (!hasAudioFocus) return
+        val am = audioManager ?: return
+        hasAudioFocus = false
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                (audioFocusRequest as? AudioFocusRequest)?.let { am.abandonAudioFocusRequest(it) }
+                audioFocusRequest = null
+            } else {
+                @Suppress("DEPRECATION")
+                am.abandonAudioFocus(null)
+            }
+        }
     }
 
     private fun appendEntry(role: TranscriptEntry.Role, text: String, emotion: AgentEmotion) {

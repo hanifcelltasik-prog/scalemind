@@ -77,6 +77,7 @@ fun SettingsOverlayScreen(
     offlineTtsStatus: TtsAvailabilityStatus = TtsAvailabilityStatus(),
     offlineVoices: List<OfflineVoiceOption> = emptyList(),
     onTestOfflineVoice: () -> Unit = {},
+    onRefreshOfflineVoices: () -> Unit = {},
     onClose: () -> Unit,
 ) {
     val colors = LocalSkeuoColors.current
@@ -366,6 +367,7 @@ fun SettingsOverlayScreen(
                         offlineTtsStatus = offlineTtsStatus,
                         offlineVoices = offlineVoices,
                         onTestOfflineVoice = onTestOfflineVoice,
+                        onRefreshOfflineVoices = onRefreshOfflineVoices,
                     )
                 }
 

@@ -420,6 +420,8 @@
     <string name="offline_tts_emotion_prosody">Intonasi Sesuai Emosi</string>
     <string name="offline_tts_btn_test">Tes Suara</string>
     <string name="offline_tts_btn_download">Unduh Paket Suara</string>
+    <string name="offline_tts_refresh">Muat Ulang Suara</string>
+    <string name="offline_tts_fallback_title">Pengaturan Suara Offline (Lokal / Fallback)</string>
     <string name="brain_sandbox_title">Uji Prediksi Langsung</string>
     <string name="brain_sandbox_hint">Uji frasa (mis. "nol in mangkok")…</string>
     <string name="brain_sandbox_btn_test">Uji</string>
