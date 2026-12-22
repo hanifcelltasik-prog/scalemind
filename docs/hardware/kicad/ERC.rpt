@@ -1,0 +1,95 @@
+ERC report (2026-12-22T16:00:05+0700, Encoding UTF8)
+
+***** Sheet /
+[lib_symbol_issues]: The current configuration does not include the symbol library 'ScaleMind'
+    ; warning
+    @(2000 mils, 4200 mils): Symbol J1 [LoadCell_4Wire]
+[lib_symbol_issues]: The current configuration does not include the symbol library 'ScaleMind'
+    ; warning
+    @(5000 mils, 4400 mils): Symbol U2 [HX711_Module_Green]
+[lib_symbol_mismatch]: Symbol '+3V3' doesn't match copy in library 'power'
+    ; warning
+    @(6000 mils, 3800 mils): Symbol #PWR01 [+3V3]
+[lib_symbol_mismatch]: Symbol 'GND' doesn't match copy in library 'power'
+    ; warning
+    @(6000 mils, 5000 mils): Symbol #PWR02 [GND]
+[lib_symbol_mismatch]: Symbol '+3V3' doesn't match copy in library 'power'
+    ; warning
+    @(3600 mils, 7200 mils): Symbol #PWR13 [+3V3]
+[lib_symbol_mismatch]: Symbol 'C' doesn't match copy in library 'Device'
+    ; warning
+    @(3600 mils, 7400 mils): Symbol C1 [C]
+[lib_symbol_mismatch]: Symbol 'GND' doesn't match copy in library 'power'
+    ; warning
+    @(3600 mils, 7600 mils): Symbol #PWR14 [GND]
+[lib_symbol_mismatch]: Symbol 'C' doesn't match copy in library 'Device'
+    ; warning
+    @(4400 mils, 7400 mils): Symbol C2 [C]
+[lib_symbol_mismatch]: Symbol '+3V3' doesn't match copy in library 'power'
+    ; warning
+    @(7800 mils, 3700 mils): Symbol #PWR03 [+3V3]
+[lib_symbol_mismatch]: Symbol 'PWR_FLAG' doesn't match copy in library 'power'
+    ; warning
+    @(7800 mils, 3900 mils): Symbol #FLG01 [PWR_FLAG]
+[lib_symbol_mismatch]: Symbol 'PWR_FLAG' doesn't match copy in library 'power'
+    ; warning
+    @(7800 mils, 5000 mils): Symbol #FLG02 [PWR_FLAG]
+[lib_symbol_mismatch]: Symbol 'GND' doesn't match copy in library 'power'
+    ; warning
+    @(7800 mils, 5200 mils): Symbol #PWR04 [GND]
+[lib_symbol_issues]: The current configuration does not include the symbol library 'ScaleMind'
+    ; warning
+    @(9000 mils, 4400 mils): Symbol U1 [ESP32_DevKit_V1]
+[lib_symbol_mismatch]: Symbol '+3V3' doesn't match copy in library 'power'
+    ; warning
+    @(10800 mils, 3800 mils): Symbol #PWR08 [+3V3]
+[lib_symbol_mismatch]: Symbol 'R' doesn't match copy in library 'Device'
+    ; warning
+    @(10800 mils, 4000 mils): Symbol R4 [R]
+[lib_symbol_mismatch]: Symbol '+3V3' doesn't match copy in library 'power'
+    ; warning
+    @(11200 mils, 3000 mils): Symbol #PWR05 [+3V3]
+[lib_symbol_mismatch]: Symbol 'R' doesn't match copy in library 'Device'
+    ; warning
+    @(10600 mils, 4800 mils): Symbol R2 [R]
+[lib_symbol_mismatch]: Symbol 'R' doesn't match copy in library 'Device'
+    ; warning
+    @(11200 mils, 3200 mils): Symbol R1 [R]
+[lib_symbol_mismatch]: Symbol 'C' doesn't match copy in library 'Device'
+    ; warning
+    @(11400 mils, 4400 mils): Symbol C3 [C]
+[lib_symbol_mismatch]: Symbol 'GND' doesn't match copy in library 'power'
+    ; warning
+    @(11400 mils, 4600 mils): Symbol #PWR09 [GND]
+[lib_symbol_mismatch]: Symbol 'LED' doesn't match copy in library 'Device'
+    ; warning
+    @(11200 mils, 5300 mils): Symbol D1 [LED]
+[lib_symbol_mismatch]: Symbol 'GND' doesn't match copy in library 'power'
+    ; warning
+    @(11200 mils, 5500 mils): Symbol #PWR11 [GND]
+[lib_symbol_mismatch]: Symbol 'SW_Push' doesn't match copy in library 'Switch'
+    ; warning
+    @(12000 mils, 4400 mils): Symbol SW1 [SW_Push]
+[lib_symbol_mismatch]: Symbol 'GND' doesn't match copy in library 'power'
+    ; warning
+    @(12000 mils, 4600 mils): Symbol #PWR10 [GND]
+[lib_symbol_mismatch]: Symbol 'R' doesn't match copy in library 'Device'
+    ; warning
+    @(12000 mils, 5100 mils): Symbol R3 [R]
+[lib_symbol_mismatch]: Symbol '+3V3' doesn't match copy in library 'power'
+    ; warning
+    @(13000 mils, 3200 mils): Symbol #PWR06 [+3V3]
+[lib_symbol_mismatch]: Symbol 'GND' doesn't match copy in library 'power'
+    ; warning
+    @(13000 mils, 3600 mils): Symbol #PWR07 [GND]
+[lib_symbol_mismatch]: Symbol 'LED' doesn't match copy in library 'Device'
+    ; warning
+    @(12600 mils, 5600 mils): Symbol D2 [LED]
+[lib_symbol_mismatch]: Symbol 'GND' doesn't match copy in library 'power'
+    ; warning
+    @(12600 mils, 5800 mils): Symbol #PWR12 [GND]
+[lib_symbol_issues]: The current configuration does not include the symbol library 'ScaleMind'
+    ; warning
+    @(13800 mils, 3400 mils): Symbol J2 [DS18B20_Probe]
+
+ ** ERC messages: 30  Errors 0  Warnings 30

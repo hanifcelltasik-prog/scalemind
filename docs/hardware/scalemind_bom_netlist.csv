@@ -1,0 +1,25 @@
+Category,Designator_or_Net,Component_or_From,Qty_or_To,Notes,Source
+BOM,U1,"ESP32 DevKit V1 (ESP-WROOM-32, 30-Pin, 4 MB Flash)",1,"MCU Dual-Core AMP, BT Classic SPP + BLE GATT",board_pins.h
+BOM,U2,"Modul HX711 PCB Hijau (Pasaran Indonesia, SOP-16)",1,Mod Pin 15 (RATE) ke VCC untuk 80 SPS,bsp_hx711.c
+BOM,J1,"Load Cell Bar TAL220 / YZC-131 (4-Kabel, 1/5/10 kg)",1,"Merah=E+, Hitam=E-, Putih=A-, Hijau=A+",metrology_engine.c
+BOM,J2,Probe Suhu DS18B20 Waterproof Stainless (Opsional),1,"Merah=VDD, Hitam=GND, Kuning=DQ (RMT 1-Wire)",bsp_ds18b20_rmt.c
+BOM,SW1,"Tactile Push Button 6x6 mm (NO, Active-LOW)",1,"SHORT=PTT, DOUBLE=TARE, LONG=PAIR",bsp_button.c
+BOM,D1,LED 5 mm Biru,1,Indikator Status Bluetooth,app_main.c
+BOM,D2,LED 5 mm Hijau,1,Indikator Probe DS18B20,app_main.c
+BOM,R1,Resistor 4.7 kΩ 1/4W 1%,1,External Pull-Up DS18B20 DQ -> 3V3,bsp_ds18b20_rmt.c
+BOM,"R2, R3",Resistor 330 Ω 1/4W 1%,2,Current Limiting LED D1 & D2,app_main.c
+BOM,R4,Resistor 10 kΩ 1/4W 1%,1,WAJIB: External Pull-Up BTN GPIO 27 -> 3V3,bsp_button.c
+BOM,"R5, R6",Resistor 1 kΩ & 2 kΩ 1/4W (Opsional),2,Voltage Divider DT hanya jika HX711 disuplai 5V,SAFETY_NOTE
+BOM,C1,Kapasitor Keramik 100 nF (104),1,Decoupling rail 3V3 dekat HX711,ANALOG_RAIL
+BOM,C2,Kapasitor Elektrolit 47 µF / 16 V,1,Filter ripple RF BT pada rail 3V3,sdkconfig.defaults
+BOM,C3,Kapasitor Keramik 100 nF (Opsional),1,Hardware debounce paralel SW1,bsp_button.c
+NET,HX711_DOUT,ESP32 GPIO 26 (D26),U2 HX711 DT,"Input NEGEDGE ISR, weak internal pull-up ON",board_pins.h
+NET,HX711_SCK,ESP32 GPIO 25 (D25),U2 HX711 SCK,Output Push-Pull,board_pins.h
+NET,DS18B20_DQ,ESP32 GPIO 16 (RX2),J2 DS18B20 Kuning + R1 4.7kΩ->3V3,RMT 1-Wire Open-Drain,board_pins.h
+NET,LED_BT_STATUS,ESP32 GPIO 2 (D2),R2 330Ω -> D1 Anoda -> GND,Active-HIGH (+ onboard LED DevKit V1),board_pins.h
+NET,LED_TEMP_PROBE,ESP32 GPIO 15 (D15),R3 330Ω -> D2 Anoda -> GND,Active-HIGH (Strapping pin MTDO),board_pins.h
+NET,BTN_INTERACT,ESP32 GPIO 27 (D27),SW1->GND + R4 10kΩ->3V3 (+ C3 opt),"Active-LOW, internal pull-up DISABLED",board_pins.h
+NET,LC_EXCIT_POS,U2 HX711 E+,J1 Load Cell Merah,Excitation (+),STANDARD_4WIRE
+NET,LC_EXCIT_NEG,U2 HX711 E-,J1 Load Cell Hitam,Excitation (-),STANDARD_4WIRE
+NET,LC_SIG_NEG,U2 HX711 A-,J1 Load Cell Putih,Channel A Signal (-),STANDARD_4WIRE
+NET,LC_SIG_POS,U2 HX711 A+,J1 Load Cell Hijau,Channel A Signal (+),STANDARD_4WIRE

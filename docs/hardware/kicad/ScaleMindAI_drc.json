@@ -1,0 +1,334 @@
+{
+    "$schema": "https://schemas.kicad.org/drc.v1.json",
+    "coordinate_units": "mm",
+    "date": "2026-12-22T16:03:44+0700",
+    "kicad_version": "9.0.6",
+    "schematic_parity": [],
+    "source": "ScaleMindAI.kicad_pcb",
+    "unconnected_items": [],
+    "violations": [
+        {
+            "description": "Footprint 'MountingHole_3.2mm_M3' does not match copy in library 'MountingHole'.",
+            "items": [
+                {
+                    "description": "Footprint <no reference designator>",
+                    "pos": {
+                        "x": 4.0,
+                        "y": 4.0
+                    },
+                    "uuid": "077bc6ca-0741-5e8a-bfb0-813fa71d4668"
+                }
+            ],
+            "severity": "warning",
+            "type": "lib_footprint_mismatch"
+        },
+        {
+            "description": "Footprint 'MountingHole_3.2mm_M3' does not match copy in library 'MountingHole'.",
+            "items": [
+                {
+                    "description": "Footprint <no reference designator>",
+                    "pos": {
+                        "x": 76.0,
+                        "y": 4.0
+                    },
+                    "uuid": "af06f540-ce14-58d7-838c-e328e1433880"
+                }
+            ],
+            "severity": "warning",
+            "type": "lib_footprint_mismatch"
+        },
+        {
+            "description": "Footprint 'MountingHole_3.2mm_M3' does not match copy in library 'MountingHole'.",
+            "items": [
+                {
+                    "description": "Footprint <no reference designator>",
+                    "pos": {
+                        "x": 4.0,
+                        "y": 56.0
+                    },
+                    "uuid": "f3b5352c-bd57-5667-9411-c7031c964ea5"
+                }
+            ],
+            "severity": "warning",
+            "type": "lib_footprint_mismatch"
+        },
+        {
+            "description": "Footprint 'MountingHole_3.2mm_M3' does not match copy in library 'MountingHole'.",
+            "items": [
+                {
+                    "description": "Footprint <no reference designator>",
+                    "pos": {
+                        "x": 76.0,
+                        "y": 56.0
+                    },
+                    "uuid": "35601655-a459-545f-ba01-2fdc97999a74"
+                }
+            ],
+            "severity": "warning",
+            "type": "lib_footprint_mismatch"
+        },
+        {
+            "description": "Footprint 'ESP32_DevKit_V1_30Pin' not found in library 'Module'.",
+            "items": [
+                {
+                    "description": "Footprint U1",
+                    "pos": {
+                        "x": 22.0,
+                        "y": 30.0
+                    },
+                    "uuid": "845636f6-6bf5-5ba9-9066-68cbd0dca701"
+                }
+            ],
+            "severity": "warning",
+            "type": "lib_footprint_issues"
+        },
+        {
+            "description": "The current configuration does not include the footprint library 'ScaleMind'.",
+            "items": [
+                {
+                    "description": "Footprint U2",
+                    "pos": {
+                        "x": 52.0,
+                        "y": 19.81
+                    },
+                    "uuid": "22bfdd04-c34c-5930-8fa4-54a50a261460"
+                }
+            ],
+            "severity": "warning",
+            "type": "lib_footprint_issues"
+        },
+        {
+            "description": "Footprint 'PinHeader_1x04_P2.54mm' not found in library 'Connector'.",
+            "items": [
+                {
+                    "description": "Footprint J1",
+                    "pos": {
+                        "x": 68.0,
+                        "y": 19.81
+                    },
+                    "uuid": "a64ed028-412a-59aa-85c6-eb85a3db3762"
+                }
+            ],
+            "severity": "warning",
+            "type": "lib_footprint_issues"
+        },
+        {
+            "description": "Footprint 'C_Disc_P5.0mm' not found in library 'Capacitor_THT'.",
+            "items": [
+                {
+                    "description": "Footprint C1",
+                    "pos": {
+                        "x": 44.0,
+                        "y": 16.0
+                    },
+                    "uuid": "e186339f-d0c0-5cf9-bbd3-bd15fe717cc2"
+                }
+            ],
+            "severity": "warning",
+            "type": "lib_footprint_issues"
+        },
+        {
+            "description": "Footprint 'CP_Radial_D5.0mm_P2.5mm' not found in library 'Capacitor_THT'.",
+            "items": [
+                {
+                    "description": "Footprint C2",
+                    "pos": {
+                        "x": 44.0,
+                        "y": 11.0
+                    },
+                    "uuid": "02b722fe-5fb5-51a0-a46d-ea7e00e88fa7"
+                }
+            ],
+            "severity": "warning",
+            "type": "lib_footprint_issues"
+        },
+        {
+            "description": "Footprint 'PinHeader_1x03_P2.54mm' not found in library 'Connector'.",
+            "items": [
+                {
+                    "description": "Footprint J2",
+                    "pos": {
+                        "x": 68.0,
+                        "y": 35.08
+                    },
+                    "uuid": "11d344af-0d35-5064-93e6-954c21076cae"
+                }
+            ],
+            "severity": "warning",
+            "type": "lib_footprint_issues"
+        },
+        {
+            "description": "Footprint 'R_Axial_DIN0207_P10.16mm' not found in library 'Resistor_THT'.",
+            "items": [
+                {
+                    "description": "Footprint R1",
+                    "pos": {
+                        "x": 58.0,
+                        "y": 32.54
+                    },
+                    "uuid": "1b417d75-6602-5e1f-918b-7a21d0e13b04"
+                }
+            ],
+            "severity": "warning",
+            "type": "lib_footprint_issues"
+        },
+        {
+            "description": "Footprint 'SW_PUSH_6mm' does not match copy in library 'Button_Switch_THT'.",
+            "items": [
+                {
+                    "description": "Footprint SW1",
+                    "pos": {
+                        "x": 66.0,
+                        "y": 48.0
+                    },
+                    "uuid": "a73faf75-69a3-5075-bc14-fff8f29bdd89"
+                }
+            ],
+            "severity": "warning",
+            "type": "lib_footprint_mismatch"
+        },
+        {
+            "description": "Footprint 'R_Axial_DIN0207_P10.16mm' not found in library 'Resistor_THT'.",
+            "items": [
+                {
+                    "description": "Footprint R4",
+                    "pos": {
+                        "x": 54.0,
+                        "y": 45.75
+                    },
+                    "uuid": "88ad99ea-c583-525c-8cc1-bff6457f2938"
+                }
+            ],
+            "severity": "warning",
+            "type": "lib_footprint_issues"
+        },
+        {
+            "description": "Footprint 'C_Disc_P5.0mm' not found in library 'Capacitor_THT'.",
+            "items": [
+                {
+                    "description": "Footprint C3",
+                    "pos": {
+                        "x": 59.08,
+                        "y": 52.0
+                    },
+                    "uuid": "037dd5b9-ea13-50fa-8a56-9bb940c8b1bd"
+                }
+            ],
+            "severity": "warning",
+            "type": "lib_footprint_issues"
+        },
+        {
+            "description": "Footprint 'R_Axial_DIN0207_P7.62mm' not found in library 'Resistor_THT'.",
+            "items": [
+                {
+                    "description": "Footprint R2",
+                    "pos": {
+                        "x": 43.0,
+                        "y": 40.16
+                    },
+                    "uuid": "5edf03ab-4c09-569c-a126-88c5b5cd0f95"
+                }
+            ],
+            "severity": "warning",
+            "type": "lib_footprint_issues"
+        },
+        {
+            "description": "Footprint 'LED_D5.0mm' does not match copy in library 'LED_THT'.",
+            "items": [
+                {
+                    "description": "Footprint D1",
+                    "pos": {
+                        "x": 51.0,
+                        "y": 52.0
+                    },
+                    "uuid": "8635a0e5-f515-5e2f-af02-1120c692a7af"
+                }
+            ],
+            "severity": "warning",
+            "type": "lib_footprint_mismatch"
+        },
+        {
+            "description": "Footprint 'R_Axial_DIN0207_P7.62mm' not found in library 'Resistor_THT'.",
+            "items": [
+                {
+                    "description": "Footprint R3",
+                    "pos": {
+                        "x": 43.0,
+                        "y": 42.7
+                    },
+                    "uuid": "6276a54d-967d-561e-b16c-6a1be3aa08d0"
+                }
+            ],
+            "severity": "warning",
+            "type": "lib_footprint_issues"
+        },
+        {
+            "description": "Footprint 'LED_D5.0mm' does not match copy in library 'LED_THT'.",
+            "items": [
+                {
+                    "description": "Footprint D2",
+                    "pos": {
+                        "x": 41.0,
+                        "y": 52.0
+                    },
+                    "uuid": "05f08d42-267d-5560-82af-473ae587cf8f"
+                }
+            ],
+            "severity": "warning",
+            "type": "lib_footprint_mismatch"
+        },
+        {
+            "description": "Text height out of range (board setup constraints silk text height min height 0,8000 mm; actual 0,7200 mm)",
+            "items": [
+                {
+                    "description": "PCB text 'E+ E- A- A+' on F.Silkscreen",
+                    "pos": {
+                        "x": 74.0,
+                        "y": 19.8
+                    },
+                    "uuid": "6b0d4432-47e8-5724-ba9f-28d126e92ee4"
+                }
+            ],
+            "severity": "warning",
+            "type": "text_height"
+        },
+        {
+            "description": "Silkscreen clipped by solder mask",
+            "items": [
+                {
+                    "description": "Rectangle of SW1 on F.Silkscreen",
+                    "pos": {
+                        "x": 62.8,
+                        "y": 44.8
+                    },
+                    "uuid": "d0eec4e2-af0b-53fe-81e2-42eea2c2f7a6"
+                }
+            ],
+            "severity": "warning",
+            "type": "silk_over_copper"
+        },
+        {
+            "description": "Silkscreen overlap",
+            "items": [
+                {
+                    "description": "Reference field of J2",
+                    "pos": {
+                        "x": 68.0,
+                        "y": 30.08
+                    },
+                    "uuid": "40f97ced-67df-5d15-8789-44e9400d8d27"
+                },
+                {
+                    "description": "PCB text 'J2 DS18B20' on F.Silkscreen",
+                    "pos": {
+                        "x": 68.0,
+                        "y": 30.2
+                    },
+                    "uuid": "43ec40cf-1b84-546b-88fa-cce9fb1f5906"
+                }
+            ],
+            "severity": "warning",
+            "type": "silk_overlap"
+        }
+    ]
+}
