@@ -813,11 +813,7 @@ class ScaleTransportManager(
                     runCatching { prev.close() }
                 }
                 bleGatt = runCatching {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                        device.connectGatt(appContext, false, gattCallback, BluetoothDevice.TRANSPORT_LE)
-                    } else {
-                        device.connectGatt(appContext, false, gattCallback)
-                    }
+                    device.connectGatt(appContext, false, gattCallback, BluetoothDevice.TRANSPORT_LE)
                 }.onFailure { err ->
                     Log.e(TAG, "connectGatt failed: ${err.message}")
                     _connectionState.value = ScaleConnectionState.Error(ScaleErrorReason.CONNECT_FAILED, err.message)
@@ -825,7 +821,7 @@ class ScaleTransportManager(
             }
         }
 
-        // Android 6-8 (API 23-27) requires connectGatt on the main looper to avoid status 133 races.
+        // Android 7-8 (API 24-27) benefits from connectGatt on the main looper to avoid status 133 races.
         if (Looper.myLooper() == Looper.getMainLooper()) {
             connectRunnable.run()
         } else {
@@ -1326,6 +1322,7 @@ class ScaleTransportManager(
         systemReceiverRegistered = false
     }
 
+    // Used exclusively for Android protected Bluetooth system broadcasts (ACTION_STATE_CHANGED, ACTION_BOND_STATE_CHANGED, ACTION_FOUND, ACTION_DISCOVERY_FINISHED).
     private fun registerExportedReceiver(receiver: BroadcastReceiver, filter: IntentFilter) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             appContext.registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED)

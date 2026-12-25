@@ -10,7 +10,6 @@ import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URI
-import java.net.URLEncoder
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 
@@ -226,13 +225,16 @@ object VendorCatalogClient {
         }
 
         val sep = if (endpointUrl.contains("?")) "&" else "?"
-        val encodedKey = URLEncoder.encode(cleanKey, "UTF-8")
-        val url = "$endpointUrl${sep}key=$encodedKey&pageSize=100"
+        val url = "$endpointUrl${sep}pageSize=100"
         val client = baseClient.newBuilder()
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(15, TimeUnit.SECONDS)
             .build()
-        val req = Request.Builder().url(url).get().build()
+        val req = Request.Builder()
+            .url(url)
+            .addHeader("x-goog-api-key", cleanKey)
+            .get()
+            .build()
         val startMs = System.currentTimeMillis()
 
         try {
@@ -278,11 +280,7 @@ object VendorCatalogClient {
                         "Synced (${liveModels.size} Live, ${restModels.size} REST, ${latency} ms), but '$normLive' not found."
                     }
                 } else {
-                    if (isId) {
-                        "Gemini OK (${liveModels.size} Live, ${restModels.size} REST, ${latency} ms)"
-                    } else {
-                        "Gemini OK (${liveModels.size} Live, ${restModels.size} REST, ${latency} ms)"
-                    }
+                    "Gemini OK (${liveModels.size} Live, ${restModels.size} REST, ${latency} ms)"
                 }
                 GeminiDualSyncResult(
                     ok = true,

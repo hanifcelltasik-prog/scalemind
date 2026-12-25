@@ -10,7 +10,7 @@ import java.util.Locale
  * Stores sensitive AI tokens & API keys using EncryptedSharedPreferences (Android Keystore).
  * Never hardcode API keys in source or APK resources.
  * Each OpenAI-compatible provider preset gets its own encrypted slot so keys never collide.
- * Note: API 23 Keystore quirks are caught gracefully with an in-memory fallback for that session.
+ * Note: rare OEM Android Keystore quirks (API 24+) are caught gracefully with an in-memory fallback for that session.
  */
 class AgentCredentialStore(context: Context) {
     private val memoryFallback = LinkedHashMap<String, String>()

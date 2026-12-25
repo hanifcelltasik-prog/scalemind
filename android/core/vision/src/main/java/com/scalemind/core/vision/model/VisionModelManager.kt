@@ -9,6 +9,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.io.File
 import java.io.FileOutputStream
+import java.io.InputStream
+import java.io.OutputStream
 
 /**
  * Manages the bundled default INT8 model plus user-imported custom `.tflite` / `labels.txt` files
@@ -57,7 +59,7 @@ class VisionModelManager(
 
             context.contentResolver.openInputStream(modelUri)?.use { input ->
                 FileOutputStream(modelFile).use { output ->
-                    val bytesCopied = input.copyTo(output)
+                    val bytesCopied = copyWithLimit(input, output, ModelTensorValidator.MAX_FILE_BYTES)
                     val sizeCheck = ModelTensorValidator.validateFileSize(bytesCopied)
                     if (sizeCheck is ModelValidationResult.Invalid) {
                         targetDir.deleteRecursively()
@@ -66,10 +68,17 @@ class VisionModelManager(
                 }
             } ?: throw IllegalStateException("Cannot open model URI")
 
+            if (!hasTfliteMagicHeader(modelFile)) {
+                targetDir.deleteRecursively()
+                throw IllegalArgumentException("File is not a valid TensorFlow Lite FlatBuffer model (missing TFL3 header)")
+            }
+
             val labelsFile = if (labelsUri != null) {
                 File(targetDir, "labels.txt").also { dst ->
                     context.contentResolver.openInputStream(labelsUri)?.use { input ->
-                        FileOutputStream(dst).use { output -> input.copyTo(output) }
+                        FileOutputStream(dst).use { output ->
+                            copyWithLimit(input, output, MAX_LABELS_BYTES)
+                        }
                     }
                 }
             } else {
@@ -175,6 +184,33 @@ class VisionModelManager(
         const val DEFAULT_MODEL_ID = "default_efficientdet_lite0_int8"
         const val DEFAULT_MODEL_ASSET = "models/default_detector_int8.tflite"
         const val DEFAULT_LABELS_ASSET = "models/default_labels.txt"
+        const val MAX_LABELS_BYTES: Long = 1L * 1024L * 1024L
+
+        internal fun copyWithLimit(input: InputStream, output: OutputStream, maxBytes: Long): Long {
+            val buffer = ByteArray(16 * 1024)
+            var total = 0L
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                total += read
+                if (total > maxBytes) {
+                    throw IllegalArgumentException("Imported file exceeds $maxBytes byte limit")
+                }
+                output.write(buffer, 0, read)
+            }
+            return total
+        }
+
+        internal fun hasTfliteMagicHeader(file: File): Boolean {
+            if (!file.exists() || file.length() < 8L) return false
+            val header = ByteArray(8)
+            val read = file.inputStream().use { it.read(header) }
+            if (read < 8) return false
+            return header[4] == 'T'.code.toByte() &&
+                header[5] == 'F'.code.toByte() &&
+                header[6] == 'L'.code.toByte() &&
+                header[7] == '3'.code.toByte()
+        }
 
         private const val PREFS_NAME = "scalemind_vision_prefs"
         private const val KEY_CUSTOM_ID = "custom_id"

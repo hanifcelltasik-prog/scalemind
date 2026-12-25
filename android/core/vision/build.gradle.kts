@@ -8,7 +8,7 @@ android {
     compileSdk = 35
 
     defaultConfig {
-        minSdk = 23
+        minSdk = 24
         consumerProguardFiles("consumer-rules.pro")
     }
 
@@ -38,7 +38,7 @@ dependencies {
     implementation(libs.androidx.camera.lifecycle)
     api(libs.androidx.camera.view)
 
-    implementation(libs.tensorflow.lite)
+    implementation(libs.litert)
 
     coreLibraryDesugaring(libs.android.desugar.jdk.libs)
 

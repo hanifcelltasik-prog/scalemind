@@ -196,7 +196,16 @@ object SmartScaleToolAdapters {
                 "{\"type\":\"OBJECT\",\"properties\":{\"action\":{\"type\":\"STRING\",\"description\":\"start, pause, or reset\"}},\"required\":[\"action\"]}"
             override val safetyLevel = ToolSafetyLevel.SAFE_WRITE
             override suspend fun execute(argsJson: String): String {
-                val action = runCatching { JSONObject(argsJson).optString("action", "start") }.getOrDefault("start")
+                val action = runCatching { JSONObject(argsJson).optString("action", "start") }
+                    .getOrDefault("start")
+                    .trim()
+                    .lowercase()
+                if (action !in ALLOWED_TIMER_ACTIONS) {
+                    return JSONObject()
+                        .put("ok", false)
+                        .put("error", "INVALID_TIMER_ACTION")
+                        .toString()
+                }
                 onTimerAction(action)
                 return JSONObject().put("ok", true).put("action", action).toString()
             }
@@ -320,7 +329,8 @@ object SmartScaleToolAdapters {
                     return JSONObject().put("ok", false).put("error", "MISSING_KEY_OR_CONTENT").toString()
                 }
                 val key = PatternLearnerEngine.normalizeKey(rawKey)
-                val cat = args.optString("category", "CONTEXT").uppercase().ifBlank { "CONTEXT" }
+                val rawCat = args.optString("category", "CONTEXT").trim().uppercase()
+                val cat = if (rawCat in ALLOWED_MEMORY_CATEGORIES) rawCat else "CONTEXT"
                 val existing = database.agentMemoryDao().getByKey(key)
                 val now = System.currentTimeMillis()
                 val id = database.agentMemoryDao().upsert(
@@ -389,7 +399,8 @@ object SmartScaleToolAdapters {
                     return JSONObject().put("ok", false).put("error", "EMPTY_NOTE").toString()
                 }
                 val finalTitle = title.ifEmpty { body.take(36) }
-                val cat = args.optString("category", "GENERAL").uppercase().ifBlank { "GENERAL" }
+                val rawCat = args.optString("category", "GENERAL").trim().uppercase()
+                val cat = if (rawCat in ALLOWED_NOTE_CATEGORIES) rawCat else "GENERAL"
                 val s = snapshotProvider()
                 val attach = if (args.has("attach_live_scale")) {
                     args.optBoolean("attach_live_scale", false)
@@ -646,6 +657,13 @@ object SmartScaleToolAdapters {
                 val args = runCatching { JSONObject(argsJson) }.getOrDefault(JSONObject())
                 val arr = args.optJSONArray("items")
                     ?: return JSONObject().put("ok", false).put("error", "MISSING_ITEMS_ARRAY").toString()
+                if (arr.length() > MAX_PRICE_BATCH_ITEMS) {
+                    return JSONObject()
+                        .put("ok", false)
+                        .put("error", "BATCH_TOO_LARGE")
+                        .put("max_items", MAX_PRICE_BATCH_ITEMS)
+                        .toString()
+                }
                 val savedArr = JSONArray()
                 val names = mutableListOf<String>()
                 var skipped = 0
@@ -810,10 +828,19 @@ object SmartScaleToolAdapters {
                 val args = runCatching { JSONObject(argsJson) }.getOrDefault(JSONObject())
                 val s = snapshotProvider()
                 val rawName = args.optString("item_name", "").trim()
-                val explicitWeight = if (args.has("weight_g") && !args.isNull("weight_g")) args.optDouble("weight_g").toFloat() else null
-                val weightG = (explicitWeight ?: s.weightGrams).coerceAtLeast(0f)
-                val explicitTotal = if (args.has("total_amount") && !args.isNull("total_amount")) args.optLong("total_amount", -1L) else -1L
-                val currency = args.optString("currency", "IDR").uppercase().ifBlank { "IDR" }
+                val explicitWeight = if (args.has("weight_g") && !args.isNull("weight_g")) {
+                    args.optDouble("weight_g").takeIf { it.isFinite() }?.toFloat()?.coerceIn(0f, MAX_WEIGHT_GRAMS)
+                } else {
+                    null
+                }
+                val weightG = (explicitWeight ?: s.weightGrams).takeIf { it.isFinite() }?.coerceIn(0f, MAX_WEIGHT_GRAMS) ?: 0f
+                val explicitTotal = if (args.has("total_amount") && !args.isNull("total_amount")) {
+                    val rawTotal = args.optLong("total_amount", -1L)
+                    if (rawTotal in 0L..MAX_CART_TOTAL_AMOUNT) rawTotal else -1L
+                } else {
+                    -1L
+                }
+                val currency = args.optString("currency", "IDR").uppercase().ifBlank { "IDR" }.take(6)
 
                 if (rawName.isNotEmpty() && explicitTotal >= 0L) {
                     addFn(rawName, weightG, explicitTotal, currency)
@@ -1134,7 +1161,7 @@ object SmartScaleToolAdapters {
                                 database.agentNoteDao().updateFull(
                                     id = existing.id,
                                     title = existing.title,
-                                    body = (existing.body + runner.buildNoteUpdateAppendix()).take(1000),
+                                    body = (existing.body + runner.buildNoteUpdateAppendix()).take(MAX_NOTE_BODY_CHARS),
                                     category = existing.category,
                                     weightGrams = cur.currentWeightG,
                                     tempCelsius = cur.currentTempC,
@@ -1349,6 +1376,14 @@ object SmartScaleToolAdapters {
             .put("base_unit_label", baseLabel)
             .put("currency", currency)
     }
+
+    private const val MAX_NOTE_BODY_CHARS = 4000
+    internal const val MAX_PRICE_BATCH_ITEMS = 50
+    internal const val MAX_WEIGHT_GRAMS = 500_000f
+    internal const val MAX_CART_TOTAL_AMOUNT = 1_000_000_000L
+    internal val ALLOWED_TIMER_ACTIONS = setOf("start", "pause", "reset")
+    internal val ALLOWED_NOTE_CATEGORIES = setOf("GENERAL", "BARISTA", "CULINARY", "RESIN", "IDEA", "RECIPE", "COMMERCE")
+    internal val ALLOWED_MEMORY_CATEGORIES = setOf("PREFERENCE", "HABIT", "CONTEXT", "RECIPE")
 
     private fun round2(v: Float): Double = (v * 100.0).roundToInt() / 100.0
     private fun round1(v: Float): Double = (v * 10.0).roundToInt() / 10.0

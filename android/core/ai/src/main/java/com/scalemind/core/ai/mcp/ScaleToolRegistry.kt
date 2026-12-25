@@ -21,15 +21,25 @@ sealed interface ToolExecutionOutcome {
 class ScaleToolRegistry(
     private val timeoutMs: Long = 5_000L,
 ) {
+    private data class PendingEntry(
+        val tool: AgentTool,
+        val argsJson: String,
+        val createdAtMs: Long,
+    )
+
     private val tools = LinkedHashMap<String, AgentTool>()
-    private val pendingConfirmations = ConcurrentHashMap<String, Pair<AgentTool, String>>()
+    private val pendingConfirmations = ConcurrentHashMap<String, PendingEntry>()
 
     fun register(tool: AgentTool) {
-        require(!isBlockedName(tool.name)) {
-            "Tool '${tool.name}' violates safety deny-list (calibration/reset/OTA commands are forbidden for AI)."
+        val name = tool.name.trim()
+        require(VALID_TOOL_NAME_REGEX.matches(name)) {
+            "Tool '$name' contains invalid characters (allowed: [a-zA-Z0-9_])."
+        }
+        require(!isBlockedName(name)) {
+            "Tool '$name' violates safety deny-list (calibration/reset/OTA commands are forbidden for AI)."
         }
         synchronized(tools) {
-            tools[tool.name] = tool
+            tools[name] = tool
         }
     }
 
@@ -65,10 +75,31 @@ class ScaleToolRegistry(
             )
 
         if (tool.safetyLevel == ToolSafetyLevel.CONFIRM_REQUIRED) {
-            pendingConfirmations[callId] = tool to argsJson
+            val nowMs = System.currentTimeMillis()
+            pruneExpiredConfirmations(nowMs)
+            val safeCallId = callId.trim()
+            if (safeCallId.isEmpty()) {
+                return ToolExecutionOutcome.Denied(
+                    JSONObject().put("ok", false).put("error", "INVALID_CALL_ID").toString(),
+                )
+            }
+            if (pendingConfirmations.size >= MAX_PENDING_CONFIRMATIONS) {
+                return ToolExecutionOutcome.Denied(
+                    JSONObject().put("ok", false).put("error", "TOO_MANY_PENDING_CONFIRMATIONS").toString(),
+                )
+            }
+            val existing = pendingConfirmations.putIfAbsent(
+                safeCallId,
+                PendingEntry(tool = tool, argsJson = argsJson, createdAtMs = nowMs),
+            )
+            if (existing != null) {
+                return ToolExecutionOutcome.Denied(
+                    JSONObject().put("ok", false).put("error", "DUPLICATE_CALL_ID").toString(),
+                )
+            }
             return ToolExecutionOutcome.AwaitingConfirmation(
                 PendingToolConfirmation(
-                    callId = callId,
+                    callId = safeCallId,
                     toolName = tool.name,
                     argsJson = argsJson,
                     summary = "${tool.name}($argsJson)",
@@ -80,16 +111,32 @@ class ScaleToolRegistry(
     }
 
     suspend fun confirmAndExecute(callId: String, approved: Boolean): ToolExecutionOutcome {
-        val entry = pendingConfirmations.remove(callId)
+        val nowMs = System.currentTimeMillis()
+        val entry = pendingConfirmations.remove(callId.trim())
             ?: return ToolExecutionOutcome.Denied(
                 JSONObject().put("ok", false).put("error", "CONFIRMATION_EXPIRED").toString(),
             )
+        if (nowMs - entry.createdAtMs > CONFIRMATION_TTL_MS) {
+            return ToolExecutionOutcome.Denied(
+                JSONObject().put("ok", false).put("error", "CONFIRMATION_EXPIRED").toString(),
+            )
+        }
         if (!approved) {
             return ToolExecutionOutcome.Completed(
                 JSONObject().put("ok", false).put("cancelled_by_user", true).toString(),
             )
         }
-        return executeSafely(entry.first, entry.second)
+        return executeSafely(entry.tool, entry.argsJson)
+    }
+
+    private fun pruneExpiredConfirmations(nowMs: Long) {
+        val it = pendingConfirmations.entries.iterator()
+        while (it.hasNext()) {
+            val e = it.next()
+            if (nowMs - e.value.createdAtMs > CONFIRMATION_TTL_MS) {
+                it.remove()
+            }
+        }
     }
 
     fun buildGeminiFunctionDeclarations(
@@ -155,6 +202,10 @@ class ScaleToolRegistry(
         }
 
     companion object {
+        private const val MAX_PENDING_CONFIRMATIONS = 16
+        private const val CONFIRMATION_TTL_MS = 120_000L
+        private val VALID_TOOL_NAME_REGEX = Regex("^[a-zA-Z0-9_]+$")
+
         private val BLOCKED_TOKENS = listOf(
             "cal_zero",
             "cal_temp",
@@ -172,7 +223,7 @@ class ScaleToolRegistry(
         )
 
         fun isBlockedName(name: String): Boolean {
-            val norm = name.trim().lowercase()
+            val norm = name.trim().lowercase().replace('-', '_').replace('.', '_')
             return BLOCKED_TOKENS.any { token -> norm.contains(token) } || norm == "cal" || norm.startsWith("cal_")
         }
     }

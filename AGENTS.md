@@ -18,7 +18,7 @@
 - Setiap perubahan firmware di masa depan wajib **software-only** dan *backward-compatible*.
 
 ### B. Aplikasi Android (`android/`) — 7 Modul AI-First
-- `minSdk = 23` (Android 6.0), `targetSdk = 35`, `compileSdk = 35`, `isCoreLibraryDesugaringEnabled = true`.
+- `minSdk = 24` (Android 7.0), `targetSdk = 35`, `compileSdk = 35`, `abiFilters = ["arm64-v8a"]`, `isCoreLibraryDesugaringEnabled = true`.
 - Modul Gradle:
   - `:app` — Shell navigasi, BT manager, Calibration Wizard manual, Settings, wiring `SmartScaleToolAdapters`.
   - `:core:scale-link` — Protokol BT SPP/BLE 20 Hz + XOR CS validator + izin dual-tier API 23/31+ + simulator.

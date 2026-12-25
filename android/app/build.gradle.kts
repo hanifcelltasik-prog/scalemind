@@ -41,14 +41,14 @@ android {
 
     defaultConfig {
         applicationId = appId
-        minSdk = 23
+        minSdk = 24
         targetSdk = 35
         versionCode = vCode
         versionName = vName
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         ndk {
-            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+            abiFilters += listOf("arm64-v8a")
         }
 
         buildConfigField("String", "APP_BRAND_NAME", "\"$appBrandName\"")
@@ -58,7 +58,18 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
+        }
+    }
+
+    packaging {
+        jniLibs {
+            useLegacyPackaging = false
         }
     }
 

@@ -35,6 +35,8 @@ object VendorManifestClient {
         val client = baseClient.newBuilder()
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(10, TimeUnit.SECONDS)
+            .followRedirects(false)
+            .followSslRedirects(false)
             .build()
         val req = Request.Builder()
             .url(url)
@@ -46,15 +48,33 @@ object VendorManifestClient {
                 if (!resp.isSuccessful) {
                     throw IllegalStateException("HTTP ${resp.code}")
                 }
-                val bytes = resp.body?.bytes() ?: throw IllegalStateException("Empty manifest body")
-                if (bytes.size > MAX_MANIFEST_BYTES) {
+                val body = resp.body ?: throw IllegalStateException("Empty manifest body")
+                val declaredLength = body.contentLength()
+                if (declaredLength > MAX_MANIFEST_BYTES) {
                     throw IllegalStateException("Manifest exceeds 128 KB limit")
                 }
+                val bytes = readBytesWithLimit(body.byteStream(), MAX_MANIFEST_BYTES)
                 val text = bytes.toString(Charsets.UTF_8)
                 parseManifest(text, fetchedAtMs = System.currentTimeMillis())
                     ?: throw IllegalStateException("Invalid manifest JSON schema")
             }
         }
+    }
+
+    internal fun readBytesWithLimit(stream: java.io.InputStream, maxBytes: Int): ByteArray {
+        val out = java.io.ByteArrayOutputStream()
+        val buffer = ByteArray(8 * 1024)
+        var total = 0
+        while (true) {
+            val read = stream.read(buffer)
+            if (read < 0) break
+            total += read
+            if (total > maxBytes) {
+                throw IllegalStateException("Manifest exceeds 128 KB limit")
+            }
+            out.write(buffer, 0, read)
+        }
+        return out.toByteArray()
     }
 
     fun isAllowedManifestUrl(rawUrl: String): Boolean {

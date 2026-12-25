@@ -91,6 +91,7 @@ class OpenAiCompatBackend(
 
     private val historyLock = Any()
     private val conversationHistory = ArrayList<JSONObject>()
+    private val toolRoundLock = Any()
     private val pcmLock = Any()
     private val pcmBuffer = ByteArrayOutputStream()
     private var currentToolRound = 0
@@ -314,19 +315,28 @@ class OpenAiCompatBackend(
             _events.tryEmit(AgentEvent.EmotionChanged(AgentEmotion.HAPPY))
         }
 
-        if (!isAwaitingToolResults) return
+        val (assistantMsg, ids, responses, reachedMaxRounds) = synchronized(toolRoundLock) {
+            if (!isAwaitingToolResults) return
 
-        pendingToolResponses[callId] = toolName to compressed
-        val allReceived = expectedToolCallIds.all { pendingToolResponses.containsKey(it) }
-        if (!allReceived) return
+            pendingToolResponses[callId] = toolName to compressed
+            val allReceived = expectedToolCallIds.all { pendingToolResponses.containsKey(it) }
+            if (!allReceived) return
 
-        val assistantMsg = lastAssistantToolCallMessage
-        val ids = expectedToolCallIds
-        val responses = LinkedHashMap(pendingToolResponses)
-        isAwaitingToolResults = false
-        expectedToolCallIds = emptyList()
-        pendingToolResponses.clear()
-        lastAssistantToolCallMessage = null
+            val capturedAssistant = lastAssistantToolCallMessage
+            val capturedIds = expectedToolCallIds
+            val capturedResponses = LinkedHashMap(pendingToolResponses)
+            isAwaitingToolResults = false
+            expectedToolCallIds = emptyList()
+            pendingToolResponses.clear()
+            lastAssistantToolCallMessage = null
+            currentToolRound++
+            ToolRoundCompletion(
+                assistantMsg = capturedAssistant,
+                ids = capturedIds,
+                responses = capturedResponses,
+                reachedMaxRounds = currentToolRound >= MAX_TOOL_ROUNDS,
+            )
+        }
 
         val profile = VendorCompatibilityProfile.forPreset(OpenAiProviderPreset.fromId(cfg.openAiPresetId))
         synchronized(historyLock) {
@@ -346,8 +356,7 @@ class OpenAiCompatBackend(
             }
         }
 
-        currentToolRound++
-        if (currentToolRound >= MAX_TOOL_ROUNDS) {
+        if (reachedMaxRounds) {
             logger("Reached max tool rounds ($MAX_TOOL_ROUNDS); summarizing locally")
             val summary = buildFallbackToolSummary(responses.values.map { it.second }, cfg.languageTag)
             emitAssistantReply(summary)
@@ -434,7 +443,8 @@ class OpenAiCompatBackend(
         )
         val registry = ScaleToolRegistry()
         registry.registerAll(activeTools.filterNot { ScaleToolRegistry.isBlockedName(it.name) })
-        val toolsJson = if (currentToolRound < MAX_TOOL_ROUNDS - 1) {
+        val round = synchronized(toolRoundLock) { currentToolRound }
+        val toolsJson = if (round < MAX_TOOL_ROUNDS - 1) {
             registry.buildOpenAiTools(scopedTools, compact = cfg.lowTokenMode)
         } else {
             JSONArray()
@@ -601,7 +611,18 @@ class OpenAiCompatBackend(
             )
         }
 
-        if (parsed.toolCalls.isNotEmpty() && currentToolRound < MAX_TOOL_ROUNDS) {
+        val canEnterToolRound = synchronized(toolRoundLock) {
+            if (parsed.toolCalls.isNotEmpty() && currentToolRound < MAX_TOOL_ROUNDS) {
+                isAwaitingToolResults = true
+                pendingToolResponses.clear()
+                expectedToolCallIds = parsed.toolCalls.map { it.id }
+                lastAssistantToolCallMessage = parsed.rawAssistantMessage
+                true
+            } else {
+                false
+            }
+        }
+        if (canEnterToolRound) {
             if (streamedTranscript && !finalSpeechChunk.isNullOrBlank()) {
                 _events.tryEmit(
                     AgentEvent.SpeakSentence(
@@ -612,10 +633,6 @@ class OpenAiCompatBackend(
                 )
             }
             toolCallCount += parsed.toolCalls.size
-            isAwaitingToolResults = true
-            pendingToolResponses.clear()
-            expectedToolCallIds = parsed.toolCalls.map { it.id }
-            lastAssistantToolCallMessage = parsed.rawAssistantMessage
             emitDiagnostics()
             _events.tryEmit(AgentEvent.EmotionChanged(AgentEmotion.THINKING))
             _events.tryEmit(AgentEvent.StateChanged(AgentState.THINKING))
@@ -726,12 +743,21 @@ class OpenAiCompatBackend(
     }
 
     private fun resetToolRoundState() {
-        currentToolRound = 0
-        isAwaitingToolResults = false
-        expectedToolCallIds = emptyList()
-        pendingToolResponses.clear()
-        lastAssistantToolCallMessage = null
+        synchronized(toolRoundLock) {
+            currentToolRound = 0
+            isAwaitingToolResults = false
+            expectedToolCallIds = emptyList()
+            pendingToolResponses.clear()
+            lastAssistantToolCallMessage = null
+        }
     }
+
+    private data class ToolRoundCompletion(
+        val assistantMsg: JSONObject?,
+        val ids: List<String>,
+        val responses: LinkedHashMap<String, Pair<String, String>>,
+        val reachedMaxRounds: Boolean,
+    )
 
     private fun resolveWhisperKey(cfg: AgentConfig): String {
         if (cfg.groqApiKeyForStt.isNotBlank()) return cfg.groqApiKeyForStt.trim()
@@ -890,9 +916,13 @@ object OpenAiCompatProtocolCodec {
         jsonBody: String? = null,
         acceptSse: Boolean = false,
     ): Request {
+        val cleanKey = apiKey.trim()
+        if (cleanKey.isNotEmpty() && OpenAiProviderPreset.isCleartextLanUrl(url)) {
+            throw IllegalArgumentException("Refusing to send API key over non-local cleartext HTTP URL.")
+        }
         val builder = Request.Builder().url(url)
-        if (apiKey.isNotBlank()) {
-            builder.addHeader("Authorization", "Bearer ${apiKey.trim()}")
+        if (cleanKey.isNotEmpty()) {
+            builder.addHeader("Authorization", "Bearer $cleanKey")
         }
         if (preset == OpenAiProviderPreset.OPENROUTER_FREE) {
             builder.addHeader("HTTP-Referer", "https://scalemind.local")
