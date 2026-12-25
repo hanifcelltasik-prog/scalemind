@@ -471,6 +471,10 @@ class GeminiLiveBackend(
             _events.tryEmit(AgentEvent.Error("Gemini Live is not connected"))
             return
         }
+        if (isSpeaking && activeConfig?.bargeInEnabled != false) {
+            isSpeaking = false
+            _events.tryEmit(AgentEvent.AudioOutputStopped)
+        }
         _events.tryEmit(AgentEvent.UserTranscript(text, isFinal = true))
         if (!isSetupComplete.get()) {
             logger("Queueing text until setupComplete")
@@ -536,9 +540,19 @@ class GeminiLiveBackend(
     override suspend fun abort(reason: String) {
         responseTimeoutJob?.cancel()
         isSpeaking = false
-        hasSentTurnAudio = false
+        if (reason != "barge_in" && reason != "wake_word_detected") {
+            hasSentTurnAudio = false
+        }
         _events.tryEmit(AgentEvent.AudioOutputStopped)
-        _events.tryEmit(AgentEvent.StateChanged(if (isReady) AgentState.IDLE else AgentState.DISCONNECTED))
+        _events.tryEmit(
+            AgentEvent.StateChanged(
+                when {
+                    reason == "barge_in" || reason == "wake_word_detected" -> AgentState.LISTENING
+                    isReady -> AgentState.IDLE
+                    else -> AgentState.DISCONNECTED
+                },
+            ),
+        )
     }
 
     override suspend fun disconnect() {
@@ -668,6 +682,22 @@ object GeminiLiveProtocolCodec {
             )
             .put("inputAudioTranscription", JSONObject())
             .put("outputAudioTranscription", JSONObject())
+            .put(
+                "realtimeInputConfig",
+                JSONObject()
+                    .put(
+                        "automaticActivityDetection",
+                        JSONObject()
+                            .put("disabled", false)
+                            .put("startOfSpeechSensitivity", config.bargeInSensitivity.startSensitivityWire)
+                            .put("endOfSpeechSensitivity", "END_SENSITIVITY_HIGH")
+                            .put("silenceDurationMs", 700),
+                    )
+                    .put(
+                        "activityHandling",
+                        if (config.bargeInEnabled) "START_OF_ACTIVITY_INTERRUPTS" else "NO_INTERRUPTION",
+                    ),
+            )
             .put(
                 "systemInstruction",
                 JSONObject().put(

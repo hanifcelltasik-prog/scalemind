@@ -244,13 +244,19 @@ fun VisionMiniPreviewPanel(
                         isScanning = true
                         scope.launch {
                             try {
-                                val snap = coordinator.captureFreshSnapshot(cropTopObject = false, timeoutMs = 2_500L)
+                                val captured = coordinator.captureFreshSnapshotWithEmbedding(
+                                    cropTopObject = false,
+                                    extractEmbedding = true,
+                                    timeoutMs = 2_500L,
+                                )
+                                val snap = captured.snapshot
                                 val detSummary = coordinator.latestContextSummary() ?: "none"
                                 val sens = VisionMatchSensitivity.fromName(settings.visionMatchSensitivity)
                                 val protoRes = withContext(Dispatchers.Default) {
                                     val store = VisionPrototypeStore(context.applicationContext)
                                     val samples = store.loadAll()
-                                    val embPair = coordinator.latestEmbedding.value
+                                    val embPair = captured.embedding
+                                        ?: coordinator.latestEmbedding.value
                                         ?: snap?.let {
                                             VisionPrototypeMatcher.extractSignatureFromJpeg(it.jpegBytes)?.let { v ->
                                                 v to VisionPrototypeMatcher.EMBEDDING_TYPE_HSV28

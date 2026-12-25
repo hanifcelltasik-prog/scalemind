@@ -2,12 +2,15 @@ package com.scalemind.core.ai.audio
 
 import android.annotation.SuppressLint
 import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.NoiseSuppressor
+import android.os.Build
 import android.util.Log
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -63,6 +66,7 @@ class RmsEnergyVad(
 class AudioPipelineManager(
     private val scope: CoroutineScope,
     private val vad: VoiceActivityDetector = RmsEnergyVad(),
+    private val audioManager: AudioManager? = null,
 ) {
     private var recordJob: Job? = null
     private var playbackJob: Job? = null
@@ -70,7 +74,12 @@ class AudioPipelineManager(
     private var aec: AcousticEchoCanceler? = null
     private var ns: NoiseSuppressor? = null
     private var audioTrack: AudioTrack? = null
+    private var audioTrackCommRoute: Boolean? = null
+    private var commModeApplied = false
     private val playbackLock = Any()
+
+    @Volatile
+    private var activeCommRoute = false
 
     // Non-blocking playback queue so AudioTrack.write() NEVER runs on the Android UI thread.
     private val playbackQueue = Channel<ByteArray>(
@@ -99,8 +108,18 @@ class AudioPipelineManager(
         onSpeechStarted: () -> Unit = {},
         onSpeechEnded: () -> Unit = {},
         onCaptureError: (String) -> Unit = {},
+        continuousMode: Boolean = false,
+        useCommunicationRoute: Boolean = false,
+        bargeInRmsThreshold: Float = 0.055f,
+        bargeInSustainedFrames: Int = 3,
+        isAiSpeakingProvider: () -> Boolean = { false },
+        onBargeInDetected: () -> Unit = {},
     ): Result<Unit> {
         stopCapture()
+        activeCommRoute = useCommunicationRoute
+        if (useCommunicationRoute) {
+            applyCommunicationAudioMode()
+        }
         val minBuf = AudioRecord.getMinBufferSize(
             INPUT_SAMPLE_RATE,
             AudioFormat.CHANNEL_IN_MONO,
@@ -147,6 +166,9 @@ class AudioPipelineManager(
             val buf = ByteArray(chunkBytes)
             var wasSpeaking = false
             var silenceFrames = 0
+            var bargeInFrames = 0
+            var bargeInFiredForUtterance = false
+            val requiredBargeInFrames = bargeInSustainedFrames.coerceIn(1, 8)
             while (isActive) {
                 val read = record.read(buf, 0, buf.size)
                 if (read > 0) {
@@ -159,19 +181,40 @@ class AudioPipelineManager(
                     // Send ordered chunk directly on IO thread (no per-chunk coroutine churn).
                     onPcmChunk(buf.copyOf(read))
 
-                    val speaking = vad.isSpeech(buf, read)
-                    if (speaking) {
-                        silenceFrames = 0
-                        if (!wasSpeaking) {
-                            wasSpeaking = true
-                            onSpeechStarted()
+                    val aiSpeaking = isAiSpeakingProvider()
+                    if (aiSpeaking) {
+                        // Sustained elevated-RMS gate avoids false barge-in from speaker echo spikes.
+                        if (rms >= bargeInRmsThreshold) {
+                            bargeInFrames++
+                            if (bargeInFrames >= requiredBargeInFrames && !bargeInFiredForUtterance) {
+                                bargeInFiredForUtterance = true
+                                wasSpeaking = true
+                                silenceFrames = 0
+                                onBargeInDetected()
+                            }
+                        } else {
+                            bargeInFrames = 0
                         }
-                    } else if (wasSpeaking) {
-                        silenceFrames++
-                        if (silenceFrames >= SILENCE_END_FRAMES) { // ~1.08s silence endpointing
-                            wasSpeaking = false
+                    } else {
+                        bargeInFrames = 0
+                        bargeInFiredForUtterance = false
+                        val speaking = vad.isSpeech(buf, read)
+                        if (speaking) {
                             silenceFrames = 0
-                            onSpeechEnded()
+                            if (!wasSpeaking) {
+                                wasSpeaking = true
+                                onSpeechStarted()
+                            }
+                        } else if (wasSpeaking) {
+                            silenceFrames++
+                            if (silenceFrames >= SILENCE_END_FRAMES) { // ~1.08s silence endpointing
+                                wasSpeaking = false
+                                silenceFrames = 0
+                                onSpeechEnded()
+                                if (!continuousMode) {
+                                    // Caller handles stopping capture in single-turn mode.
+                                }
+                            }
                         }
                     }
                 } else if (read < 0) {
@@ -198,6 +241,8 @@ class AudioPipelineManager(
         aec = null
         runCatching { ns?.release() }
         ns = null
+        activeCommRoute = false
+        restoreNormalAudioMode()
         _inputLevel.value = 0f
     }
 
@@ -221,9 +266,21 @@ class AudioPipelineManager(
                     _outputLevel.value = rms
                 }
                 synchronized(playbackLock) {
-                    val track = audioTrack ?: createAudioTrack().also { audioTrack = it }
+                    if (audioTrack != null && audioTrackCommRoute != activeCommRoute) {
+                        runCatching { audioTrack?.stop() }
+                        runCatching { audioTrack?.release() }
+                        audioTrack = null
+                        audioTrackCommRoute = null
+                    }
+                    val track = audioTrack ?: createAudioTrack(activeCommRoute).also {
+                        audioTrack = it
+                        audioTrackCommRoute = activeCommRoute
+                    }
                     if (track != null) {
                         if (track.playState != AudioTrack.PLAYSTATE_PLAYING) {
+                            if (activeCommRoute) {
+                                enforceSpeakerOutputIfNoHeadset(track)
+                            }
                             runCatching { track.play() }
                         }
                         val written = runCatching { track.write(chunk, 0, chunk.size) }.getOrDefault(0)
@@ -262,20 +319,101 @@ class AudioPipelineManager(
         _outputLevel.value = 0f
     }
 
+    private fun findOutputDevice(types: Set<Int>): AudioDeviceInfo? {
+        val am = audioManager ?: return null
+        return runCatching {
+            am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).firstOrNull { it.type in types }
+        }.getOrNull()
+    }
+
+    private fun hasConnectedHeadset(): Boolean {
+        val headsetTypes = buildSet {
+            add(AudioDeviceInfo.TYPE_WIRED_HEADSET)
+            add(AudioDeviceInfo.TYPE_WIRED_HEADPHONES)
+            add(AudioDeviceInfo.TYPE_BLUETOOTH_SCO)
+            add(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                add(AudioDeviceInfo.TYPE_USB_HEADSET)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                add(AudioDeviceInfo.TYPE_BLE_HEADSET)
+                add(AudioDeviceInfo.TYPE_BLE_SPEAKER)
+            }
+        }
+        return findOutputDevice(headsetTypes) != null
+    }
+
+    private fun findBuiltinSpeaker(): AudioDeviceInfo? =
+        findOutputDevice(setOf(AudioDeviceInfo.TYPE_BUILTIN_SPEAKER))
+
+    private fun enforceSpeakerOutputIfNoHeadset(track: AudioTrack? = null) {
+        val am = audioManager ?: return
+        if (hasConnectedHeadset()) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                runCatching { am.clearCommunicationDevice() }
+            }
+            @Suppress("DEPRECATION")
+            runCatching { am.isSpeakerphoneOn = false }
+            runCatching { track?.setPreferredDevice(null) }
+            return
+        }
+        val speaker = findBuiltinSpeaker()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && speaker != null) {
+            runCatching { am.setCommunicationDevice(speaker) }
+        }
+        @Suppress("DEPRECATION")
+        runCatching { am.isSpeakerphoneOn = true }
+        if (speaker != null) {
+            runCatching { track?.setPreferredDevice(speaker) }
+        }
+    }
+
+    private fun applyCommunicationAudioMode() {
+        val am = audioManager ?: return
+        if (commModeApplied) return
+        runCatching {
+            am.mode = AudioManager.MODE_IN_COMMUNICATION
+            enforceSpeakerOutputIfNoHeadset()
+            commModeApplied = true
+            val onSpeaker = !hasConnectedHeadset()
+            Log.i(TAG, "Audio mode -> MODE_IN_COMMUNICATION (speaker=$onSpeaker)")
+        }
+    }
+
+    private fun restoreNormalAudioMode() {
+        val am = audioManager ?: return
+        if (!commModeApplied) return
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                am.clearCommunicationDevice()
+            }
+            @Suppress("DEPRECATION")
+            am.isSpeakerphoneOn = false
+            am.mode = AudioManager.MODE_NORMAL
+            commModeApplied = false
+            Log.i(TAG, "Audio mode restored -> MODE_NORMAL")
+        }
+    }
+
     /**
-     * Uses USAGE_MEDIA + CONTENT_TYPE_SPEECH so replies play cleanly over the main loudspeaker
-     * on devices (such as MIUI/Redmi Note 7) where USAGE_VOICE_COMMUNICATION routes quietly to earpiece.
+     * Uses USAGE_VOICE_COMMUNICATION when duplex communication route is active so hardware AEC
+     * gets a proper playback reference signal. Falls back to USAGE_MEDIA for single-turn playback.
      */
-    private fun createAudioTrack(): AudioTrack? = runCatching {
+    private fun createAudioTrack(useCommRoute: Boolean): AudioTrack? = runCatching {
         val minBuf = AudioTrack.getMinBufferSize(
             OUTPUT_SAMPLE_RATE,
             AudioFormat.CHANNEL_OUT_MONO,
             AudioFormat.ENCODING_PCM_16BIT,
         ).coerceAtLeast(4800)
+        val usage = if (useCommRoute && audioManager != null) {
+            AudioAttributes.USAGE_VOICE_COMMUNICATION
+        } else {
+            AudioAttributes.USAGE_MEDIA
+        }
         val track = AudioTrack.Builder()
             .setAudioAttributes(
                 AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setUsage(usage)
                     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                     .build(),
             )
@@ -294,7 +432,10 @@ class AudioPipelineManager(
             runCatching { Log.w(TAG, "AudioTrack failed to initialize") }
             null
         } else {
-            runCatching { Log.i(TAG, "AudioTrack initialized (24kHz mono, MEDIA/SPEECH, buf=${minBuf * 2})") }
+            if (useCommRoute) {
+                enforceSpeakerOutputIfNoHeadset(track)
+            }
+            runCatching { Log.i(TAG, "AudioTrack initialized (24kHz mono, comm=$useCommRoute, buf=${minBuf * 2})") }
             track
         }
     }.onFailure {

@@ -547,4 +547,19 @@
     <string name="vision_studio_import_ok">Imported %1$d samples.</string>
     <string name="vision_studio_import_fail">Failed to import dataset.</string>
     <string name="vision_studio_confirm_clear">Tap again to delete all samples</string>
+    <string name="set_tab_voice">Voice</string>
+    <string name="set_tab_vision">Vision</string>
+    <string name="set_tab_scale">Scale</string>
+    <string name="voice_tab_duplex_section">INTERACTION MODE &amp; BARGE-IN</string>
+    <string name="voice_mode_duplex">Live Duplex</string>
+    <string name="voice_mode_ptt">Turn-Based (PTT)</string>
+    <string name="voice_mode_duplex_hint">Mic stays open so you can speak naturally and interrupt AI mid-sentence.</string>
+    <string name="voice_mode_ptt_hint">Mic closes automatically after each utterance (walkie-talkie style).</string>
+    <string name="voice_barge_sens_label">Barge-in sensitivity</string>
+    <string name="voice_sens_low">Low</string>
+    <string name="voice_sens_med">Medium</string>
+    <string name="voice_sens_high">High</string>
+    <string name="voice_comm_route_label">Hardware AEC audio route</string>
+    <string name="voice_comm_route_hint">Uses VOICE_COMMUNICATION route during Live Duplex so speaker echo is cancelled cleanly.</string>
+    <string name="voice_moved_hint">Voice, TTS, and Barge-In controls are now organized in the Voice tab (auto-saved).</string>
 </resources>

@@ -32,6 +32,7 @@ import com.scalemind.core.ai.contract.AgentEmotion
 import com.scalemind.core.ai.contract.AgentErrorKind
 import com.scalemind.core.ai.contract.AgentEvent
 import com.scalemind.core.ai.contract.AgentState
+import com.scalemind.core.ai.contract.BargeInSensitivity
 import com.scalemind.core.ai.contract.ConnectionTestResult
 import com.scalemind.core.ai.contract.ListenMode
 import com.scalemind.core.ai.contract.LiveSessionDiagnostics
@@ -40,6 +41,7 @@ import com.scalemind.core.ai.contract.PendingToolConfirmation
 import com.scalemind.core.ai.contract.TokenUsageStats
 import com.scalemind.core.ai.contract.TranscriptEntry
 import com.scalemind.core.ai.contract.TtsEngineMode
+import com.scalemind.core.ai.contract.VoiceInteractionMode
 import com.scalemind.core.ai.vendor.GeminiDualSyncResult
 import com.scalemind.core.ai.vendor.ModelCatalogCache
 import com.scalemind.core.ai.vendor.VendorCatalogClient
@@ -74,13 +76,13 @@ class AgentSessionController(
     private val contextProvider: (suspend () -> String)? = null,
 ) {
     private val appContext = context.applicationContext
-    val audioPipeline = AudioPipelineManager(scope)
+    private val audioManager by lazy { appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager }
+    val audioPipeline = AudioPipelineManager(scope, audioManager = audioManager)
     val modelCatalogCache = ModelCatalogCache(appContext)
 
     private val geminiTtsClient = GeminiNeuralTtsClient()
     private val speechArbiter = SpeechArbiter()
     private val localUtteranceSeq = AtomicLong(1L)
-    private val audioManager by lazy { appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager }
     private var audioFocusRequest: Any? = null
     @Volatile
     private var hasAudioFocus = false
@@ -129,6 +131,11 @@ class AgentSessionController(
     private val _isMicCapturing = MutableStateFlow(false)
     val isMicCapturing: StateFlow<Boolean> = _isMicCapturing.asStateFlow()
 
+    private val _isDuplexSessionActive = MutableStateFlow(false)
+    val isDuplexSessionActive: StateFlow<Boolean> = _isDuplexSessionActive.asStateFlow()
+
+    private var duplexResumeJob: Job? = null
+
     private val _lastError = MutableStateFlow<String?>(null)
     val lastError: StateFlow<String?> = _lastError.asStateFlow()
 
@@ -152,6 +159,9 @@ class AgentSessionController(
 
     var ttsReadoutEnabled: Boolean = true
     var bargeInEnabled: Boolean = true
+    var voiceInteractionMode: VoiceInteractionMode = VoiceInteractionMode.LIVE_DUPLEX
+    var bargeInSensitivity: BargeInSensitivity = BargeInSensitivity.MEDIUM
+    var useCommunicationAudioRoute: Boolean = true
     var proactiveTtsMode: ProactiveTtsMode = ProactiveTtsMode.MANUAL
     var quietModeEnabled: Boolean = false
     var offlineTtsRate: Float = 1.0f
@@ -199,6 +209,7 @@ class AgentSessionController(
                                         if (_state.value == AgentState.SPEAKING) {
                                             _state.value = if (activeBackend?.isReady == true) AgentState.IDLE else AgentState.DISCONNECTED
                                         }
+                                        scheduleDuplexAutoResumeIfNeeded()
                                     }
                                 }
                             }
@@ -407,6 +418,10 @@ class AgentSessionController(
                 enriched.copy(
                     hasHardwareAec = audioPipeline.isHardwareAecAvailable,
                     memoryContext = memoryCtx,
+                    bargeInEnabled = bargeInEnabled,
+                    voiceInteractionMode = voiceInteractionMode,
+                    bargeInSensitivity = bargeInSensitivity,
+                    useCommunicationAudioRoute = useCommunicationAudioRoute,
                 ),
                 toolRegistry.allTools(),
             )
@@ -677,6 +692,21 @@ class AgentSessionController(
         }
     }
 
+    fun toggleDuplexSession() {
+        if (_isDuplexSessionActive.value) {
+            stopDuplexSession()
+        } else {
+            startVoiceCapture(ListenMode.REALTIME)
+        }
+    }
+
+    fun stopDuplexSession() {
+        duplexResumeJob?.cancel()
+        duplexResumeJob = null
+        _isDuplexSessionActive.value = false
+        stopVoiceCapture()
+    }
+
     fun startVoiceCapture(mode: ListenMode = ListenMode.AUTO) {
         if (_isMicCapturing.value) return
         val backend = activeBackend ?: run {
@@ -691,22 +721,58 @@ class AgentSessionController(
             }
             return
         }
+        duplexResumeJob?.cancel()
+        duplexResumeJob = null
         _lastError.value = null
+        val wantDuplex = mode == ListenMode.REALTIME || voiceInteractionMode == VoiceInteractionMode.LIVE_DUPLEX
+        _isDuplexSessionActive.value = wantDuplex
         if (bargeInEnabled && _state.value == AgentState.SPEAKING) {
-            abort("barge_in")
+            interruptOutputKeepMic("barge_in")
         } else {
-            runCatching { tts?.stop() }
+            stopAllSpeech()
         }
 
         if (backend.usesRawPcmInput) {
-            startRawPcmCapture(backend, mode)
+            startRawPcmCapture(backend, if (wantDuplex) ListenMode.REALTIME else mode)
         } else {
             startSpeechRecognizerCapture(backend)
         }
     }
 
+    /**
+     * Interrupts AI audio playback (Gemini Live PCM, Neural TTS, or Local TTS) WITHOUT stopping
+     * the active microphone capture so the user's barge-in words stream straight to the agent.
+     */
+    fun interruptOutputKeepMic(reason: String = "barge_in") {
+        duplexResumeJob?.cancel()
+        duplexResumeJob = null
+        stopAllSpeech()
+        _state.value = AgentState.LISTENING
+        _emotion.value = AgentEmotion.SURPRISED
+        scope.launch { activeBackend?.abort(reason) }
+    }
+
+    private fun scheduleDuplexAutoResumeIfNeeded() {
+        if (!_isDuplexSessionActive.value) return
+        if (voiceInteractionMode != VoiceInteractionMode.LIVE_DUPLEX) return
+        val backend = activeBackend ?: return
+        if (!backend.isReady || backend.usesRawPcmInput) return
+        if (_isMicCapturing.value) return
+        duplexResumeJob?.cancel()
+        duplexResumeJob = scope.launch {
+            delay(350L) // Brief anti-echo tail guard after TTS finishes
+            if (_isDuplexSessionActive.value && !_isMicCapturing.value &&
+                _state.value != AgentState.SPEAKING && _state.value != AgentState.THINKING
+            ) {
+                startSpeechRecognizerCapture(backend)
+            }
+        }
+    }
+
     private fun startRawPcmCapture(backend: AgentBackend, mode: ListenMode) {
         usingSpeechRecognizer = false
+        val isContinuous = mode == ListenMode.REALTIME
+        val useComm = isContinuous && useCommunicationAudioRoute
         val res = audioPipeline.startCapture(
             onPcmChunk = { chunk ->
                 // Executes sequentially inside AudioPipelineManager's IO coroutine (strict FIFO, zero churn).
@@ -714,11 +780,11 @@ class AgentSessionController(
             },
             onSpeechStarted = {
                 if (bargeInEnabled && _state.value == AgentState.SPEAKING) {
-                    abort("wake_word_detected")
+                    interruptOutputKeepMic("wake_word_detected")
                 }
             },
             onSpeechEnded = {
-                if (mode == ListenMode.AUTO) {
+                if (!isContinuous && mode == ListenMode.AUTO) {
                     scope.launch {
                         // Stop AudioRecord immediately so we never stream silence after audioStreamEnd=true.
                         audioPipeline.stopCapture()
@@ -731,8 +797,19 @@ class AgentSessionController(
                 scope.launch {
                     audioPipeline.stopCapture()
                     _isMicCapturing.value = false
+                    _isDuplexSessionActive.value = false
                     _lastError.value = msg
                     _state.value = AgentState.ERROR
+                }
+            },
+            continuousMode = isContinuous,
+            useCommunicationRoute = useComm,
+            bargeInRmsThreshold = bargeInSensitivity.speechRmsThreshold,
+            bargeInSustainedFrames = bargeInSensitivity.sustainedFrames,
+            isAiSpeakingProvider = { _state.value == AgentState.SPEAKING },
+            onBargeInDetected = {
+                if (bargeInEnabled) {
+                    scope.launch { interruptOutputKeepMic("barge_in") }
                 }
             },
         )
@@ -740,6 +817,7 @@ class AgentSessionController(
             _isMicCapturing.value = true
             scope.launch { backend.startListening(mode) }
         } else {
+            _isDuplexSessionActive.value = false
             _lastError.value = res.exceptionOrNull()?.message ?: "Microphone capture unavailable"
         }
     }
@@ -847,6 +925,9 @@ class AgentSessionController(
     }
 
     fun stopVoiceCapture() {
+        duplexResumeJob?.cancel()
+        duplexResumeJob = null
+        _isDuplexSessionActive.value = false
         if (usingSpeechRecognizer) {
             usingSpeechRecognizer = false
             _isMicCapturing.value = false
@@ -860,6 +941,9 @@ class AgentSessionController(
     }
 
     fun abort(reason: String = "user_interrupt") {
+        duplexResumeJob?.cancel()
+        duplexResumeJob = null
+        _isDuplexSessionActive.value = false
         stopAllSpeech()
         stopSpeechRecognizer()
         usingSpeechRecognizer = false
@@ -959,6 +1043,9 @@ class AgentSessionController(
     }
 
     fun disconnect() {
+        duplexResumeJob?.cancel()
+        duplexResumeJob = null
+        _isDuplexSessionActive.value = false
         stopAllSpeech()
         flushPendingAssistantPersist()
         stopSpeechRecognizer()
@@ -1214,6 +1301,7 @@ class AgentSessionController(
                             if (_state.value == AgentState.SPEAKING) {
                                 _state.value = if (activeBackend?.isReady == true) AgentState.IDLE else AgentState.DISCONNECTED
                             }
+                            scheduleDuplexAutoResumeIfNeeded()
                         }
                     }
                 }
@@ -1293,12 +1381,15 @@ class AgentSessionController(
     private fun requestSpeechAudioFocus() {
         val am = audioManager ?: return
         if (hasAudioFocus) return
+        val useComm = _isDuplexSessionActive.value && useCommunicationAudioRoute
+        val usage = if (useComm) AudioAttributes.USAGE_VOICE_COMMUNICATION else AudioAttributes.USAGE_MEDIA
+        val legacyStream = if (useComm) AudioManager.STREAM_VOICE_CALL else AudioManager.STREAM_MUSIC
         val granted = runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
                     .setAudioAttributes(
                         AudioAttributes.Builder()
-                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setUsage(usage)
                             .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                             .build(),
                     )
@@ -1310,7 +1401,7 @@ class AgentSessionController(
                 @Suppress("DEPRECATION")
                 am.requestAudioFocus(
                     null,
-                    AudioManager.STREAM_MUSIC,
+                    legacyStream,
                     AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK,
                 ) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
             }

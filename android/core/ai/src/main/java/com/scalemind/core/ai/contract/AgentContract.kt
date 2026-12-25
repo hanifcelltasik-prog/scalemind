@@ -91,6 +91,33 @@ enum class ConversationStyle {
     }
 }
 
+enum class VoiceInteractionMode {
+    LIVE_DUPLEX,
+    TURN_BASED_PTT,
+    ;
+
+    companion object {
+        fun fromName(raw: String?): VoiceInteractionMode =
+            entries.firstOrNull { it.name.equals(raw?.trim(), ignoreCase = true) } ?: LIVE_DUPLEX
+    }
+}
+
+enum class BargeInSensitivity(
+    val speechRmsThreshold: Float,
+    val sustainedFrames: Int,
+    val startSensitivityWire: String,
+) {
+    LOW(speechRmsThreshold = 0.085f, sustainedFrames = 4, startSensitivityWire = "START_SENSITIVITY_LOW"),
+    MEDIUM(speechRmsThreshold = 0.055f, sustainedFrames = 3, startSensitivityWire = "START_SENSITIVITY_HIGH"),
+    HIGH(speechRmsThreshold = 0.038f, sustainedFrames = 2, startSensitivityWire = "START_SENSITIVITY_HIGH"),
+    ;
+
+    companion object {
+        fun fromName(raw: String?): BargeInSensitivity =
+            entries.firstOrNull { it.name.equals(raw?.trim(), ignoreCase = true) } ?: MEDIUM
+    }
+}
+
 enum class AgentErrorKind {
     NONE,
     AUTH,
@@ -228,6 +255,10 @@ data class AgentConfig(
     val systemPrompt: String = "",
     val memoryContext: String = "",
     val visionEnabled: Boolean = false,
+    val bargeInEnabled: Boolean = true,
+    val voiceInteractionMode: VoiceInteractionMode = VoiceInteractionMode.LIVE_DUPLEX,
+    val bargeInSensitivity: BargeInSensitivity = BargeInSensitivity.MEDIUM,
+    val useCommunicationAudioRoute: Boolean = true,
 )
 
 sealed interface AgentEvent {

@@ -547,4 +547,19 @@
     <string name="vision_studio_import_ok">Berhasil mengimpor %1$d sampel.</string>
     <string name="vision_studio_import_fail">Gagal mengimpor dataset.</string>
     <string name="vision_studio_confirm_clear">Ketuk lagi untuk hapus semua sampel</string>
+    <string name="set_tab_voice">Suara</string>
+    <string name="set_tab_vision">Vision</string>
+    <string name="set_tab_scale">Timbangan</string>
+    <string name="voice_tab_duplex_section">MODE KOMUNIKASI &amp; BARGE-IN</string>
+    <string name="voice_mode_duplex">Langsung (Duplex)</string>
+    <string name="voice_mode_ptt">Giliran (PTT)</string>
+    <string name="voice_mode_duplex_hint">Mikrofon tetap aktif agar Anda bisa bicara langsung dan memotong AI di tengah kalimat.</string>
+    <string name="voice_mode_ptt_hint">Mikrofon otomatis tertutup setelah selesai satu kalimat (gaya walkie-talkie).</string>
+    <string name="voice_barge_sens_label">Sensitivitas barge-in</string>
+    <string name="voice_sens_low">Rendah</string>
+    <string name="voice_sens_med">Sedang</string>
+    <string name="voice_sens_high">Tinggi</string>
+    <string name="voice_comm_route_label">Jalur audio komunikasi (AEC)</string>
+    <string name="voice_comm_route_hint">Gunakan jalur VOICE_COMMUNICATION saat Live Duplex agar gema speaker diredam oleh hardware.</string>
+    <string name="voice_moved_hint">Pengaturan Suara, TTS, dan Barge-In kini rapi di tab Suara (tersimpan otomatis).</string>
 </resources>

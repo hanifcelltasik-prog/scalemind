@@ -41,9 +41,16 @@ data class TrainingCaptureResult(
     val cropBox: NormalizedBox,
 )
 
+data class SnapshotWithEmbedding(
+    val snapshot: ImageSnapshot?,
+    val embedding: Pair<FloatArray, String>?,
+)
+
 private class PendingCaptureRequest(
     val cropTopObject: Boolean,
-    val deferred: CompletableDeferred<ImageSnapshot?>,
+    val extractEmbedding: Boolean = false,
+    val embeddingRoi: NormalizedBox? = null,
+    val deferred: CompletableDeferred<SnapshotWithEmbedding>,
 )
 
 private class PendingTrainingRequest(
@@ -103,6 +110,9 @@ class VisionRuntimeCoordinator(
     private val _embedderReady = MutableStateFlow(false)
     val embedderReady: StateFlow<Boolean> = _embedderReady.asStateFlow()
 
+    private val _latestInferenceMs = MutableStateFlow(0L)
+    val latestInferenceMs: StateFlow<Long> = _latestInferenceMs.asStateFlow()
+
     val activeModelSpec: StateFlow<VisionModelSpec> = modelManager.activeModelSpec
     val lastFallbackReason: StateFlow<String?> = modelManager.lastFallbackReason
 
@@ -120,6 +130,9 @@ class VisionRuntimeCoordinator(
 
     @Volatile
     private var liveEmbeddingRoi: NormalizedBox? = null
+
+    @Volatile
+    private var useCenterReticleForEmbedding: Boolean = true
 
     @Volatile
     private var lastAnalyzedReason: TriggerReason? = null
@@ -150,6 +163,10 @@ class VisionRuntimeCoordinator(
 
     fun setLiveEmbeddingRoi(roi: NormalizedBox?) {
         liveEmbeddingRoi = roi?.clamped()
+    }
+
+    fun setUseCenterReticleOnly(enabled: Boolean) {
+        useCenterReticleForEmbedding = enabled
     }
 
     fun onPermissionMissing() {
@@ -224,10 +241,27 @@ class VisionRuntimeCoordinator(
     suspend fun captureFreshSnapshot(
         cropTopObject: Boolean = false,
         timeoutMs: Long = 2_500L,
-    ): ImageSnapshot? {
-        if (!isActiveFlag.get()) return null
+    ): ImageSnapshot? = captureFreshSnapshotWithEmbedding(
+        cropTopObject = cropTopObject,
+        extractEmbedding = false,
+        timeoutMs = timeoutMs,
+    ).snapshot
+
+    /**
+     * Captures a fresh upright JPEG snapshot AND optionally extracts its semantic MobileNetV3
+     * embedding from the exact same frame so "Scan & Ask AI" matches Vision Studio samples.
+     */
+    suspend fun captureFreshSnapshotWithEmbedding(
+        cropTopObject: Boolean = false,
+        extractEmbedding: Boolean = true,
+        embeddingRoi: NormalizedBox = DEFAULT_CENTER_RETICLE,
+        timeoutMs: Long = 2_500L,
+    ): SnapshotWithEmbedding {
+        if (!isActiveFlag.get()) return SnapshotWithEmbedding(null, null)
         val req = PendingCaptureRequest(
             cropTopObject = cropTopObject,
+            extractEmbedding = extractEmbedding,
+            embeddingRoi = embeddingRoi.clamped(),
             deferred = CompletableDeferred(),
         )
         pendingCaptureRef.getAndSet(req)?.deferred?.cancel()
@@ -235,7 +269,7 @@ class VisionRuntimeCoordinator(
 
         val fresh = withTimeoutOrNull(timeoutMs) { req.deferred.await() }
         pendingCaptureRef.compareAndSet(req, null)
-        return fresh ?: _latestSnapshot.value
+        return fresh ?: SnapshotWithEmbedding(_latestSnapshot.value, _latestEmbedding.value)
     }
 
     suspend fun captureTrainingSample(
@@ -255,7 +289,7 @@ class VisionRuntimeCoordinator(
 
     fun requestManualCapture(cropTopObject: Boolean = false) {
         if (!isActiveFlag.get()) return
-        val req = PendingCaptureRequest(cropTopObject, CompletableDeferred())
+        val req = PendingCaptureRequest(cropTopObject = cropTopObject, deferred = CompletableDeferred())
         pendingCaptureRef.getAndSet(req)?.deferred?.cancel()
         triggerController.requestManualCapture()
     }
@@ -347,11 +381,18 @@ class VisionRuntimeCoordinator(
             // Compute live semantic embedding when Vision Studio Uji/Sandbox is active
             val roi = liveEmbeddingRoi
             if (roi != null && isActiveFlag.get()) {
-                val targetBox = snapshot?.objects?.maxByOrNull { it.confidence }?.box ?: roi
-                _latestEmbedding.value = computeEmbeddingPair(frame, targetBox)
+                val startNs = System.nanoTime()
+                val targetBox = if (useCenterReticleForEmbedding) {
+                    roi
+                } else {
+                    snapshot?.objects?.maxByOrNull { it.confidence }?.box ?: roi
+                }
+                val embPair = computeEmbeddingPair(frame, targetBox)
+                _latestEmbedding.value = embPair
+                _latestInferenceMs.value = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
             }
 
-            // Handle one-shot JPEG capture request
+            // Handle one-shot JPEG capture request (with optional synchronized semantic embedding)
             val capReq = pendingCaptureRef.getAndSet(null)
             val wantsJpeg = capReq != null ||
                 reason == TriggerReason.SCALE_STABLE_CHANGE ||
@@ -360,6 +401,16 @@ class VisionRuntimeCoordinator(
             if (wantsJpeg && isActiveFlag.get()) {
                 val cropBox = if (capReq?.cropTopObject == true) {
                     snapshot?.objects?.maxByOrNull { it.confidence }?.box
+                } else {
+                    null
+                }
+                val extractedEmb = if (capReq?.extractEmbedding == true) {
+                    val embBox = if (useCenterReticleForEmbedding) {
+                        capReq.embeddingRoi ?: DEFAULT_CENTER_RETICLE
+                    } else {
+                        snapshot?.objects?.maxByOrNull { it.confidence }?.box ?: capReq.embeddingRoi ?: DEFAULT_CENTER_RETICLE
+                    }
+                    computeEmbeddingPair(frame, embBox).also { _latestEmbedding.value = it }
                 } else {
                     null
                 }
@@ -380,14 +431,14 @@ class VisionRuntimeCoordinator(
                         croppedToTopObject = cropBox != null,
                     )
                     _latestSnapshot.value = img
-                    capReq?.deferred?.complete(img)
+                    capReq?.deferred?.complete(SnapshotWithEmbedding(img, extractedEmb))
                 } else {
-                    capReq?.deferred?.complete(null)
+                    capReq?.deferred?.complete(SnapshotWithEmbedding(null, extractedEmb))
                 }
             }
         } catch (_: OutOfMemoryError) {
             _latestSnapshot.value = null
-            pendingCaptureRef.getAndSet(null)?.deferred?.complete(null)
+            pendingCaptureRef.getAndSet(null)?.deferred?.complete(SnapshotWithEmbedding(null, null))
             pendingTrainingRef.getAndSet(null)?.deferred?.complete(null)
         } catch (t: Throwable) {
             if (!isActiveFlag.get()) return
@@ -396,7 +447,7 @@ class VisionRuntimeCoordinator(
                 modelManager.rollbackToDefault(t.message ?: "Detector runtime error")
                 _status.value = VisionBackendStatus.MODEL_ERROR_FALLBACK
             }
-            pendingCaptureRef.getAndSet(null)?.deferred?.complete(null)
+            pendingCaptureRef.getAndSet(null)?.deferred?.complete(SnapshotWithEmbedding(null, null))
             pendingTrainingRef.getAndSet(null)?.deferred?.complete(null)
         } finally {
             if (upright != null && upright !== rawBitmap && !upright!!.isRecycled) {
@@ -503,6 +554,7 @@ class VisionRuntimeCoordinator(
         _latestSnapshot.value = null
         _latestQuality.value = null
         _latestEmbedding.value = null
+        _latestInferenceMs.value = 0L
         triggerController.reset()
     }
 

@@ -69,13 +69,16 @@ import com.scalemind.core.ui.vision.VisionOverlayBox
 import com.scalemind.core.vision.VisionRuntimeCoordinator
 import com.scalemind.core.vision.contract.VisionBackendStatus
 import com.scalemind.core.vision.model.VisionModelManager
+import com.scalemind.core.vision.training.ClassHealthStatus
 import com.scalemind.core.vision.training.FrameQualityIssue
 import com.scalemind.core.vision.training.MatchDecision
+import com.scalemind.core.vision.training.TemporalMatchSmoother
 import com.scalemind.core.vision.training.VisionMatchSensitivity
 import com.scalemind.core.vision.training.VisionPrototypeMatcher
 import com.scalemind.core.vision.training.VisionPrototypeSample
 import com.scalemind.core.vision.training.VisionPrototypeStore
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -110,8 +113,11 @@ fun VisionStudioScreen(
     var selectedCategory by rememberSaveable { mutableStateOf("BUAH") }
     var statusFeedback by remember { mutableStateOf<String?>(null) }
     var isCapturing by remember { mutableStateOf(false) }
+    var burstProgressText by remember { mutableStateOf<String?>(null) }
+    var pendingDeleteShot by remember { mutableStateOf<VisionPrototypeSample?>(null) }
     var pendingLabelsUri by remember { mutableStateOf<android.net.Uri?>(null) }
     var armedClearAll by remember { mutableStateOf(false) }
+    val smoother = remember { TemporalMatchSmoother(alpha = 0.35f) }
 
     val hasCameraPermission = remember(context, settings.visionEnabled) {
         ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
@@ -194,9 +200,10 @@ fun VisionStudioScreen(
         }
     }
 
-    DisposableEffect(lifecycleOwner, coordinator, hasCameraPermission, subTab) {
+    DisposableEffect(lifecycleOwner, coordinator, hasCameraPermission, subTab, settings.visionUseCenterReticleOnly) {
         if (coordinator != null && hasCameraPermission && (subTab == 0 || subTab == 1)) {
             app.syncVisionConfigFromSettings()
+            coordinator.setUseCenterReticleOnly(settings.visionUseCenterReticleOnly)
             coordinator.setLiveEmbeddingRoi(VisionRuntimeCoordinator.DEFAULT_CENTER_RETICLE)
             coordinator.attachUiSurface(lifecycleOwner, previewView)
         } else {
@@ -219,13 +226,39 @@ fun VisionStudioScreen(
         ?: remember { mutableStateOf(null) })
     val embedderReady by (coordinator?.embedderReady?.collectAsState()
         ?: remember { mutableStateOf(false) })
+    val latestInferenceMs by (coordinator?.latestInferenceMs?.collectAsState()
+        ?: remember { mutableStateOf(0L) })
     val activeModel by (coordinator?.activeModelSpec?.collectAsState()
         ?: remember { mutableStateOf(null) })
 
+    val activeEmbeddingType = if (embedderReady) {
+        VisionPrototypeMatcher.EMBEDDING_TYPE_MOBILENET_V3
+    } else {
+        VisionPrototypeMatcher.EMBEDDING_TYPE_HSV28
+    }
+
+    val datasetHealth = remember(samples, activeEmbeddingType) {
+        VisionPrototypeMatcher.analyzeDatasetHealth(samples, activeEmbeddingType)
+    }
+
+    LaunchedEffect(subTab, settings.visionTemporalSmoothing) {
+        if (subTab != 1 || !settings.visionTemporalSmoothing) {
+            smoother.reset()
+        }
+    }
+
     val sensitivity = VisionMatchSensitivity.fromName(settings.visionMatchSensitivity)
-    val liveMatchResult = remember(latestEmbedding, samples, rawWeightGrams, isScaleConnected, sensitivity, settings.visionWeightFusionEnabled) {
+    val liveMatchResult = remember(
+        latestEmbedding,
+        samples,
+        rawWeightGrams,
+        isScaleConnected,
+        sensitivity,
+        settings.visionWeightFusionEnabled,
+        settings.visionTemporalSmoothing,
+    ) {
         val pair = latestEmbedding ?: return@remember null
-        VisionPrototypeMatcher.evaluateWithRejection(
+        val raw = VisionPrototypeMatcher.evaluateWithRejection(
             queryVector = pair.first,
             embeddingType = pair.second,
             samples = samples,
@@ -233,6 +266,11 @@ fun VisionStudioScreen(
             weightFusionEnabled = settings.visionWeightFusionEnabled,
             sensitivity = sensitivity,
         )
+        if (settings.visionTemporalSmoothing) {
+            smoother.update(raw, sensitivity)
+        } else {
+            raw
+        }
     }
 
     Column(
@@ -428,67 +466,149 @@ fun VisionStudioScreen(
                             val norm = labelDraft.trim().lowercase()
                             if (norm.isEmpty()) 0 else samples.count { it.label.trim().lowercase() == norm }
                         }
-                        SkeuoTactileButton(
-                            label = if (isCapturing) {
-                                stringResource(R.string.vision_train_capturing)
-                            } else {
-                                stringResource(R.string.vision_studio_capture_btn, currentCountForLabel, 5)
-                            },
-                            onClick = {
-                                val cleanLabel = labelDraft.trim()
-                                if (cleanLabel.isEmpty()) {
-                                    statusFeedback = context.getString(R.string.vision_train_need_label)
-                                    return@SkeuoTactileButton
-                                }
-                                if (!hasCameraPermission || isCapturing) return@SkeuoTactileButton
-                                isCapturing = true
-                                scope.launch {
-                                    try {
-                                        val capture = coordinator.captureTrainingSample(
-                                            roiBox = VisionRuntimeCoordinator.DEFAULT_CENTER_RETICLE,
-                                            timeoutMs = 2_500L,
-                                        )
-                                        if (capture == null) {
-                                            statusFeedback = context.getString(R.string.vision_train_no_frame)
-                                            return@launch
-                                        }
-                                        val sampleId = UUID.randomUUID().toString()
-                                        val thumbPath = withContext(Dispatchers.IO) {
-                                            capture.thumbnailJpeg?.let { store.saveThumbnail(sampleId, it) }
-                                        }
-                                        val weight = if (isScaleConnected && rawWeightGrams > 1f) rawWeightGrams else null
-                                        val updated = withContext(Dispatchers.IO) {
-                                            store.addSample(
-                                                VisionPrototypeSample(
-                                                    id = sampleId,
-                                                    label = cleanLabel,
-                                                    category = selectedCategory,
-                                                    featureVector = capture.embedding,
-                                                    embeddingType = capture.embeddingType,
-                                                    typicalWeightGrams = weight,
-                                                    qualityScore = capture.quality.compositeScore,
-                                                    thumbnailPath = thumbPath,
-                                                ),
-                                            )
-                                        }
-                                        samples = updated
-                                        statusFeedback = context.getString(
-                                            R.string.vision_studio_sample_saved,
-                                            cleanLabel,
-                                            updated.count { it.label.equals(cleanLabel, ignoreCase = true) },
-                                        )
-                                    } finally {
-                                        isCapturing = false
+                        val burstTarget = settings.visionAutoBurstCount
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            SkeuoTactileButton(
+                                label = if (isCapturing) {
+                                    burstProgressText ?: stringResource(R.string.vision_train_capturing)
+                                } else {
+                                    stringResource(R.string.vision_studio_capture_btn, currentCountForLabel, burstTarget)
+                                },
+                                onClick = {
+                                    val cleanLabel = labelDraft.trim()
+                                    if (cleanLabel.isEmpty()) {
+                                        statusFeedback = context.getString(R.string.vision_train_need_label)
+                                        return@SkeuoTactileButton
                                     }
-                                }
-                            },
-                            selected = isCapturing,
-                            accentColor = colors.ledEmeraldActive,
-                            modifier = Modifier.fillMaxWidth(),
-                            height = 42.dp,
-                        )
+                                    if (!hasCameraPermission || isCapturing) return@SkeuoTactileButton
+                                    isCapturing = true
+                                    burstProgressText = null
+                                    scope.launch {
+                                        try {
+                                            val capture = coordinator.captureTrainingSample(
+                                                roiBox = VisionRuntimeCoordinator.DEFAULT_CENTER_RETICLE,
+                                                timeoutMs = 2_500L,
+                                            )
+                                            if (capture == null) {
+                                                statusFeedback = context.getString(R.string.vision_train_no_frame)
+                                                return@launch
+                                            }
+                                            // Strict Quality Gate: block blurry / dark / overexposed captures
+                                            if (!capture.quality.isAcceptable) {
+                                                val issueRes = when (capture.quality.issue) {
+                                                    FrameQualityIssue.TOO_DARK -> R.string.vision_quality_dark
+                                                    FrameQualityIssue.OVEREXPOSED -> R.string.vision_quality_bright
+                                                    FrameQualityIssue.BLURRY -> R.string.vision_quality_blur
+                                                    FrameQualityIssue.NONE -> R.string.vision_quality_ok
+                                                }
+                                                statusFeedback = "Ditolak (Quality Gate ketat): ${context.getString(issueRes)}. Stabilkan kamera / tambah cahaya."
+                                                return@launch
+                                            }
+                                            val sampleId = UUID.randomUUID().toString()
+                                            val thumbPath = withContext(Dispatchers.IO) {
+                                                capture.thumbnailJpeg?.let { store.saveThumbnail(sampleId, it) }
+                                            }
+                                            val weight = if (isScaleConnected && rawWeightGrams > 1f) rawWeightGrams else null
+                                            val updated = withContext(Dispatchers.IO) {
+                                                store.addSample(
+                                                    VisionPrototypeSample(
+                                                        id = sampleId,
+                                                        label = cleanLabel,
+                                                        category = selectedCategory,
+                                                        featureVector = capture.embedding,
+                                                        embeddingType = capture.embeddingType,
+                                                        typicalWeightGrams = weight,
+                                                        qualityScore = capture.quality.compositeScore,
+                                                        thumbnailPath = thumbPath,
+                                                    ),
+                                                )
+                                            }
+                                            samples = updated
+                                            statusFeedback = context.getString(
+                                                R.string.vision_studio_sample_saved,
+                                                cleanLabel,
+                                                updated.count { it.label.equals(cleanLabel, ignoreCase = true) },
+                                            )
+                                        } finally {
+                                            isCapturing = false
+                                            burstProgressText = null
+                                        }
+                                    }
+                                },
+                                selected = isCapturing,
+                                accentColor = colors.ledEmeraldActive,
+                                modifier = Modifier.weight(1.3f),
+                                height = 42.dp,
+                            )
+                            SkeuoTactileButton(
+                                label = "Burst ${burstTarget}x",
+                                onClick = {
+                                    val cleanLabel = labelDraft.trim()
+                                    if (cleanLabel.isEmpty()) {
+                                        statusFeedback = context.getString(R.string.vision_train_need_label)
+                                        return@SkeuoTactileButton
+                                    }
+                                    if (!hasCameraPermission || isCapturing) return@SkeuoTactileButton
+                                    isCapturing = true
+                                    scope.launch {
+                                        var savedCount = 0
+                                        var rejectedCount = 0
+                                        try {
+                                            val maxAttempts = burstTarget * 2
+                                            var attempt = 0
+                                            while (savedCount < burstTarget && attempt < maxAttempts) {
+                                                attempt++
+                                                burstProgressText = "$savedCount/$burstTarget"
+                                                val capture = coordinator.captureTrainingSample(
+                                                    roiBox = VisionRuntimeCoordinator.DEFAULT_CENTER_RETICLE,
+                                                    timeoutMs = 2_000L,
+                                                )
+                                                if (capture != null && capture.quality.isAcceptable) {
+                                                    val sampleId = UUID.randomUUID().toString()
+                                                    val thumbPath = withContext(Dispatchers.IO) {
+                                                        capture.thumbnailJpeg?.let { store.saveThumbnail(sampleId, it) }
+                                                    }
+                                                    val weight = if (isScaleConnected && rawWeightGrams > 1f) rawWeightGrams else null
+                                                    val updated = withContext(Dispatchers.IO) {
+                                                        store.addSample(
+                                                            VisionPrototypeSample(
+                                                                id = sampleId,
+                                                                label = cleanLabel,
+                                                                category = selectedCategory,
+                                                                featureVector = capture.embedding,
+                                                                embeddingType = capture.embeddingType,
+                                                                typicalWeightGrams = weight,
+                                                                qualityScore = capture.quality.compositeScore,
+                                                                thumbnailPath = thumbPath,
+                                                            ),
+                                                        )
+                                                    }
+                                                    samples = updated
+                                                    savedCount++
+                                                } else {
+                                                    rejectedCount++
+                                                }
+                                                delay(420L)
+                                            }
+                                            statusFeedback = if (savedCount > 0) {
+                                                "Burst selesai: $savedCount/$burstTarget sampel tajam tersimpan ($rejectedCount dilewati Quality Gate)."
+                                            } else {
+                                                "Burst gagal: semua frame ditolak Quality Gate (gelap/blur/silau)."
+                                            }
+                                        } finally {
+                                            isCapturing = false
+                                            burstProgressText = null
+                                        }
+                                    }
+                                },
+                                enabled = !isCapturing,
+                                accentColor = colors.accentCyan,
+                                modifier = Modifier.weight(0.75f),
+                                height = 42.dp,
+                            )
+                        }
 
-                        // Thumbnail strip for active label
+                        // Thumbnail strip for active label (with safe delete confirmation)
                         val activeLabelShots = remember(samples, labelDraft) {
                             val norm = labelDraft.trim().lowercase()
                             if (norm.isEmpty()) samples.takeLast(6).reversed()
@@ -500,13 +620,50 @@ fun VisionStudioScreen(
                                 items(activeLabelShots, key = { it.id }) { shot ->
                                     SampleThumbnailChip(
                                         sample = shot,
-                                        onDelete = {
-                                            scope.launch(Dispatchers.IO) {
-                                                val updated = store.deleteById(shot.id)
-                                                withContext(Dispatchers.Main) { samples = updated }
-                                            }
-                                        },
+                                        selected = pendingDeleteShot?.id == shot.id,
+                                        onClick = { pendingDeleteShot = if (pendingDeleteShot?.id == shot.id) null else shot },
                                     )
+                                }
+                            }
+                            pendingDeleteShot?.let { shot ->
+                                Spacer(Modifier.height(6.dp))
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(colors.bezelRecessed)
+                                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = "${shot.label} • ${shot.embeddingType.substringBefore('_')} • ${(shot.qualityScore * 100).toInt()}%",
+                                        style = SkeuoTypography.body.copy(fontSize = 11.sp),
+                                        color = colors.lcdDigitPrimary,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        SkeuoTactileButton(
+                                            label = "Batal",
+                                            onClick = { pendingDeleteShot = null },
+                                            accentColor = colors.accentCyan,
+                                            height = 28.dp,
+                                        )
+                                        SkeuoTactileButton(
+                                            label = stringResource(R.string.vision_train_delete),
+                                            onClick = {
+                                                scope.launch(Dispatchers.IO) {
+                                                    val updated = store.deleteById(shot.id)
+                                                    withContext(Dispatchers.Main) {
+                                                        samples = updated
+                                                        pendingDeleteShot = null
+                                                    }
+                                                }
+                                            },
+                                            isDestructive = true,
+                                            height = 28.dp,
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -537,9 +694,32 @@ fun VisionStudioScreen(
                                 color = badgeColor,
                             )
                             Text(
-                                text = "margin=${String.format(Locale.US, "%.2f", liveMatchResult?.margin ?: 0f)}",
+                                text = "${latestInferenceMs}ms • margin=${String.format(Locale.US, "%.2f", liveMatchResult?.margin ?: 0f)}",
                                 style = SkeuoTypography.body.copy(fontSize = 11.sp),
                                 color = colors.labelEngraved,
+                            )
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                            SkeuoTactileButton(
+                                label = if (settings.visionUseCenterReticleOnly) "Fokus Reticle" else "Auto-Box",
+                                onClick = {
+                                    val next = !settings.visionUseCenterReticleOnly
+                                    app.settingsStore.setVisionUseCenterReticleOnly(next)
+                                    coordinator.setUseCenterReticleOnly(next)
+                                },
+                                selected = settings.visionUseCenterReticleOnly,
+                                accentColor = colors.accentCyan,
+                                modifier = Modifier.weight(1f),
+                                height = 30.dp,
+                            )
+                            SkeuoTactileButton(
+                                label = if (settings.visionTemporalSmoothing) "EMA Stabil: ON" else "EMA Stabil: OFF",
+                                onClick = { app.settingsStore.setVisionTemporalSmoothing(!settings.visionTemporalSmoothing) },
+                                selected = settings.visionTemporalSmoothing,
+                                accentColor = colors.ledEmeraldActive,
+                                modifier = Modifier.weight(1f),
+                                height = 30.dp,
                             )
                         }
                         Spacer(Modifier.height(8.dp))
@@ -588,11 +768,19 @@ fun VisionStudioScreen(
                             }
                         }
 
-                        // Active learning 1-tap correction
+                        // Active learning 1-tap correction (prefills label when jumping to Train)
                         Spacer(Modifier.height(10.dp))
+                        val topCandidate = liveMatchResult?.topMatches?.firstOrNull()?.label
                         SkeuoTactileButton(
-                            label = stringResource(R.string.vision_test_teach_current),
-                            onClick = { subTab = 0 },
+                            label = if (!topCandidate.isNullOrBlank()) {
+                                "Tambah Sampel: $topCandidate"
+                            } else {
+                                stringResource(R.string.vision_test_teach_current)
+                            },
+                            onClick = {
+                                if (!topCandidate.isNullOrBlank()) labelDraft = topCandidate
+                                subTab = 0
+                            },
                             accentColor = colors.accentCyan,
                             modifier = Modifier.fillMaxWidth(),
                             height = 36.dp,
@@ -646,13 +834,40 @@ fun VisionStudioScreen(
 
                         SkeuoSectionCard {
                             Text(
-                                text = stringResource(R.string.vision_model_classes_title, samples.groupBy { it.label.lowercase() }.size),
+                                text = stringResource(R.string.vision_model_classes_title, datasetHealth.classes.size),
                                 style = SkeuoTypography.microLabel,
                                 color = colors.emeraldText,
                             )
+                            if (datasetHealth.legacyIncompatibleSamples > 0) {
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    text = "Peringatan: ${datasetHealth.legacyIncompatibleSamples} sampel format lama (HSV_28) tidak kompatibel dengan $activeEmbeddingType. Latih ulang agar terbaca.",
+                                    style = SkeuoTypography.body.copy(fontSize = 11.sp),
+                                    color = colors.amberText,
+                                )
+                            }
                             Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = "Jumlah Auto-Burst Capture",
+                                style = SkeuoTypography.microLabel,
+                                color = colors.labelEngraved,
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                                listOf(3, 5, 8).forEach { cnt ->
+                                    SkeuoTactileButton(
+                                        label = "${cnt}x",
+                                        onClick = { app.settingsStore.setVisionAutoBurstCount(cnt) },
+                                        selected = settings.visionAutoBurstCount == cnt,
+                                        accentColor = colors.accentCyan,
+                                        modifier = Modifier.weight(1f),
+                                        height = 32.dp,
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(8.dp))
                             val grouped = samples.groupBy { it.label }
-                            if (grouped.isEmpty()) {
+                            if (datasetHealth.classes.isEmpty()) {
                                 Text(
                                     text = stringResource(R.string.vision_model_classes_empty),
                                     style = SkeuoTypography.body.copy(fontSize = 12.sp),
@@ -660,27 +875,44 @@ fun VisionStudioScreen(
                                 )
                             } else {
                                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    grouped.forEach { (lbl, list) ->
+                                    datasetHealth.classes.forEach { summary ->
+                                        val list = grouped[summary.label].orEmpty()
                                         val avgW = list.mapNotNull { it.typicalWeightGrams }.takeIf { it.isNotEmpty() }?.average()
+                                        val statusColor = when (summary.status) {
+                                            ClassHealthStatus.OPTIMAL -> colors.emeraldText
+                                            ClassHealthStatus.ACCEPTABLE -> colors.cyanText
+                                            ClassHealthStatus.LOW -> colors.amberText
+                                        }
                                         Row(
                                             modifier = Modifier.fillMaxWidth(),
                                             horizontalArrangement = Arrangement.SpaceBetween,
                                             verticalAlignment = Alignment.CenterVertically,
                                         ) {
-                                            Text(
-                                                text = buildString {
-                                                    append("$lbl (${list.size}x)")
-                                                    if (avgW != null) append(" • ~${avgW.toInt()}g")
-                                                },
-                                                style = SkeuoTypography.body.copy(fontSize = 12.sp),
-                                                color = colors.lcdDigitPrimary,
-                                                modifier = Modifier.weight(1f),
-                                            )
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = buildString {
+                                                        append("${summary.label} (${summary.compatibleCount}/${summary.totalCount}x)")
+                                                        if (avgW != null) append(" • ~${avgW.toInt()}g")
+                                                    },
+                                                    style = SkeuoTypography.body.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium),
+                                                    color = colors.lcdDigitPrimary,
+                                                )
+                                                val metaParts = buildList {
+                                                    add(summary.status.name)
+                                                    if (summary.legacyCount > 0) add("${summary.legacyCount} legacy")
+                                                    if (summary.outlierSampleIds.isNotEmpty()) add("${summary.outlierSampleIds.size} outlier")
+                                                }
+                                                Text(
+                                                    text = metaParts.joinToString(" • "),
+                                                    style = SkeuoTypography.microLabel,
+                                                    color = if (summary.outlierSampleIds.isNotEmpty() || summary.legacyCount > 0) colors.amberText else statusColor,
+                                                )
+                                            }
                                             SkeuoTactileButton(
                                                 label = stringResource(R.string.vision_train_delete),
                                                 onClick = {
                                                     scope.launch(Dispatchers.IO) {
-                                                        val updated = store.deleteByLabel(lbl)
+                                                        val updated = store.deleteByLabel(summary.label)
                                                         withContext(Dispatchers.Main) { samples = updated }
                                                     }
                                                 },
@@ -829,7 +1061,8 @@ private fun ReticleOverlay(color: Color) {
 @Composable
 private fun SampleThumbnailChip(
     sample: VisionPrototypeSample,
-    onDelete: () -> Unit,
+    selected: Boolean,
+    onClick: () -> Unit,
 ) {
     val colors = LocalSkeuoColors.current
     val bmp = remember(sample.thumbnailPath) {
@@ -843,7 +1076,12 @@ private fun SampleThumbnailChip(
             .width(64.dp)
             .clip(RoundedCornerShape(8.dp))
             .background(colors.bezelRecessed)
-            .clickable { onDelete() }
+            .border(
+                width = if (selected) 2.dp else 0.dp,
+                color = if (selected) colors.ledCrimsonAlert else Color.Transparent,
+                shape = RoundedCornerShape(8.dp),
+            )
+            .clickable { onClick() }
             .padding(4.dp),
     ) {
         if (bmp != null) {

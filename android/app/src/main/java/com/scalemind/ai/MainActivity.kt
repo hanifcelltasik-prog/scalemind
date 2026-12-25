@@ -53,8 +53,10 @@ import com.scalemind.core.ui.time.AppTimeManager
 import com.scalemind.core.ui.time.HeaderClockMode
 import com.scalemind.core.ui.time.TimeZoneMode
 import com.scalemind.ai.ui.library.LibraryScreen
+import com.scalemind.core.ai.contract.BargeInSensitivity
 import com.scalemind.core.ai.contract.ConversationStyle
 import com.scalemind.core.ai.contract.TtsEngineMode
+import com.scalemind.core.ai.contract.VoiceInteractionMode
 import com.scalemind.core.ai.proactive.ContainerProfileInfo
 import com.scalemind.core.scalelink.protocol.AckFrame
 import kotlinx.coroutines.CoroutineStart
@@ -204,6 +206,7 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
     val transcript by app.agentController.transcript.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
     val pendingConfirm by app.agentController.pendingConfirmation.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
     val isMicCapturing by app.agentController.isMicCapturing.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
+    val isDuplexActive by app.agentController.isDuplexSessionActive.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
     val agentError by app.agentController.lastError.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
     val tokenUsage by app.agentController.tokenUsage.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
     val diagnostics by app.agentController.diagnostics.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
@@ -268,6 +271,9 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
         settings.quietModeEnabled,
         settings.aiTtsReadoutEnabled,
         settings.aiBargeInEnabled,
+        settings.voiceInteractionMode,
+        settings.bargeInSensitivity,
+        settings.audioCommRouteEnabled,
         settings.beepEnabled,
         settings.beepOnStable,
         settings.beepOnWeightChange,
@@ -296,6 +302,9 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
         app.agentController.quietModeEnabled = settings.quietModeEnabled
         app.agentController.updateTtsReadoutEnabled(settings.aiTtsReadoutEnabled)
         app.agentController.bargeInEnabled = settings.aiBargeInEnabled
+        app.agentController.voiceInteractionMode = VoiceInteractionMode.fromName(settings.voiceInteractionMode)
+        app.agentController.bargeInSensitivity = BargeInSensitivity.fromName(settings.bargeInSensitivity)
+        app.agentController.useCommunicationAudioRoute = settings.audioCommRouteEnabled
         app.agentController.updateOfflineTtsPreferences(
             rate = settings.offlineTtsRate,
             pitch = settings.offlineTtsPitch,
@@ -614,6 +623,10 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
             conversationStyle = ConversationStyle.fromName(s.conversationStyle),
             activeClusterName = currentActiveTab.toCluster().name,
             visionEnabled = s.visionEnabled,
+            bargeInEnabled = s.aiBargeInEnabled,
+            voiceInteractionMode = VoiceInteractionMode.fromName(s.voiceInteractionMode),
+            bargeInSensitivity = BargeInSensitivity.fromName(s.bargeInSensitivity),
+            useCommunicationAudioRoute = s.audioCommRouteEnabled,
         )
     }
 
@@ -622,6 +635,9 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
         val latest = app.settingsStore.settings.value
         app.agentController.ttsReadoutEnabled = latest.aiTtsReadoutEnabled
         app.agentController.bargeInEnabled = latest.aiBargeInEnabled
+        app.agentController.voiceInteractionMode = VoiceInteractionMode.fromName(latest.voiceInteractionMode)
+        app.agentController.bargeInSensitivity = BargeInSensitivity.fromName(latest.bargeInSensitivity)
+        app.agentController.useCommunicationAudioRoute = latest.audioCommRouteEnabled
         app.agentController.currentClusterProvider = { currentActiveTab.toCluster().name }
         app.agentController.syncLanguage()
         app.recipeRunner.setLanguage(DynamicLocaleManager.isIndonesian())
@@ -1318,7 +1334,12 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
                 pttStartJob?.cancel()
                 pttStartJob = scope.launch {
                     delay(140L) // Echo avoidance: open mic right after ~135 ms rising chirp finishes
-                    app.agentController.startVoiceCapture(ListenMode.AUTO)
+                    val mode = if (VoiceInteractionMode.fromName(settings.voiceInteractionMode) == VoiceInteractionMode.LIVE_DUPLEX) {
+                        ListenMode.REALTIME
+                    } else {
+                        ListenMode.AUTO
+                    }
+                    app.agentController.startVoiceCapture(mode)
                     // Safety guard: read live StateFlow values so we never leave composer stuck
                     delay(650L)
                     if (!app.agentController.isMicCapturing.value &&
@@ -1585,6 +1606,8 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
                         backendType = agentBackend,
                         audioLevel = if (pttHudPhase == PttHudPhase.LISTENING) inputLevel else maxOf(inputLevel, outputLevel),
                         isMicCapturing = isMicCapturing,
+                        isDuplexActive = isDuplexActive,
+                        bargeInEnabled = settings.aiBargeInEnabled,
                         pttHudPhase = pttHudPhase,
                         pttHudLabel = pttHudLabel,
                         transcript = transcript,

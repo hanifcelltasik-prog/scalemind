@@ -45,6 +45,9 @@ data class ScaleMindSettings(
     val conversationStyle: String = "NATURAL", // NATURAL | CONCISE
     val vendorManifestUrl: String = "",
     val aiBargeInEnabled: Boolean = true,
+    val voiceInteractionMode: String = "LIVE_DUPLEX", // LIVE_DUPLEX | TURN_BASED_PTT
+    val bargeInSensitivity: String = "MEDIUM", // LOW | MEDIUM | HIGH
+    val audioCommRouteEnabled: Boolean = true,
     val aiOverlayEnabled: Boolean = true,
     val aiTtsReadoutEnabled: Boolean = true,
     val ledPulseSyncEnabled: Boolean = true,
@@ -85,6 +88,9 @@ data class ScaleMindSettings(
     val visionMaxSnapshotDimPx: Int = 640, // 512 | 640 | 768
     val visionMatchSensitivity: String = "BALANCED", // STRICT | BALANCED | RELAXED
     val visionWeightFusionEnabled: Boolean = true,
+    val visionAutoBurstCount: Int = 5, // 3 | 5 | 8
+    val visionTemporalSmoothing: Boolean = true,
+    val visionUseCenterReticleOnly: Boolean = true,
 ) {
     fun presetBaseUrl(presetId: String, defaultBaseUrl: String = ""): String {
         val norm = presetId.trim().uppercase(Locale.US)
@@ -326,6 +332,28 @@ class ScaleSettingsStore(context: Context) {
         putBoolean(KEY_BARGE_IN, enabled)
     }
 
+    fun setVoiceInteractionMode(mode: String) {
+        val norm = if (mode.equals("TURN_BASED_PTT", ignoreCase = true)) "TURN_BASED_PTT" else "LIVE_DUPLEX"
+        update({ it.copy(voiceInteractionMode = norm) }) {
+            putString(KEY_VOICE_INTERACTION_MODE, norm)
+        }
+    }
+
+    fun setBargeInSensitivity(sensitivity: String) {
+        val norm = when (sensitivity.uppercase(Locale.US)) {
+            "LOW" -> "LOW"
+            "HIGH" -> "HIGH"
+            else -> "MEDIUM"
+        }
+        update({ it.copy(bargeInSensitivity = norm) }) {
+            putString(KEY_BARGE_IN_SENSITIVITY, norm)
+        }
+    }
+
+    fun setAudioCommRouteEnabled(enabled: Boolean) = update({ it.copy(audioCommRouteEnabled = enabled) }) {
+        putBoolean(KEY_AUDIO_COMM_ROUTE, enabled)
+    }
+
     fun setAiOverlayEnabled(enabled: Boolean) = update({ it.copy(aiOverlayEnabled = enabled) }) {
         putBoolean(KEY_OVERLAY, enabled)
     }
@@ -483,6 +511,25 @@ class ScaleSettingsStore(context: Context) {
         }
     }
 
+    fun setVisionAutoBurstCount(count: Int) {
+        val safe = if (count in setOf(3, 5, 8)) count else 5
+        update({ it.copy(visionAutoBurstCount = safe) }) {
+            putInt(KEY_VISION_AUTO_BURST, safe)
+        }
+    }
+
+    fun setVisionTemporalSmoothing(enabled: Boolean) {
+        update({ it.copy(visionTemporalSmoothing = enabled) }) {
+            putBoolean(KEY_VISION_TEMPORAL_SMOOTH, enabled)
+        }
+    }
+
+    fun setVisionUseCenterReticleOnly(enabled: Boolean) {
+        update({ it.copy(visionUseCenterReticleOnly = enabled) }) {
+            putBoolean(KEY_VISION_CENTER_RETICLE_ONLY, enabled)
+        }
+    }
+
     fun saveCalibrationSnapshot(
         timestampMs: Long = System.currentTimeMillis(),
         scaleFactor: Float? = null,
@@ -598,6 +645,9 @@ class ScaleSettingsStore(context: Context) {
             conversationStyle = prefs.getString(KEY_AI_CONV_STYLE, "NATURAL") ?: "NATURAL",
             vendorManifestUrl = prefs.getString(KEY_VENDOR_MANIFEST_URL, "") ?: "",
             aiBargeInEnabled = prefs.getBoolean(KEY_BARGE_IN, true),
+            voiceInteractionMode = prefs.getString(KEY_VOICE_INTERACTION_MODE, "LIVE_DUPLEX") ?: "LIVE_DUPLEX",
+            bargeInSensitivity = prefs.getString(KEY_BARGE_IN_SENSITIVITY, "MEDIUM") ?: "MEDIUM",
+            audioCommRouteEnabled = prefs.getBoolean(KEY_AUDIO_COMM_ROUTE, true),
             aiOverlayEnabled = prefs.getBoolean(KEY_OVERLAY, true),
             aiTtsReadoutEnabled = prefs.getBoolean(KEY_TTS_READOUT, true),
             ledPulseSyncEnabled = prefs.getBoolean(KEY_LED_PULSE_SYNC, true),
@@ -632,6 +682,9 @@ class ScaleSettingsStore(context: Context) {
             visionMaxSnapshotDimPx = prefs.getInt(KEY_VISION_MAX_DIM, 640).let { if (it in setOf(512, 640, 768)) it else 640 },
             visionMatchSensitivity = prefs.getString(KEY_VISION_SENSITIVITY, "BALANCED") ?: "BALANCED",
             visionWeightFusionEnabled = prefs.getBoolean(KEY_VISION_WEIGHT_FUSION, true),
+            visionAutoBurstCount = prefs.getInt(KEY_VISION_AUTO_BURST, 5).let { if (it in setOf(3, 5, 8)) it else 5 },
+            visionTemporalSmoothing = prefs.getBoolean(KEY_VISION_TEMPORAL_SMOOTH, true),
+            visionUseCenterReticleOnly = prefs.getBoolean(KEY_VISION_CENTER_RETICLE_ONLY, true),
         )
     }
 
@@ -670,6 +723,9 @@ class ScaleSettingsStore(context: Context) {
         private const val KEY_GEMINI_MODEL = "gemini_model"
         private const val KEY_GEMINI_VOICE = "gemini_voice"
         private const val KEY_BARGE_IN = "barge_in"
+        private const val KEY_VOICE_INTERACTION_MODE = "voice_interaction_mode"
+        private const val KEY_BARGE_IN_SENSITIVITY = "barge_in_sensitivity"
+        private const val KEY_AUDIO_COMM_ROUTE = "audio_comm_route_enabled"
         private const val KEY_OVERLAY = "overlay"
         private const val KEY_TTS_READOUT = "tts_readout"
         private const val KEY_LED_PULSE_SYNC = "led_pulse_sync"
@@ -704,6 +760,9 @@ class ScaleSettingsStore(context: Context) {
         private const val KEY_VISION_MAX_DIM = "vision_max_snapshot_dim_px"
         private const val KEY_VISION_SENSITIVITY = "vision_match_sensitivity"
         private const val KEY_VISION_WEIGHT_FUSION = "vision_weight_fusion_enabled"
+        private const val KEY_VISION_AUTO_BURST = "vision_auto_burst_count"
+        private const val KEY_VISION_TEMPORAL_SMOOTH = "vision_temporal_smoothing"
+        private const val KEY_VISION_CENTER_RETICLE_ONLY = "vision_center_reticle_only"
     }
 }
 

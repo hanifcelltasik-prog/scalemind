@@ -60,6 +60,108 @@ data class VisionMatchResult(
     val margin: Float,
 )
 
+enum class ClassHealthStatus {
+    OPTIMAL,    // >= 5 compatible samples
+    ACCEPTABLE, // 3..4 compatible samples
+    LOW,        // 1..2 compatible samples
+}
+
+data class ClassHealthSummary(
+    val label: String,
+    val totalCount: Int,
+    val compatibleCount: Int,
+    val legacyCount: Int,
+    val outlierSampleIds: Set<String>,
+    val status: ClassHealthStatus,
+)
+
+data class DatasetHealthReport(
+    val totalSamples: Int,
+    val compatibleSamples: Int,
+    val legacyIncompatibleSamples: Int,
+    val classes: List<ClassHealthSummary>,
+)
+
+/**
+ * Exponential Moving Average (EMA) smoother for real-time frame-by-frame cosine scores.
+ * Prevents wildly flickering confidence bars in Vision Studio Test mode.
+ */
+class TemporalMatchSmoother(
+    private val alpha: Float = 0.35f,
+) {
+    private val emaByLabel = LinkedHashMap<String, Float>()
+    private val metaByLabel = LinkedHashMap<String, VisionPrototypeMatch>()
+
+    fun reset() {
+        emaByLabel.clear()
+        metaByLabel.clear()
+    }
+
+    fun update(raw: VisionMatchResult, sensitivity: VisionMatchSensitivity): VisionMatchResult {
+        if (raw.topMatches.isEmpty()) {
+            val iter = emaByLabel.entries.iterator()
+            while (iter.hasNext()) {
+                val e = iter.next()
+                val decayed = e.value * (1f - alpha)
+                if (decayed < 0.05f) {
+                    iter.remove()
+                    metaByLabel.remove(e.key)
+                } else {
+                    e.setValue(decayed)
+                }
+            }
+            if (emaByLabel.isEmpty()) return raw
+        } else {
+            val seen = HashSet<String>()
+            for (m in raw.topMatches) {
+                val k = m.label.trim().lowercase()
+                seen.add(k)
+                val prev = emaByLabel[k]
+                // Zero-prior on first frame so a 1-frame spike cannot immediately beat an established class.
+                emaByLabel[k] = if (prev == null) {
+                    if (emaByLabel.isEmpty()) m.similarity else alpha * m.similarity
+                } else {
+                    alpha * m.similarity + (1f - alpha) * prev
+                }
+                metaByLabel[k] = m
+            }
+            val iter = emaByLabel.entries.iterator()
+            while (iter.hasNext()) {
+                val e = iter.next()
+                if (e.key !in seen) {
+                    val decayed = e.value * (1f - alpha * 0.6f)
+                    if (decayed < 0.05f) {
+                        iter.remove()
+                        metaByLabel.remove(e.key)
+                    } else {
+                        e.setValue(decayed)
+                    }
+                }
+            }
+        }
+
+        val ranked = emaByLabel.entries
+            .mapNotNull { (k, score) ->
+                metaByLabel[k]?.copy(similarity = score.coerceIn(0f, 1f))
+            }
+            .sortedByDescending { it.similarity }
+        if (ranked.isEmpty()) return raw
+
+        val top1 = ranked.first()
+        val margin = if (ranked.size >= 2) (top1.similarity - ranked[1].similarity).coerceAtLeast(0f) else 1f
+        val decision = when {
+            top1.similarity < sensitivity.minSimilarity -> MatchDecision.UNKNOWN_REJECTED
+            ranked.size >= 2 && margin < sensitivity.minMargin -> MatchDecision.MATCHED_BORDERLINE
+            top1.similarity >= (sensitivity.minSimilarity + 0.08f).coerceAtMost(0.95f) -> MatchDecision.MATCHED_HIGH
+            else -> MatchDecision.MATCHED_BORDERLINE
+        }
+        val annotated = ranked.take(3).mapIndexed { idx, item ->
+            item.copy(decision = if (idx == 0) decision else MatchDecision.UNKNOWN_REJECTED)
+        }
+        return VisionMatchResult(topMatches = annotated, decision = decision, margin = margin)
+    }
+}
+
 /**
  * Lightweight, 100% offline few-shot object recognizer supporting:
  * - Semantic 1024-D MobileNetV3-Small embeddings (preferred) AND 28-D HSV fallback
@@ -316,6 +418,53 @@ object VisionPrototypeMatcher {
         val z = abs(liveWeightG - mean) / std
         // Smooth Gaussian likelihood bonus up to +0.08
         return (0.08f * exp(-(z * z) * 0.5)).toFloat()
+    }
+
+    fun analyzeDatasetHealth(
+        samples: List<VisionPrototypeSample>,
+        activeEmbeddingType: String,
+        outlierThreshold: Float = 0.55f,
+    ): DatasetHealthReport {
+        val grouped = samples.groupBy { it.label.trim().lowercase() }
+        var compatibleTotal = 0
+        var legacyTotal = 0
+        val summaries = grouped.values.map { classSamples ->
+            val label = classSamples.first().label
+            val compat = classSamples.filter { it.embeddingType == activeEmbeddingType }
+            val legacy = classSamples.size - compat.size
+            compatibleTotal += compat.size
+            legacyTotal += legacy
+
+            val outliers = if (compat.size >= 3) {
+                val centroid = computeWeightedCentroid(compat)
+                compat.filter { cosineSimilarity(l2Normalize(it.featureVector), centroid) < outlierThreshold }
+                    .map { it.id }
+                    .toSet()
+            } else {
+                emptySet()
+            }
+
+            val status = when {
+                compat.size >= 5 -> ClassHealthStatus.OPTIMAL
+                compat.size >= 3 -> ClassHealthStatus.ACCEPTABLE
+                else -> ClassHealthStatus.LOW
+            }
+            ClassHealthSummary(
+                label = label,
+                totalCount = classSamples.size,
+                compatibleCount = compat.size,
+                legacyCount = legacy,
+                outlierSampleIds = outliers,
+                status = status,
+            )
+        }.sortedBy { it.label.lowercase() }
+
+        return DatasetHealthReport(
+            totalSamples = samples.size,
+            compatibleSamples = compatibleTotal,
+            legacyIncompatibleSamples = legacyTotal,
+            classes = summaries,
+        )
     }
 
     fun cosineSimilarity(a: FloatArray, b: FloatArray): Float {

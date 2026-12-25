@@ -115,6 +115,8 @@ fun AssistantScreen(
     onToggleMic: () -> Unit,
     onAbort: () -> Unit,
     onSendText: (String) -> Unit,
+    isDuplexActive: Boolean = false,
+    bargeInEnabled: Boolean = true,
     onResolveConfirmation: (Boolean) -> Unit,
     onReconnectBackend: () -> Unit,
     onDismissError: () -> Unit,
@@ -463,9 +465,36 @@ fun AssistantScreen(
                         }
                     }
                     when {
-                        pttHudPhase == PttHudPhase.LISTENING || isBusyAudio -> PttButtonHalo(
+                        pttHudPhase == PttHudPhase.LISTENING || isMicCapturing || isDuplexActive -> PttButtonHalo(
                             active = isMicCapturing || pttHudPhase == PttHudPhase.LISTENING,
-                            accentColor = colors.accentCyan,
+                            accentColor = if (isDuplexActive) colors.ledEmeraldActive else colors.accentCyan,
+                            buttonSize = 48.dp,
+                        ) {
+                            SkeuoIconButton(
+                                icon = SkeuoIcons.Stop,
+                                contentDescription = stringResource(R.string.agent_btn_stop),
+                                onClick = onAbort,
+                                isDestructive = true,
+                                size = 48.dp,
+                            )
+                        }
+                        state == AgentState.SPEAKING && inputText.isBlank() && bargeInEnabled -> PttButtonHalo(
+                            active = true,
+                            accentColor = colors.ledAmberThermal,
+                            buttonSize = 48.dp,
+                        ) {
+                            SkeuoIconButton(
+                                icon = SkeuoIcons.Mic,
+                                contentDescription = stringResource(R.string.agent_btn_talk),
+                                onClick = onToggleMic,
+                                selected = true,
+                                accentColor = colors.ledAmberThermal,
+                                size = 48.dp,
+                            )
+                        }
+                        state == AgentState.SPEAKING -> PttButtonHalo(
+                            active = false,
+                            accentColor = colors.ledCrimsonAlert,
                             buttonSize = 48.dp,
                         ) {
                             SkeuoIconButton(

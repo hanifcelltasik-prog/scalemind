@@ -3,6 +3,7 @@ package com.scalemind.ai
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -203,15 +204,27 @@ fun SettingsOverlayScreen(
             }
         }
 
-        SkeuoSegmentedBar(
-            items = listOf(
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            listOf(
                 stringResource(R.string.set_tab_general),
                 stringResource(R.string.set_tab_ai),
-                stringResource(R.string.set_tab_proactive),
-            ),
-            selectedIndex = settingsTab,
-            onSelect = { settingsTab = it },
-        )
+                stringResource(R.string.set_tab_voice),
+                stringResource(R.string.set_tab_vision),
+                stringResource(R.string.set_tab_scale),
+            ).forEachIndexed { idx, label ->
+                SkeuoChip(
+                    label = label,
+                    selected = settingsTab == idx,
+                    accentColor = colors.accentCyan,
+                    onClick = { settingsTab = idx },
+                )
+            }
+        }
 
         Column(
             modifier = Modifier
@@ -378,76 +391,6 @@ fun SettingsOverlayScreen(
                         )
                     }
 
-                    // Smart Connection Alert Settings
-                    SkeuoSectionCard {
-                        Text(
-                            text = stringResource(R.string.settings_conn_alerts_section),
-                            style = SkeuoTypography.microLabel,
-                            color = colors.cyanText,
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        ToggleRow(stringResource(R.string.settings_conn_alerts_enabled), settings.connectionAlertsEnabled) {
-                            settingsStore.setConnectionAlertsEnabled(it)
-                        }
-                        ToggleRow(stringResource(R.string.settings_conn_alerts_tts), settings.connectionAlertsTtsEnabled) {
-                            settingsStore.setConnectionAlertsTtsEnabled(it)
-                        }
-                    }
-
-                    // Hardware ESP32 Bluetooth telemetry rate belongs cleanly under General/Hardware, not AI.
-                    SkeuoSectionCard {
-                        Text(stringResource(R.string.settings_stream_rate), style = SkeuoTypography.microLabel, color = colors.cyanText)
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = stringResource(R.string.settings_hardware_rate_note),
-                            style = SkeuoTypography.microLabel,
-                            color = colors.labelEngraved,
-                        )
-                        Spacer(Modifier.height(6.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                            listOf(5, 10, 20).forEach { hz ->
-                                SkeuoTactileButton(
-                                    "$hz Hz",
-                                    onClick = { onSendScaleCommand(ScaleCommand.StreamRate(hz)) },
-                                    accentColor = colors.accentCyan,
-                                    modifier = Modifier.weight(1f),
-                                    height = 38.dp,
-                                )
-                            }
-                        }
-                    }
-
-                    SkeuoSectionCard {
-                        Text(stringResource(R.string.settings_beep_section), style = SkeuoTypography.microLabel, color = colors.cyanText)
-                        Spacer(Modifier.height(4.dp))
-                        ToggleRow(stringResource(R.string.settings_beep_enabled), settings.beepEnabled) {
-                            settingsStore.setBeepEnabled(it)
-                        }
-                        if (settings.beepEnabled) {
-                            ToggleRow(stringResource(R.string.settings_beep_stable), settings.beepOnStable) {
-                                settingsStore.setBeepOnStable(it)
-                            }
-                            ToggleRow(stringResource(R.string.settings_beep_change), settings.beepOnWeightChange) {
-                                settingsStore.setBeepOnWeightChange(it)
-                            }
-                        }
-                        Text(
-                            text = stringResource(R.string.settings_beep_note),
-                            style = SkeuoTypography.microLabel,
-                            color = colors.labelEngraved,
-                        )
-                        Spacer(Modifier.height(6.dp))
-                        SkeuoTactileButton(
-                            label = stringResource(R.string.settings_beep_test),
-                            icon = SkeuoIcons.Volume,
-                            enabled = settings.beepEnabled,
-                            accentColor = colors.accentCyan,
-                            height = 38.dp,
-                            onClick = onTestBeep,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-
                     SkeuoSectionCard {
                         Text(
                             text = stringResource(R.string.about_section_title),
@@ -504,17 +447,19 @@ fun SettingsOverlayScreen(
                 }
 
                 2 -> {
-                    SkeuoSectionCard {
-                        Text(stringResource(R.string.settings_proactive_section), style = SkeuoTypography.microLabel, color = colors.emeraldText)
-                        Spacer(Modifier.height(4.dp))
-                        ToggleRow(stringResource(R.string.settings_proactive_auto), settings.proactiveAutoRespondEnabled) {
-                            settingsStore.setProactiveAutoRespondEnabled(it)
-                        }
-                        ToggleRow(stringResource(R.string.settings_quiet_mode), settings.quietModeEnabled) {
-                            settingsStore.setQuietModeEnabled(it)
-                        }
-                    }
+                    VoiceSettingsTab(
+                        settings = settings,
+                        settingsStore = settingsStore,
+                        credentialStore = credentialStore,
+                        offlineTtsStatus = offlineTtsStatus,
+                        offlineVoices = offlineVoices,
+                        onTestOfflineVoice = onTestOfflineVoice,
+                        onRefreshOfflineVoices = onRefreshOfflineVoices,
+                        onReconnectNeeded = onReconnectAgent,
+                    )
+                }
 
+                3 -> {
                     VisionSettingsSection(
                         settings = settings,
                         settingsStore = settingsStore,
@@ -524,8 +469,124 @@ fun SettingsOverlayScreen(
                             onOpenVisionStudio()
                         },
                     )
+                    if (settings.visionEnabled) {
+                        SkeuoSectionCard {
+                            Text(
+                                text = "VISION STUDIO DEFAULTS",
+                                style = SkeuoTypography.microLabel,
+                                color = colors.cyanText,
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            ToggleRow("EMA Stabilizer (Tab Uji)", settings.visionTemporalSmoothing) {
+                                settingsStore.setVisionTemporalSmoothing(it)
+                            }
+                            ToggleRow("Fokus Reticle Tengah (Latih = Uji)", settings.visionUseCenterReticleOnly) {
+                                settingsStore.setVisionUseCenterReticleOnly(it)
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = "Jumlah Auto-Burst Capture",
+                                style = SkeuoTypography.microLabel,
+                                color = colors.labelEngraved,
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                                listOf(3, 5, 8).forEach { cnt ->
+                                    SkeuoTactileButton(
+                                        label = "${cnt}x",
+                                        onClick = { settingsStore.setVisionAutoBurstCount(cnt) },
+                                        selected = settings.visionAutoBurstCount == cnt,
+                                        accentColor = colors.accentCyan,
+                                        modifier = Modifier.weight(1f),
+                                        height = 36.dp,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                4 -> {
+                    // Hardware ESP32 Bluetooth telemetry rate
+                    SkeuoSectionCard {
+                        Text(stringResource(R.string.settings_stream_rate), style = SkeuoTypography.microLabel, color = colors.cyanText)
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = stringResource(R.string.settings_hardware_rate_note),
+                            style = SkeuoTypography.microLabel,
+                            color = colors.labelEngraved,
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                            listOf(5, 10, 20).forEach { hz ->
+                                SkeuoTactileButton(
+                                    "$hz Hz",
+                                    onClick = { onSendScaleCommand(ScaleCommand.StreamRate(hz)) },
+                                    accentColor = colors.accentCyan,
+                                    modifier = Modifier.weight(1f),
+                                    height = 38.dp,
+                                )
+                            }
+                        }
+                    }
 
                     SkeuoSectionCard {
+                        Text(stringResource(R.string.settings_beep_section), style = SkeuoTypography.microLabel, color = colors.cyanText)
+                        Spacer(Modifier.height(4.dp))
+                        ToggleRow(stringResource(R.string.settings_beep_enabled), settings.beepEnabled) {
+                            settingsStore.setBeepEnabled(it)
+                        }
+                        if (settings.beepEnabled) {
+                            ToggleRow(stringResource(R.string.settings_beep_stable), settings.beepOnStable) {
+                                settingsStore.setBeepOnStable(it)
+                            }
+                            ToggleRow(stringResource(R.string.settings_beep_change), settings.beepOnWeightChange) {
+                                settingsStore.setBeepOnWeightChange(it)
+                            }
+                        }
+                        Text(
+                            text = stringResource(R.string.settings_beep_note),
+                            style = SkeuoTypography.microLabel,
+                            color = colors.labelEngraved,
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        SkeuoTactileButton(
+                            label = stringResource(R.string.settings_beep_test),
+                            icon = SkeuoIcons.Volume,
+                            enabled = settings.beepEnabled,
+                            accentColor = colors.accentCyan,
+                            height = 38.dp,
+                            onClick = onTestBeep,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+
+                    // Smart Connection Alert Settings
+                    SkeuoSectionCard {
+                        Text(
+                            text = stringResource(R.string.settings_conn_alerts_section),
+                            style = SkeuoTypography.microLabel,
+                            color = colors.cyanText,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        ToggleRow(stringResource(R.string.settings_conn_alerts_enabled), settings.connectionAlertsEnabled) {
+                            settingsStore.setConnectionAlertsEnabled(it)
+                        }
+                        ToggleRow(stringResource(R.string.settings_conn_alerts_tts), settings.connectionAlertsTtsEnabled) {
+                            settingsStore.setConnectionAlertsTtsEnabled(it)
+                        }
+                    }
+
+                    SkeuoSectionCard {
+                        Text(stringResource(R.string.settings_proactive_section), style = SkeuoTypography.microLabel, color = colors.emeraldText)
+                        Spacer(Modifier.height(4.dp))
+                        ToggleRow(stringResource(R.string.settings_proactive_auto), settings.proactiveAutoRespondEnabled) {
+                            settingsStore.setProactiveAutoRespondEnabled(it)
+                        }
+                        ToggleRow(stringResource(R.string.settings_quiet_mode), settings.quietModeEnabled) {
+                            settingsStore.setQuietModeEnabled(it)
+                        }
+                        Spacer(Modifier.height(8.dp))
                         Text(stringResource(R.string.settings_proactive_tts), style = SkeuoTypography.microLabel, color = colors.labelEngraved)
                         Spacer(Modifier.height(6.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {

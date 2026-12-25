@@ -1,4 +1,4 @@
-package com.scalemind.ai
+﻿package com.scalemind.ai
 
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -187,16 +187,12 @@ class AiSettingsDraftState(
         if (selectedPresetId != OpenAiProviderPreset.fromId(saved.openAiPresetId).id) return true
         if (geminiKey.trim() != credentialStore.getGeminiApiKey()) return true
         if (geminiModel.trim() != saved.geminiModel.trim()) return true
-        if (geminiVoice.trim() != saved.geminiVoiceName.trim()) return true
         if (lowTokenMode != saved.lowTokenMode) return true
         if (toolScope != ToolScopeMode.fromName(saved.toolScopeMode)) return true
         if (hybridOffline != saved.hybridOfflineFirst) return true
         if (autoFallback != saved.autoFallbackOffline) return true
         if (groqWhisper != saved.groqWhisperSttEnabled) return true
         if (sseStreamingEnabled != saved.sseStreamingEnabled) return true
-        if (ttsEngineMode != TtsEngineMode.fromName(saved.ttsEngineMode)) return true
-        if (geminiTtsModel.trim() != saved.geminiTtsModel.trim()) return true
-        if (conversationStyle != ConversationStyle.fromName(saved.conversationStyle)) return true
         if (manifestUrlDraft.trim() != saved.vendorManifestUrl.trim()) return true
 
         for (p in OpenAiProviderPreset.entries) {
@@ -231,16 +227,12 @@ class AiSettingsDraftState(
             credentialStore.setProviderApiKey(p.id, providerKeyDrafts[p.id].orEmpty())
         }
         settingsStore.setGeminiModel(geminiModel)
-        settingsStore.setGeminiVoiceName(geminiVoice)
         settingsStore.setLowTokenMode(lowTokenMode)
         settingsStore.setToolScopeMode(toolScope.name)
         settingsStore.setHybridOfflineFirst(hybridOffline)
         settingsStore.setAutoFallbackOffline(autoFallback)
         settingsStore.setGroqWhisperSttEnabled(groqWhisper)
         settingsStore.setSseStreamingEnabled(sseStreamingEnabled)
-        settingsStore.setTtsEngineMode(ttsEngineMode.name)
-        settingsStore.setGeminiTtsModel(geminiTtsModel)
-        settingsStore.setConversationStyle(conversationStyle.name)
         settingsStore.setVendorManifestUrl(manifestUrlDraft)
         credentialStore.setGeminiApiKey(geminiKey)
     }
@@ -831,241 +823,13 @@ fun AiSettingsTab(
         }
     }
 
-    // 4. Unified Voice & Conversation Style Card (single source of truth for Voice Output + Barge-In)
-    val effectiveGeminiKey = draft.effectiveGeminiKeyDraft()
-    val geminiKeyFromRestOnly = draft.geminiKey.trim().isEmpty() && effectiveGeminiKey.isNotEmpty()
+    // 4. Voice, TTS & Barge-In controls moved to dedicated Voice tab (zero duplicate/conflicting state).
     SkeuoSectionCard {
         Text(
-            text = stringResource(R.string.ai_voice_section),
+            text = stringResource(R.string.voice_moved_hint),
             style = SkeuoTypography.microLabel,
-            color = colors.emeraldText,
+            color = colors.labelEngraved,
         )
-        Spacer(Modifier.height(4.dp))
-        AiToggleRow(stringResource(R.string.settings_tts), settings.aiTtsReadoutEnabled) {
-            settingsStore.setAiTtsReadoutEnabled(it)
-        }
-        AiToggleRow(stringResource(R.string.settings_barge_in), settings.aiBargeInEnabled) {
-            settingsStore.setAiBargeInEnabled(it)
-        }
-
-        if (!settings.aiTtsReadoutEnabled) {
-            Spacer(Modifier.height(4.dp))
-            Text(
-                text = stringResource(R.string.ai_voice_muted_hint),
-                style = SkeuoTypography.microLabel,
-                color = colors.amberText,
-            )
-        } else {
-            when (draft.selectedBackend) {
-                AgentBackendType.OFFLINE_LOCAL -> {
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = stringResource(R.string.ai_voice_offline_note),
-                        style = SkeuoTypography.microLabel,
-                        color = colors.labelEngraved,
-                    )
-                    OfflineTtsSettingsSection(
-                        settings = settings,
-                        settingsStore = settingsStore,
-                        offlineTtsStatus = offlineTtsStatus,
-                        offlineVoices = offlineVoices,
-                        onTestOfflineVoice = onTestOfflineVoice,
-                        onRefreshOfflineVoices = onRefreshOfflineVoices,
-                    )
-                }
-
-                AgentBackendType.GEMINI_LIVE -> {
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = stringResource(R.string.ai_voice_gemini_live_note),
-                        style = SkeuoTypography.microLabel,
-                        color = colors.labelEngraved,
-                    )
-                    if (draft.ttsEngineMode == TtsEngineMode.LOCAL_ANDROID) {
-                        OfflineTtsSettingsSection(
-                            settings = settings,
-                            settingsStore = settingsStore,
-                            offlineTtsStatus = offlineTtsStatus,
-                            offlineVoices = offlineVoices,
-                            onTestOfflineVoice = onTestOfflineVoice,
-                            onRefreshOfflineVoices = onRefreshOfflineVoices,
-                        )
-                    } else if (draft.ttsEngineMode == TtsEngineMode.AUTO_NEURAL) {
-                        Spacer(Modifier.height(6.dp))
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { showFallbackTtsCard = !showFallbackTtsCard },
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = stringResource(R.string.offline_tts_fallback_title),
-                                style = SkeuoTypography.microLabel,
-                                color = colors.cyanText,
-                                modifier = Modifier.weight(1f),
-                            )
-                            Text(
-                                text = stringResource(if (showFallbackTtsCard) R.string.ai_hide_key else R.string.ai_show_key),
-                                style = SkeuoTypography.microLabel,
-                                color = colors.cyanText,
-                            )
-                        }
-                        AnimatedVisibility(visible = showFallbackTtsCard) {
-                            OfflineTtsSettingsSection(
-                                settings = settings,
-                                settingsStore = settingsStore,
-                                offlineTtsStatus = offlineTtsStatus,
-                                offlineVoices = offlineVoices,
-                                onTestOfflineVoice = onTestOfflineVoice,
-                                onRefreshOfflineVoices = onRefreshOfflineVoices,
-                            )
-                        }
-                    }
-                    Spacer(Modifier.height(6.dp))
-                    ConversationStyleSelector(
-                        selected = draft.conversationStyle,
-                        onSelect = { draft.conversationStyle = it },
-                    )
-                }
-
-                AgentBackendType.OPENAI_COMPAT -> {
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        text = stringResource(R.string.ai_voice_engine_label),
-                        style = SkeuoTypography.microLabel,
-                        color = colors.labelEngraved,
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    val engineModes = listOf(
-                        TtsEngineMode.AUTO_NEURAL,
-                        TtsEngineMode.GEMINI_NEURAL,
-                        TtsEngineMode.LOCAL_ANDROID,
-                    )
-                    SkeuoSegmentedBar(
-                        items = listOf(
-                            stringResource(R.string.ai_voice_engine_auto),
-                            stringResource(R.string.ai_voice_engine_neural),
-                            stringResource(R.string.ai_voice_engine_local),
-                        ),
-                        selectedIndex = engineModes.indexOf(draft.ttsEngineMode).coerceAtLeast(0),
-                        onSelect = { draft.ttsEngineMode = engineModes[it] },
-                    )
-                    if (draft.ttsEngineMode != TtsEngineMode.LOCAL_ANDROID) {
-                        Spacer(Modifier.height(8.dp))
-                        Text(
-                            text = stringResource(R.string.ai_voice_tts_model_label),
-                            style = SkeuoTypography.microLabel,
-                            color = colors.labelEngraved,
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            GeminiNeuralTtsClient.PRESET_TTS_MODELS.forEach { m ->
-                                SkeuoChip(
-                                    label = m,
-                                    selected = draft.geminiTtsModel == m,
-                                    accentColor = colors.accentCyan,
-                                    onClick = { draft.geminiTtsModel = m },
-                                )
-                            }
-                        }
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            text = stringResource(R.string.ai_gemini_voice_preset),
-                            style = SkeuoTypography.microLabel,
-                            color = colors.labelEngraved,
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            GeminiLiveProtocolCodec.PRESET_VOICES.forEach { v ->
-                                SkeuoChip(
-                                    label = v,
-                                    selected = draft.geminiVoice == v,
-                                    accentColor = colors.ledEmeraldActive,
-                                    onClick = { draft.geminiVoice = v },
-                                )
-                            }
-                        }
-                        if (geminiKeyFromRestOnly) {
-                            Spacer(Modifier.height(6.dp))
-                            Text(
-                                text = stringResource(R.string.ai_voice_gemini_key_reused_note),
-                                style = SkeuoTypography.microLabel,
-                                color = colors.emeraldText,
-                            )
-                        } else if (effectiveGeminiKey.isEmpty()) {
-                            Spacer(Modifier.height(6.dp))
-                            Text(
-                                text = stringResource(R.string.ai_voice_neural_need_gemini_key),
-                                style = SkeuoTypography.microLabel,
-                                color = colors.amberText,
-                            )
-                            Spacer(Modifier.height(4.dp))
-                            OutlinedTextField(
-                                value = draft.geminiKey,
-                                onValueChange = { draft.geminiKey = it },
-                                label = { Text(stringResource(R.string.settings_gemini_key)) },
-                                visualTransformation = if (showKeyPlain) VisualTransformation.None else PasswordVisualTransformation(),
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        }
-                    }
-                    if (draft.ttsEngineMode == TtsEngineMode.LOCAL_ANDROID) {
-                        OfflineTtsSettingsSection(
-                            settings = settings,
-                            settingsStore = settingsStore,
-                            offlineTtsStatus = offlineTtsStatus,
-                            offlineVoices = offlineVoices,
-                            onTestOfflineVoice = onTestOfflineVoice,
-                            onRefreshOfflineVoices = onRefreshOfflineVoices,
-                        )
-                    } else if (draft.ttsEngineMode == TtsEngineMode.AUTO_NEURAL) {
-                        Spacer(Modifier.height(6.dp))
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { showFallbackTtsCard = !showFallbackTtsCard },
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = stringResource(R.string.offline_tts_fallback_title),
-                                style = SkeuoTypography.microLabel,
-                                color = colors.cyanText,
-                                modifier = Modifier.weight(1f),
-                            )
-                            Text(
-                                text = stringResource(if (showFallbackTtsCard) R.string.ai_hide_key else R.string.ai_show_key),
-                                style = SkeuoTypography.microLabel,
-                                color = colors.cyanText,
-                            )
-                        }
-                        AnimatedVisibility(visible = showFallbackTtsCard) {
-                            OfflineTtsSettingsSection(
-                                settings = settings,
-                                settingsStore = settingsStore,
-                                offlineTtsStatus = offlineTtsStatus,
-                                offlineVoices = offlineVoices,
-                                onTestOfflineVoice = onTestOfflineVoice,
-                                onRefreshOfflineVoices = onRefreshOfflineVoices,
-                            )
-                        }
-                    }
-                    Spacer(Modifier.height(6.dp))
-                    ConversationStyleSelector(
-                        selected = draft.conversationStyle,
-                        onSelect = { draft.conversationStyle = it },
-                    )
-                }
-            }
-        }
     }
 
     // 5. Collapsible Advanced Card (only for Cloud modes; zero dead controls for Offline)
