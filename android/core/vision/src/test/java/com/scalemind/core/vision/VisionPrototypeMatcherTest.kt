@@ -2,6 +2,7 @@ package com.scalemind.core.vision
 
 import com.scalemind.core.vision.training.ClassHealthStatus
 import com.scalemind.core.vision.training.MatchDecision
+import com.scalemind.core.vision.training.PrototypeCentroidCache
 import com.scalemind.core.vision.training.TemporalMatchSmoother
 import com.scalemind.core.vision.training.VisionMatchResult
 import com.scalemind.core.vision.training.VisionMatchSensitivity
@@ -127,5 +128,61 @@ class VisionPrototypeMatcherTest {
         val apel = report.classes.first()
         assertEquals(ClassHealthStatus.ACCEPTABLE, apel.status)
         assertTrue("3" in apel.outlierSampleIds)
+    }
+
+    @Test
+    fun centroidCacheReusesInstanceAndInvalidatesOnVersionChange() {
+        val cache = PrototypeCentroidCache()
+        val samples = listOf(
+            VisionPrototypeSample("1", "Apel", embeddingType = VisionPrototypeMatcher.EMBEDDING_TYPE_MOBILENET_V3, featureVector = floatArrayOf(1f, 0f, 0f)),
+            VisionPrototypeSample("2", "Apel", embeddingType = VisionPrototypeMatcher.EMBEDDING_TYPE_MOBILENET_V3, featureVector = floatArrayOf(0.9f, 0.1f, 0f)),
+        )
+        val first = cache.getOrBuild(1, VisionPrototypeMatcher.EMBEDDING_TYPE_MOBILENET_V3, samples)
+        val second = cache.getOrBuild(1, VisionPrototypeMatcher.EMBEDDING_TYPE_MOBILENET_V3, samples)
+        assertTrue(first === second)
+
+        val updated = cache.getOrBuild(2, VisionPrototypeMatcher.EMBEDDING_TYPE_MOBILENET_V3, samples)
+        assertTrue(first !== updated)
+    }
+
+    @Test
+    fun evictClassBalancedDropsLegacyFirstAndProtectsSmallClass() {
+        val samples = listOf(
+            // Small healthy class (should NEVER be evicted)
+            VisionPrototypeSample("s1", "Mangga", embeddingType = VisionPrototypeMatcher.EMBEDDING_TYPE_MOBILENET_V3, featureVector = floatArrayOf(0f, 1f, 0f), qualityScore = 0.9f),
+            // Large class with 1 legacy sample + 3 modern samples
+            VisionPrototypeSample("a_leg", "Apel", embeddingType = VisionPrototypeMatcher.EMBEDDING_TYPE_HSV28, featureVector = floatArrayOf(1f, 0f, 0f), qualityScore = 1.0f),
+            VisionPrototypeSample("a1", "Apel", embeddingType = VisionPrototypeMatcher.EMBEDDING_TYPE_MOBILENET_V3, featureVector = floatArrayOf(1f, 0f, 0f), qualityScore = 0.95f),
+            VisionPrototypeSample("a2", "Apel", embeddingType = VisionPrototypeMatcher.EMBEDDING_TYPE_MOBILENET_V3, featureVector = floatArrayOf(0.98f, 0.1f, 0f), qualityScore = 0.90f),
+            VisionPrototypeSample("a3", "Apel", embeddingType = VisionPrototypeMatcher.EMBEDDING_TYPE_MOBILENET_V3, featureVector = floatArrayOf(0.2f, 0.9f, 0f), qualityScore = 0.40f),
+        )
+        val (kept, dropped) = VisionPrototypeMatcher.evictClassBalanced(
+            samples = samples,
+            maxGlobal = 3,
+            maxPerClass = 10,
+            preferredEmbeddingType = VisionPrototypeMatcher.EMBEDDING_TYPE_MOBILENET_V3,
+        )
+        assertEquals(3, kept.size)
+        assertEquals(2, dropped.size)
+        // Legacy and low-quality outlier from largest class dropped; Mangga preserved
+        assertTrue(dropped.any { it.id == "a_leg" })
+        assertTrue(dropped.any { it.id == "a3" })
+        assertTrue(kept.any { it.id == "s1" })
+    }
+
+    @Test
+    fun weightFusionDisabledGivesZeroBonusForMultiObjectSafety() {
+        val samples = listOf(
+            VisionPrototypeSample("1", "Apel", embeddingType = VisionPrototypeMatcher.EMBEDDING_TYPE_MOBILENET_V3, featureVector = floatArrayOf(1f, 0f, 0f), typicalWeightGrams = 150f),
+        )
+        val res = VisionPrototypeMatcher.evaluateWithRejection(
+            queryVector = floatArrayOf(0.9f, 0.1f, 0f),
+            embeddingType = VisionPrototypeMatcher.EMBEDDING_TYPE_MOBILENET_V3,
+            samples = samples,
+            liveWeightGrams = 150f,
+            weightFusionEnabled = false,
+            sensitivity = VisionMatchSensitivity.BALANCED,
+        )
+        assertEquals(0f, res.topMatches.first().weightBonus, 1e-6f)
     }
 }

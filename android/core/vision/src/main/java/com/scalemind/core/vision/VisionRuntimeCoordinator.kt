@@ -2,31 +2,43 @@ package com.scalemind.core.vision
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import androidx.camera.view.PreviewView
 import androidx.lifecycle.LifecycleOwner
 import com.scalemind.core.vision.camera.CameraCaptureEngine
 import com.scalemind.core.vision.camera.CameraPort
 import com.scalemind.core.vision.camera.FrameCompressor
+import com.scalemind.core.vision.contract.DetectedObject
+import com.scalemind.core.vision.contract.DetectionSource
+import com.scalemind.core.vision.contract.EmbedderStatus
 import com.scalemind.core.vision.contract.ImageSnapshot
+import com.scalemind.core.vision.contract.LocalVisionEngineMode
 import com.scalemind.core.vision.contract.NormalizedBox
 import com.scalemind.core.vision.contract.TriggerReason
 import com.scalemind.core.vision.contract.VisionBackendStatus
 import com.scalemind.core.vision.contract.VisionConfig
 import com.scalemind.core.vision.contract.VisionDetectionSnapshot
 import com.scalemind.core.vision.contract.VisionModelSpec
+import com.scalemind.core.vision.detector.DetectionPostProcessor
 import com.scalemind.core.vision.detector.LiteRtObjectDetector
 import com.scalemind.core.vision.detector.VisionDetectorPort
 import com.scalemind.core.vision.model.VisionModelManager
 import com.scalemind.core.vision.training.FrameQualityAnalyzer
 import com.scalemind.core.vision.training.FrameQualityReport
+import com.scalemind.core.vision.training.MatchDecision
 import com.scalemind.core.vision.training.MobileNetV3Embedder
+import com.scalemind.core.vision.training.PrototypeCentroidCache
+import com.scalemind.core.vision.training.VisionMatchSensitivity
 import com.scalemind.core.vision.training.VisionPrototypeMatcher
+import com.scalemind.core.vision.training.VisionPrototypeSample
 import com.scalemind.core.vision.trigger.VisionTriggerController
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -110,8 +122,25 @@ class VisionRuntimeCoordinator(
     private val _embedderReady = MutableStateFlow(false)
     val embedderReady: StateFlow<Boolean> = _embedderReady.asStateFlow()
 
+    private val _embedderStatus = MutableStateFlow(EmbedderStatus.DISABLED)
+    val embedderStatus: StateFlow<EmbedderStatus> = _embedderStatus.asStateFlow()
+
     private val _latestInferenceMs = MutableStateFlow(0L)
     val latestInferenceMs: StateFlow<Long> = _latestInferenceMs.asStateFlow()
+
+    private val centroidCache = PrototypeCentroidCache()
+
+    @Volatile
+    private var prototypeDataProvider: (() -> Pair<Int, List<VisionPrototypeSample>>)? = null
+
+    @Volatile
+    private var prototypeSensitivity: VisionMatchSensitivity = VisionMatchSensitivity.BALANCED
+
+    @Volatile
+    private var prototypeWeightFusionEnabled: Boolean = true
+
+    @Volatile
+    private var lastKnownWeightGrams: Float? = null
 
     val activeModelSpec: StateFlow<VisionModelSpec> = modelManager.activeModelSpec
     val lastFallbackReason: StateFlow<String?> = modelManager.lastFallbackReason
@@ -172,6 +201,68 @@ class VisionRuntimeCoordinator(
         useCenterReticleForEmbedding = enabled
     }
 
+    fun setPrototypeDataProvider(provider: (() -> Pair<Int, List<VisionPrototypeSample>>)?) {
+        prototypeDataProvider = provider
+        if (provider == null) centroidCache.invalidate()
+    }
+
+    fun updatePrototypeMatcherConfig(
+        sensitivity: VisionMatchSensitivity,
+        weightFusionEnabled: Boolean,
+    ) {
+        prototypeSensitivity = sensitivity
+        prototypeWeightFusionEnabled = weightFusionEnabled
+    }
+
+    @Synchronized
+    fun retryLoadEmbedder() {
+        if (!isActiveFlag.get() || embedderFactory == null) return
+        val exec = ensureExecutorLocked()
+        _embedderStatus.value = EmbedderStatus.LOADING
+        exec.execute {
+            if (!isActiveFlag.get()) return@execute
+            runCatching { embedder?.close() }
+            embedder = null
+            val e = embedderFactory.invoke()
+            val ok = e.load()
+            if (ok && isActiveFlag.get()) {
+                embedder = e
+                _embedderReady.value = true
+                _embedderStatus.value = EmbedderStatus.READY
+            } else {
+                e.close()
+                _embedderReady.value = false
+                _embedderStatus.value = if (isActiveFlag.get()) {
+                    EmbedderStatus.FAILED_FALLBACK_HSV
+                } else {
+                    EmbedderStatus.DISABLED
+                }
+            }
+        }
+    }
+
+    /**
+     * Decodes a JPEG snapshot and extracts an embedding using the active MobileNetV3Embedder
+     * first (returning MOBILENET_V3_1024), falling back to HSV_28 only if the embedder is unloaded.
+     */
+    suspend fun extractEmbeddingFromJpeg(
+        jpegBytes: ByteArray,
+        roiBox: NormalizedBox? = null,
+    ): Pair<FloatArray, String>? = withContext(Dispatchers.Default) {
+        if (jpegBytes.isEmpty()) return@withContext null
+        val opts = BitmapFactory.Options().apply {
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        val bmp = runCatching {
+            BitmapFactory.decodeByteArray(jpegBytes, 0, jpegBytes.size, opts)
+        }.getOrNull() ?: return@withContext null
+        try {
+            computeEmbeddingPair(bmp, roiBox ?: NormalizedBox(0f, 0f, 1f, 1f))
+        } finally {
+            if (!bmp.isRecycled) bmp.recycle()
+        }
+    }
+
     /**
      * When true (CLOUD_LIVE_DIRECT / CLOUD_MULTIMODAL_DIRECT), skips local EfficientDet & MobileNetV3
      * inference so cloud multimodal models receive clean JPEG frames with zero anchoring collision.
@@ -195,6 +286,7 @@ class VisionRuntimeCoordinator(
 
     fun onScaleReading(weightGrams: Float, isStable: Boolean, nowMs: Long = clockMs()) {
         if (!isActiveFlag.get()) return
+        lastKnownWeightGrams = if (weightGrams.isFinite() && weightGrams > 1f) weightGrams else null
         triggerController.onScaleReading(weightGrams, isStable, nowMs)
     }
 
@@ -381,18 +473,34 @@ class VisionRuntimeCoordinator(
                 )
             }
 
-            // Run object detector on the upright frame (skipped when cloud multimodal owns vision)
+            // Run local inference respecting LocalVisionEngineMode (skipped when cloud owns vision)
             val skipLocal = bypassLocalInference
-            val det = if (skipLocal) null else detector
-            val snapshot = det?.detect(
+            val engineMode = cfg.engineMode
+            val wantsDetector = !skipLocal && engineMode != LocalVisionEngineMode.PROTOTYPE_ONLY
+            val det = if (wantsDetector) detector else null
+            val rawSnapshot = det?.detect(
                 bitmap = frame,
                 triggerReason = reason,
                 minConfidence = cfg.minConfidence,
                 maxDetections = cfg.maxDetections,
                 nowMs = nowMs,
             )
-            if (isActiveFlag.get() && snapshot != null) {
-                _latestDetection.value = snapshot
+
+            // Apply class-agnostic IoU NMS + optional two-stage multi-object prototype enrichment
+            val finalSnapshot = if (!skipLocal) {
+                buildEngineModeSnapshot(
+                    frame = frame,
+                    rawSnapshot = rawSnapshot,
+                    cfg = cfg,
+                    reason = reason,
+                    nowMs = nowMs,
+                )
+            } else {
+                null
+            }
+
+            if (isActiveFlag.get() && finalSnapshot != null) {
+                _latestDetection.value = finalSnapshot
                 if (_status.value == VisionBackendStatus.STARTING) {
                     _status.value = VisionBackendStatus.ACTIVE
                 }
@@ -407,7 +515,7 @@ class VisionRuntimeCoordinator(
                 val targetBox = if (useCenterReticleForEmbedding) {
                     roi
                 } else {
-                    snapshot?.objects?.maxByOrNull { it.confidence }?.box ?: roi
+                    finalSnapshot?.objects?.maxByOrNull { it.confidence }?.box ?: roi
                 }
                 val embPair = computeEmbeddingPair(frame, targetBox)
                 _latestEmbedding.value = embPair
@@ -422,15 +530,15 @@ class VisionRuntimeCoordinator(
                 reason == TriggerReason.AI_TOOL_REQUEST
             if (wantsJpeg && isActiveFlag.get()) {
                 val cropBox = if (!skipLocal && capReq?.cropTopObject == true) {
-                    snapshot?.objects?.maxByOrNull { it.confidence }?.box
+                    finalSnapshot?.objects?.maxByOrNull { it.confidence }?.box
                 } else {
                     null
                 }
                 val extractedEmb = if (!skipLocal && capReq?.extractEmbedding == true) {
-                    val embBox = if (useCenterReticleForEmbedding) {
+                    val embBox = if (useCenterReticleForEmbedding || engineMode == LocalVisionEngineMode.PROTOTYPE_ONLY) {
                         capReq.embeddingRoi ?: DEFAULT_CENTER_RETICLE
                     } else {
-                        snapshot?.objects?.maxByOrNull { it.confidence }?.box ?: capReq.embeddingRoi ?: DEFAULT_CENTER_RETICLE
+                        finalSnapshot?.objects?.maxByOrNull { it.confidence }?.box ?: capReq.embeddingRoi ?: DEFAULT_CENTER_RETICLE
                     }
                     computeEmbeddingPair(frame, embBox).also { _latestEmbedding.value = it }
                 } else {
@@ -478,6 +586,160 @@ class VisionRuntimeCoordinator(
         }
     }
 
+    private fun buildEngineModeSnapshot(
+        frame: Bitmap,
+        rawSnapshot: VisionDetectionSnapshot?,
+        cfg: VisionConfig,
+        reason: TriggerReason,
+        nowMs: Long,
+    ): VisionDetectionSnapshot? {
+        return when (cfg.engineMode) {
+            LocalVisionEngineMode.COCO_ONLY -> {
+                val base = rawSnapshot ?: return null
+                val nms = DetectionPostProcessor.applyClassAgnosticNms(
+                    detections = base.objects,
+                    iouThreshold = cfg.nmsIouThreshold,
+                    maxOutput = cfg.maxDetections,
+                )
+                base.copy(objects = nms)
+            }
+
+            LocalVisionEngineMode.HYBRID_PARALLEL -> {
+                val base = rawSnapshot ?: return null
+                val nms = DetectionPostProcessor.applyClassAgnosticNms(
+                    detections = base.objects,
+                    iouThreshold = cfg.nmsIouThreshold,
+                    maxOutput = cfg.maxDetections,
+                )
+                base.copy(objects = nms)
+            }
+
+            LocalVisionEngineMode.PROTOTYPE_ONLY -> {
+                val startNs = System.nanoTime()
+                val embPair = computeEmbeddingPair(frame, DEFAULT_CENTER_RETICLE)
+                _latestEmbedding.value = embPair
+                val objects = matchRoiToDetectedObject(
+                    embPair = embPair,
+                    box = DEFAULT_CENTER_RETICLE,
+                    fallbackCoco = null,
+                    allowWeightFusion = prototypeWeightFusionEnabled,
+                )?.let { listOf(it) } ?: emptyList()
+                val elapsed = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
+                _latestInferenceMs.value = elapsed
+                VisionDetectionSnapshot(
+                    objects = objects,
+                    modelId = "prototype_matcher",
+                    modelLabel = "Prototype (${embPair.second})",
+                    inferenceMs = elapsed,
+                    frameWidth = frame.width,
+                    frameHeight = frame.height,
+                    timestampMs = nowMs,
+                    triggerReason = reason,
+                )
+            }
+
+            LocalVisionEngineMode.HYBRID_DETECT_THEN_EMBED -> {
+                val base = rawSnapshot ?: return null
+                val nms = DetectionPostProcessor.applyClassAgnosticNms(
+                    detections = base.objects,
+                    iouThreshold = cfg.nmsIouThreshold,
+                    maxOutput = cfg.maxDetections,
+                )
+                val provider = prototypeDataProvider
+                if (provider == null || nms.isEmpty()) {
+                    // No boxes from COCO (e.g. close-up fruit); try center reticle prototype if available
+                    if (provider != null && nms.isEmpty()) {
+                        val embPair = computeEmbeddingPair(frame, DEFAULT_CENTER_RETICLE)
+                        _latestEmbedding.value = embPair
+                        val protoObj = matchRoiToDetectedObject(
+                            embPair = embPair,
+                            box = DEFAULT_CENTER_RETICLE,
+                            fallbackCoco = null,
+                            allowWeightFusion = prototypeWeightFusionEnabled,
+                        )
+                        if (protoObj != null) {
+                            return base.copy(objects = listOf(protoObj))
+                        }
+                    }
+                    return base.copy(objects = nms)
+                }
+
+                // Multi-object safety guard: disable scale-weight Gaussian bonus when > 1 object is present
+                val allowWeightFusion = prototypeWeightFusionEnabled && nms.size == 1
+                val budget = cfg.maxRoiEmbeddingsPerFrame.coerceIn(1, 8)
+                val enrichStartNs = System.nanoTime()
+                val enriched = nms.mapIndexed { idx, obj ->
+                    if (idx >= budget) {
+                        obj
+                    } else {
+                        val padded = padBox(obj.box, 0.06f)
+                        val embPair = computeEmbeddingPair(frame, padded)
+                        if (idx == 0) _latestEmbedding.value = embPair
+                        matchRoiToDetectedObject(
+                            embPair = embPair,
+                            box = obj.box,
+                            fallbackCoco = obj,
+                            allowWeightFusion = allowWeightFusion,
+                        ) ?: obj
+                    }
+                }
+                val enrichMs = ((System.nanoTime() - enrichStartNs) / 1_000_000L).coerceAtLeast(0L)
+                base.copy(
+                    objects = enriched,
+                    inferenceMs = base.inferenceMs + enrichMs,
+                )
+            }
+        }
+    }
+
+    private fun matchRoiToDetectedObject(
+        embPair: Pair<FloatArray, String>,
+        box: NormalizedBox,
+        fallbackCoco: DetectedObject?,
+        allowWeightFusion: Boolean,
+    ): DetectedObject? {
+        val provider = prototypeDataProvider ?: return fallbackCoco
+        val (version, samples) = provider()
+        if (samples.isEmpty()) return fallbackCoco
+        val cached = centroidCache.getOrBuild(version, embPair.second, samples)
+        if (cached.isEmpty()) return fallbackCoco
+
+        val res = VisionPrototypeMatcher.evaluateAgainstCached(
+            queryVector = embPair.first,
+            cachedPrototypes = cached,
+            liveWeightGrams = if (allowWeightFusion) lastKnownWeightGrams else null,
+            weightFusionEnabled = allowWeightFusion,
+            sensitivity = prototypeSensitivity,
+        )
+        val top1 = res.topMatches.firstOrNull() ?: return fallbackCoco
+        return when (res.decision) {
+            MatchDecision.MATCHED_HIGH -> DetectedObject(
+                classId = fallbackCoco?.classId ?: -1,
+                label = top1.label,
+                confidence = top1.similarity,
+                box = box,
+                source = DetectionSource.PROTOTYPE_MATCHED,
+                secondaryLabel = fallbackCoco?.label,
+            )
+            MatchDecision.MATCHED_BORDERLINE -> DetectedObject(
+                classId = fallbackCoco?.classId ?: -1,
+                label = top1.label,
+                confidence = top1.similarity,
+                box = box,
+                source = DetectionSource.PROTOTYPE_BORDERLINE,
+                secondaryLabel = fallbackCoco?.label,
+            )
+            MatchDecision.UNKNOWN_REJECTED -> fallbackCoco
+        }
+    }
+
+    private fun padBox(box: NormalizedBox, ratio: Float): NormalizedBox {
+        val c = box.clamped()
+        val pw = (c.right - c.left) * ratio
+        val ph = (c.bottom - c.top) * ratio
+        return NormalizedBox(c.left - pw, c.top - ph, c.right + pw, c.bottom + ph).clamped()
+    }
+
     private fun computeEmbeddingPair(frame: Bitmap, roiBox: NormalizedBox): Pair<FloatArray, String> {
         val emb = embedder
         if (emb != null && emb.isLoaded) {
@@ -506,14 +768,21 @@ class VisionRuntimeCoordinator(
             if (!isActiveFlag.get()) return@execute
             // Load semantic embedder once (MobileNetV3-Small Float32 XNNPACK)
             if (embedderFactory != null && embedder == null) {
+                _embedderStatus.value = EmbedderStatus.LOADING
                 val e = embedderFactory.invoke()
                 val ok = e.load()
                 if (ok && isActiveFlag.get()) {
                     embedder = e
                     _embedderReady.value = true
+                    _embedderStatus.value = EmbedderStatus.READY
                 } else {
                     e.close()
                     _embedderReady.value = false
+                    _embedderStatus.value = if (isActiveFlag.get()) {
+                        EmbedderStatus.FAILED_FALLBACK_HSV
+                    } else {
+                        EmbedderStatus.DISABLED
+                    }
                 }
             }
 
@@ -555,6 +824,8 @@ class VisionRuntimeCoordinator(
         val embToClose = embedder
         embedder = null
         _embedderReady.value = false
+        _embedderStatus.value = EmbedderStatus.DISABLED
+        centroidCache.invalidate()
 
         val execToStop = executor
         executor = null

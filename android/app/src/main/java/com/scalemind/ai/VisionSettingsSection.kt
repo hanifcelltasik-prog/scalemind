@@ -30,6 +30,8 @@ import com.scalemind.core.ui.settings.ScaleMindSettings
 import com.scalemind.core.ui.settings.ScaleSettingsStore
 import com.scalemind.core.ui.theme.LocalSkeuoColors
 import com.scalemind.core.ui.theme.SkeuoTypography
+import com.scalemind.core.vision.contract.EmbedderStatus
+import com.scalemind.core.vision.contract.LocalVisionEngineMode
 import com.scalemind.core.vision.contract.VisionTriggerMode
 import com.scalemind.core.vision.model.VisionModelManager
 
@@ -187,7 +189,111 @@ fun VisionSettingsSection(
             }
 
             Spacer(Modifier.height(10.dp))
+            Text(
+                text = "MODE MESIN LOKAL (OFFLINE)",
+                style = SkeuoTypography.microLabel,
+                color = colors.labelEngraved,
+            )
+            Spacer(Modifier.height(6.dp))
+            val engineModes = listOf(
+                LocalVisionEngineMode.COCO_ONLY.name to "COCO",
+                LocalVisionEngineMode.PROTOTYPE_ONLY.name to "Latih",
+                LocalVisionEngineMode.HYBRID_DETECT_THEN_EMBED.name to "Hybrid",
+                LocalVisionEngineMode.HYBRID_PARALLEL.name to "Paralel",
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                engineModes.forEach { (id, label) ->
+                    SkeuoTactileButton(
+                        label = label,
+                        onClick = {
+                            settingsStore.setVisionEngineMode(id)
+                            app.syncVisionConfigFromSettings()
+                        },
+                        selected = settings.visionEngineMode == id,
+                        accentColor = if (id == LocalVisionEngineMode.HYBRID_DETECT_THEN_EMBED.name) {
+                            colors.ledEmeraldActive
+                        } else {
+                            colors.accentCyan
+                        },
+                        modifier = Modifier.weight(1f),
+                        height = 36.dp,
+                    )
+                }
+            }
+            val modeHint = when (LocalVisionEngineMode.fromName(settings.visionEngineMode)) {
+                LocalVisionEngineMode.COCO_ONLY -> "Hanya detektor umum COCO / .tflite kustom (paling ringan)."
+                LocalVisionEngineMode.PROTOTYPE_ONLY -> "Hanya objek hasil latihan di reticle tengah (bebas label COCO)."
+                LocalVisionEngineMode.HYBRID_DETECT_THEN_EMBED -> "Multi-objek 2 tahap: deteksi kotak → cocokkan sampel latih (fallback ke COCO)."
+                LocalVisionEngineMode.HYBRID_PARALLEL -> "Paralel klasik: tampilkan kotak COCO dan reticle tengah terpisah."
+            }
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = modeHint,
+                style = SkeuoTypography.body,
+                color = colors.labelEngraved,
+            )
+
+            if (settings.visionEngineMode == LocalVisionEngineMode.HYBRID_DETECT_THEN_EMBED.name) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = "MAKS. OBJEK DIANALISIS / FRAME (MULTI-OBJECT)",
+                    style = SkeuoTypography.microLabel,
+                    color = colors.labelEngraved,
+                )
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                    listOf(1, 3, 5).forEach { maxRoi ->
+                        SkeuoTactileButton(
+                            label = "$maxRoi obj",
+                            onClick = {
+                                settingsStore.setVisionMaxRoiPerFrame(maxRoi)
+                                app.syncVisionConfigFromSettings()
+                            },
+                            selected = settings.visionMaxRoiPerFrame == maxRoi,
+                            accentColor = colors.accentCyan,
+                            modifier = Modifier.weight(1f),
+                            height = 36.dp,
+                        )
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
             val coord = app.visionCoordinatorOrNull()
+            val embedderStatus by (coord?.embedderStatus?.collectAsState()
+                ?: remember { mutableStateOf(EmbedderStatus.DISABLED) })
+            val embedderLabel = when (embedderStatus) {
+                EmbedderStatus.READY -> "Embedder: MobileNetV3 1024-D (Siap)"
+                EmbedderStatus.LOADING -> "Embedder: Memuat MobileNetV3..."
+                EmbedderStatus.FAILED_FALLBACK_HSV -> "Embedder: Fallback HSV-28 (sampel 1024-D tidak terbaca)"
+                EmbedderStatus.DISABLED -> "Embedder: Nonaktif"
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = embedderLabel,
+                    style = SkeuoTypography.body,
+                    color = when (embedderStatus) {
+                        EmbedderStatus.READY -> colors.emeraldText
+                        EmbedderStatus.FAILED_FALLBACK_HSV -> colors.amberText
+                        else -> colors.labelEngraved
+                    },
+                    modifier = Modifier.weight(1f),
+                )
+                if (embedderStatus == EmbedderStatus.FAILED_FALLBACK_HSV) {
+                    SkeuoTactileButton(
+                        label = "Muat Ulang",
+                        onClick = { coord?.retryLoadEmbedder() },
+                        accentColor = colors.amberText,
+                        height = 32.dp,
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
             val activeModel by (coord?.activeModelSpec?.collectAsState()
                 ?: remember { mutableStateOf(null) })
             Text(

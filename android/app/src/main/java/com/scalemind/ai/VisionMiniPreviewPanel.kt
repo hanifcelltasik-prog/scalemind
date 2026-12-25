@@ -46,8 +46,11 @@ import com.scalemind.core.ui.components.SkeuoTactileButton
 import com.scalemind.core.ui.i18n.DynamicLocaleManager
 import com.scalemind.core.ui.theme.LocalSkeuoColors
 import com.scalemind.core.ui.theme.SkeuoTypography
+import com.scalemind.core.ui.vision.OverlayBoxRole
 import com.scalemind.core.ui.vision.VisionBoundingBoxOverlay
 import com.scalemind.core.ui.vision.VisionOverlayBox
+import com.scalemind.core.vision.contract.DetectionSource
+import com.scalemind.core.vision.contract.LocalVisionEngineMode
 import com.scalemind.core.vision.contract.VisionBackendStatus
 import com.scalemind.core.vision.contract.VisionExecutionRoute
 import com.scalemind.core.vision.contract.VisionRoutingPolicy
@@ -251,6 +254,16 @@ fun VisionMiniPreviewPanel(
                         modifier = Modifier.fillMaxSize(),
                     )
                     val boxes = latestDetection?.objects?.map {
+                        val role = when (it.source) {
+                            DetectionSource.PROTOTYPE_MATCHED -> OverlayBoxRole.MATCHED
+                            DetectionSource.PROTOTYPE_BORDERLINE -> OverlayBoxRole.BORDERLINE
+                            DetectionSource.COCO_DETECTOR -> OverlayBoxRole.GENERAL
+                        }
+                        val tag = when (it.source) {
+                            DetectionSource.PROTOTYPE_MATCHED -> "[L]"
+                            DetectionSource.PROTOTYPE_BORDERLINE -> "[?]"
+                            DetectionSource.COCO_DETECTOR -> null
+                        }
                         VisionOverlayBox(
                             left = it.box.left,
                             top = it.box.top,
@@ -258,6 +271,8 @@ fun VisionMiniPreviewPanel(
                             bottom = it.box.bottom,
                             label = it.label,
                             confidence = it.confidence,
+                            sourceTag = tag,
+                            role = role,
                         )
                     }.orEmpty()
                     VisionBoundingBoxOverlay(boxes = boxes)
@@ -357,36 +372,40 @@ fun VisionMiniPreviewPanel(
                                 }
 
                                 // 2. LOCAL pipeline (Offline, Fallback, or Text-Only Cloud Assist)
+                                val engineMode = LocalVisionEngineMode.fromName(settings.visionEngineMode)
                                 val captured = coordinator.captureFreshSnapshotWithEmbedding(
                                     cropTopObject = false,
-                                    extractEmbedding = true,
+                                    extractEmbedding = engineMode != LocalVisionEngineMode.COCO_ONLY,
                                     timeoutMs = 2_500L,
                                 )
                                 val snap = captured.snapshot
                                 val detSummary = coordinator.latestContextSummary() ?: "none"
                                 val sens = VisionMatchSensitivity.fromName(settings.visionMatchSensitivity)
-                                val protoRes = withContext(Dispatchers.Default) {
-                                    val store = VisionPrototypeStore(context.applicationContext)
-                                    val samples = store.loadAll()
-                                    val embPair = captured.embedding
-                                        ?: coordinator.latestEmbedding.value
-                                        ?: snap?.let {
-                                            VisionPrototypeMatcher.extractSignatureFromJpeg(it.jpegBytes)?.let { v ->
-                                                v to VisionPrototypeMatcher.EMBEDDING_TYPE_HSV28
-                                            }
+                                val detObjects = coordinator.latestDetection.value?.objects.orEmpty()
+                                val protoRes = if (engineMode != LocalVisionEngineMode.COCO_ONLY &&
+                                    engineMode != LocalVisionEngineMode.HYBRID_DETECT_THEN_EMBED
+                                ) {
+                                    withContext(Dispatchers.Default) {
+                                        val store = VisionPrototypeStore(context.applicationContext)
+                                        val samples = store.loadAll()
+                                        val embPair = captured.embedding
+                                            ?: coordinator.latestEmbedding.value
+                                            ?: snap?.let { coordinator.extractEmbeddingFromJpeg(it.jpegBytes) }
+                                        if (embPair != null && samples.isNotEmpty()) {
+                                            VisionPrototypeMatcher.evaluateWithRejection(
+                                                queryVector = embPair.first,
+                                                embeddingType = embPair.second,
+                                                samples = samples,
+                                                liveWeightGrams = if (isScaleConnected && rawWeightGrams > 1f) rawWeightGrams else null,
+                                                weightFusionEnabled = settings.visionWeightFusionEnabled,
+                                                sensitivity = sens,
+                                            )
+                                        } else {
+                                            null
                                         }
-                                    if (embPair != null && samples.isNotEmpty()) {
-                                        VisionPrototypeMatcher.evaluateWithRejection(
-                                            queryVector = embPair.first,
-                                            embeddingType = embPair.second,
-                                            samples = samples,
-                                            liveWeightGrams = if (isScaleConnected && rawWeightGrams > 1f) rawWeightGrams else null,
-                                            weightFusionEnabled = settings.visionWeightFusionEnabled,
-                                            sensitivity = sens,
-                                        )
-                                    } else {
-                                        null
                                     }
+                                } else {
+                                    null
                                 }
                                 val acceptedProtos = if (protoRes != null && protoRes.decision != MatchDecision.UNKNOWN_REJECTED) {
                                     protoRes.topMatches.take(2)
@@ -396,10 +415,20 @@ fun VisionMiniPreviewPanel(
                                 val protoText = acceptedProtos.joinToString(", ") {
                                     "${it.label} (${(it.similarity * 100f).toInt()}%)"
                                 }
-                                val detObjects = coordinator.latestDetection.value?.objects.orEmpty()
-                                val cocoText = detObjects.take(3).joinToString(", ") {
-                                    "${it.label} (${(it.confidence * 100f).toInt()}%)"
+                                val groupedMultiSummary = if (detObjects.isNotEmpty()) {
+                                    detObjects.groupBy { it.label.trim() }.entries.joinToString(", ") { (lbl, list) ->
+                                        val best = (list.maxOf { it.confidence } * 100f).toInt()
+                                        val srcMark = when (list.first().source) {
+                                            DetectionSource.PROTOTYPE_MATCHED -> " [latih]"
+                                            DetectionSource.PROTOTYPE_BORDERLINE -> " [ragu]"
+                                            DetectionSource.COCO_DETECTOR -> ""
+                                        }
+                                        if (list.size > 1) "${list.size}x $lbl ($best%)$srcMark" else "$lbl ($best%)$srcMark"
+                                    }
+                                } else {
+                                    ""
                                 }
+                                val cocoText = groupedMultiSummary
 
                                 if (activeRoute == VisionExecutionRoute.LOCAL_ASSIST_FOR_TEXT) {
                                     // Text-only cloud model: send verified local observations WITHOUT image_url

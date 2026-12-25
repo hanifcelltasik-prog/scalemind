@@ -91,6 +91,8 @@ data class ScaleMindSettings(
     val visionAutoBurstCount: Int = 5, // 3 | 5 | 8
     val visionTemporalSmoothing: Boolean = true,
     val visionUseCenterReticleOnly: Boolean = true,
+    val visionEngineMode: String = "HYBRID_DETECT_THEN_EMBED", // COCO_ONLY | PROTOTYPE_ONLY | HYBRID_DETECT_THEN_EMBED | HYBRID_PARALLEL
+    val visionMaxRoiPerFrame: Int = 3, // 1 | 3 | 5
 ) {
     fun presetBaseUrl(presetId: String, defaultBaseUrl: String = ""): String {
         val norm = presetId.trim().uppercase(Locale.US)
@@ -530,6 +532,20 @@ class ScaleSettingsStore(context: Context) {
         }
     }
 
+    fun setVisionEngineMode(mode: String) {
+        val safe = mode.trim().uppercase(Locale.US)
+        update({ it.copy(visionEngineMode = safe) }) {
+            putString(KEY_VISION_ENGINE_MODE, safe)
+        }
+    }
+
+    fun setVisionMaxRoiPerFrame(count: Int) {
+        val safe = if (count in setOf(1, 3, 5)) count else 3
+        update({ it.copy(visionMaxRoiPerFrame = safe) }) {
+            putInt(KEY_VISION_MAX_ROI_PER_FRAME, safe)
+        }
+    }
+
     fun saveCalibrationSnapshot(
         timestampMs: Long = System.currentTimeMillis(),
         scaleFactor: Float? = null,
@@ -685,6 +701,10 @@ class ScaleSettingsStore(context: Context) {
             visionAutoBurstCount = prefs.getInt(KEY_VISION_AUTO_BURST, 5).let { if (it in setOf(3, 5, 8)) it else 5 },
             visionTemporalSmoothing = prefs.getBoolean(KEY_VISION_TEMPORAL_SMOOTH, true),
             visionUseCenterReticleOnly = prefs.getBoolean(KEY_VISION_CENTER_RETICLE_ONLY, true),
+            visionEngineMode = prefs.getString(KEY_VISION_ENGINE_MODE, "HYBRID_DETECT_THEN_EMBED")
+                ?: "HYBRID_DETECT_THEN_EMBED",
+            visionMaxRoiPerFrame = prefs.getInt(KEY_VISION_MAX_ROI_PER_FRAME, 3)
+                .let { if (it in setOf(1, 3, 5)) it else 3 },
         )
     }
 
@@ -763,6 +783,8 @@ class ScaleSettingsStore(context: Context) {
         private const val KEY_VISION_AUTO_BURST = "vision_auto_burst_count"
         private const val KEY_VISION_TEMPORAL_SMOOTH = "vision_temporal_smoothing"
         private const val KEY_VISION_CENTER_RETICLE_ONLY = "vision_center_reticle_only"
+        private const val KEY_VISION_ENGINE_MODE = "vision_engine_mode"
+        private const val KEY_VISION_MAX_ROI_PER_FRAME = "vision_max_roi_per_frame"
     }
 }
 

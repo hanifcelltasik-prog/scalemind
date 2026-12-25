@@ -7,6 +7,7 @@ import com.scalemind.core.vision.contract.NormalizedBox
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.sqrt
@@ -81,6 +82,50 @@ data class DatasetHealthReport(
     val legacyIncompatibleSamples: Int,
     val classes: List<ClassHealthSummary>,
 )
+
+data class CachedClassPrototype(
+    val labelKey: String,
+    val label: String,
+    val category: String,
+    val embeddingType: String,
+    val centroid: FloatArray,
+    val weightMean: Float?,
+    val weightStd: Float?,
+    val sampleCount: Int,
+)
+
+/**
+ * Thread-safe prototype centroid cache keyed by (datasetVersion, embeddingType).
+ * Eliminates recomputing 2-pass weighted centroids on every live frame or multi-object ROI.
+ */
+class PrototypeCentroidCache {
+    @Volatile
+    private var cachedKey: Pair<Int, String>? = null
+
+    @Volatile
+    private var cachedPrototypes: List<CachedClassPrototype> = emptyList()
+
+    fun invalidate() {
+        cachedKey = null
+        cachedPrototypes = emptyList()
+    }
+
+    fun getOrBuild(
+        datasetVersion: Int,
+        embeddingType: String,
+        samples: List<VisionPrototypeSample>,
+    ): List<CachedClassPrototype> {
+        val key = datasetVersion to embeddingType
+        if (cachedKey == key) return cachedPrototypes
+        synchronized(this) {
+            if (cachedKey == key) return cachedPrototypes
+            val built = VisionPrototypeMatcher.buildCachedPrototypes(samples, embeddingType)
+            cachedPrototypes = built
+            cachedKey = key
+            return built
+        }
+    }
+}
 
 /**
  * Exponential Moving Average (EMA) smoother for real-time frame-by-frame cosine scores.
@@ -290,46 +335,87 @@ object VisionPrototypeMatcher {
     }.getOrNull()
 
     /**
-     * Evaluates query vector against compatible trained classes using:
-     * 1. Quality- & intra-class-consistency-weighted L2 centroid per class
-     * 2. Optional Gaussian scale-weight bonus (max +0.08) when live weight is valid
-     * 3. Threshold + top1-top2 margin gate for open-set unknown rejection
+     * Precomputes outlier-resistant weighted L2 centroids and weight distributions per class
+     * for a single compatible embedding space.
      */
-    fun evaluateWithRejection(
-        queryVector: FloatArray,
-        embeddingType: String,
+    fun buildCachedPrototypes(
         samples: List<VisionPrototypeSample>,
+        embeddingType: String,
+    ): List<CachedClassPrototype> {
+        val compatible = samples.filter {
+            it.embeddingType == embeddingType && it.featureVector.isNotEmpty()
+        }
+        if (compatible.isEmpty()) return emptyList()
+
+        return compatible.groupBy { it.label.trim().lowercase() }.mapNotNull { (key, classSamples) ->
+            val dim = classSamples.first().featureVector.size
+            val sameDim = classSamples.filter { it.featureVector.size == dim }
+            if (sameDim.isEmpty()) return@mapNotNull null
+            val first = sameDim.first()
+            val centroid = computeWeightedCentroid(sameDim)
+            val weights = sameDim.mapNotNull { it.typicalWeightGrams }.filter { it > 1f }
+            val mean = if (weights.isNotEmpty()) weights.average().toFloat() else null
+            val std = if (mean != null) {
+                if (weights.size >= 2) {
+                    val variance = weights.sumOf { ((it - mean) * (it - mean)).toDouble() } / weights.size
+                    sqrt(variance.toFloat()).coerceAtLeast(mean * 0.12f)
+                } else {
+                    (mean * 0.20f).coerceAtLeast(5f)
+                }
+            } else {
+                null
+            }
+            CachedClassPrototype(
+                labelKey = key,
+                label = first.label,
+                category = first.category,
+                embeddingType = embeddingType,
+                centroid = centroid,
+                weightMean = mean,
+                weightStd = std,
+                sampleCount = sameDim.size,
+            )
+        }
+    }
+
+    /**
+     * Fast O(C * D) evaluation against precomputed cached prototypes.
+     */
+    fun evaluateAgainstCached(
+        queryVector: FloatArray,
+        cachedPrototypes: List<CachedClassPrototype>,
         liveWeightGrams: Float? = null,
         weightFusionEnabled: Boolean = true,
         sensitivity: VisionMatchSensitivity = VisionMatchSensitivity.BALANCED,
     ): VisionMatchResult {
-        val compatible = samples.filter {
-            it.embeddingType == embeddingType && it.featureVector.size == queryVector.size
-        }
+        val compatible = cachedPrototypes.filter { it.centroid.size == queryVector.size }
         if (compatible.isEmpty() || queryVector.isEmpty()) {
             return VisionMatchResult(emptyList(), MatchDecision.UNKNOWN_REJECTED, 0f)
         }
 
         val normQuery = l2Normalize(queryVector)
-        val grouped = compatible.groupBy { it.label.trim().lowercase() }
-
-        val ranked = grouped.map { (_, classSamples) ->
-            val first = classSamples.first()
-            val centroid = computeWeightedCentroid(classSamples)
-            val visualScore = cosineSimilarity(normQuery, centroid)
-            val weightBonus = if (weightFusionEnabled && liveWeightGrams != null && liveWeightGrams > 1f) {
-                computeGaussianWeightBonus(liveWeightGrams, classSamples)
+        val ranked = compatible.map { proto ->
+            val visualScore = cosineSimilarity(normQuery, proto.centroid)
+            val weightBonus = if (
+                weightFusionEnabled &&
+                liveWeightGrams != null &&
+                liveWeightGrams > 1f &&
+                proto.weightMean != null &&
+                proto.weightStd != null
+            ) {
+                val z = abs(liveWeightGrams - proto.weightMean) / proto.weightStd
+                (0.08f * exp(-(z * z) * 0.5)).toFloat()
             } else {
                 0f
             }
             val totalScore = (visualScore + weightBonus).coerceIn(0f, 1f)
             VisionPrototypeMatch(
-                label = first.label,
-                category = first.category,
+                label = proto.label,
+                category = proto.category,
                 similarity = totalScore,
                 visualScore = visualScore,
                 weightBonus = weightBonus,
-                sampleCount = classSamples.size,
+                sampleCount = proto.sampleCount,
             )
         }.sortedByDescending { it.similarity }
 
@@ -350,6 +436,99 @@ object VisionPrototypeMatcher {
             decision = decision,
             margin = margin,
         )
+    }
+
+    /**
+     * Evaluates query vector against compatible trained classes using:
+     * 1. Quality- & intra-class-consistency-weighted L2 centroid per class
+     * 2. Optional Gaussian scale-weight bonus (max +0.08) when live weight is valid
+     * 3. Threshold + top1-top2 margin gate for open-set unknown rejection
+     */
+    fun evaluateWithRejection(
+        queryVector: FloatArray,
+        embeddingType: String,
+        samples: List<VisionPrototypeSample>,
+        liveWeightGrams: Float? = null,
+        weightFusionEnabled: Boolean = true,
+        sensitivity: VisionMatchSensitivity = VisionMatchSensitivity.BALANCED,
+    ): VisionMatchResult {
+        val cached = buildCachedPrototypes(samples, embeddingType)
+        return evaluateAgainstCached(
+            queryVector = queryVector,
+            cachedPrototypes = cached,
+            liveWeightGrams = liveWeightGrams,
+            weightFusionEnabled = weightFusionEnabled,
+            sensitivity = sensitivity,
+        )
+    }
+
+    /**
+     * Class-balanced quality/consistency eviction (inspired by Partitioning Reservoir Sampling).
+     * Never wipes out small healthy classes via FIFO; evicts legacy incompatible samples first,
+     * then the lowest quality*consistency sample inside the largest class.
+     */
+    fun evictClassBalanced(
+        samples: List<VisionPrototypeSample>,
+        maxGlobal: Int = VisionPrototypeStore.MAX_SAMPLES,
+        maxPerClass: Int = VisionPrototypeStore.MAX_SAMPLES_PER_CLASS,
+        preferredEmbeddingType: String = EMBEDDING_TYPE_MOBILENET_V3,
+    ): Pair<List<VisionPrototypeSample>, List<VisionPrototypeSample>> {
+        val kept = samples.toMutableList()
+        val dropped = mutableListOf<VisionPrototypeSample>()
+
+        fun pickLowestValueIndex(candidates: List<VisionPrototypeSample>): Int {
+            if (candidates.size == 1) return 0
+            // 1. Always evict legacy incompatible embedding type first
+            val legacyIdx = candidates.indexOfFirst { it.embeddingType != preferredEmbeddingType }
+            if (legacyIdx >= 0) return legacyIdx
+
+            // 2. Score by qualityScore * consistency to class centroid
+            val sameDim = candidates.filter { it.featureVector.isNotEmpty() }
+            val dim = sameDim.firstOrNull()?.featureVector?.size ?: 0
+            val centroid = if (dim > 0 && candidates.all { it.featureVector.size == dim }) {
+                computeWeightedCentroid(candidates)
+            } else {
+                null
+            }
+            var worstIdx = 0
+            var worstScore = Float.MAX_VALUE
+            candidates.forEachIndexed { idx, s ->
+                val cons = if (centroid != null && s.featureVector.size == centroid.size) {
+                    cosineSimilarity(l2Normalize(s.featureVector), centroid).coerceIn(0.1f, 1f)
+                } else {
+                    0.5f
+                }
+                val value = s.qualityScore.coerceIn(0.1f, 1f) * cons
+                if (value < worstScore) {
+                    worstScore = value
+                    worstIdx = idx
+                }
+            }
+            return worstIdx
+        }
+
+        // Phase 1: enforce per-class cap
+        val labels = kept.map { it.label.trim().lowercase() }.distinct()
+        for (lbl in labels) {
+            while (true) {
+                val classItems = kept.filter { it.label.trim().lowercase() == lbl }
+                if (classItems.size <= maxPerClass) break
+                val victim = classItems[pickLowestValueIndex(classItems)]
+                kept.remove(victim)
+                dropped.add(victim)
+            }
+        }
+
+        // Phase 2: enforce global cap by evicting from the largest class first
+        while (kept.size > maxGlobal) {
+            val grouped = kept.groupBy { it.label.trim().lowercase() }
+            val largestClass = grouped.values.maxByOrNull { it.size } ?: break
+            val victim = largestClass[pickLowestValueIndex(largestClass)]
+            kept.remove(victim)
+            dropped.add(victim)
+        }
+
+        return kept to dropped
     }
 
     /**
@@ -525,16 +704,20 @@ class VisionPrototypeStore(context: Context) {
     fun addSample(sample: VisionPrototypeSample): List<VisionPrototypeSample> {
         val current = loadAll()
         val combined = current + sample
-        val trimmed = if (combined.size > MAX_SAMPLES) {
-            val dropped = combined.take(combined.size - MAX_SAMPLES)
-            dropped.forEach { d -> d.thumbnailPath?.let { p -> runCatching { File(p).delete() } } }
-            combined.takeLast(MAX_SAMPLES)
-        } else {
-            combined
-        }
-        saveAll(trimmed)
-        return trimmed
+        val (kept, dropped) = VisionPrototypeMatcher.evictClassBalanced(
+            samples = combined,
+            maxGlobal = MAX_SAMPLES,
+            maxPerClass = MAX_SAMPLES_PER_CLASS,
+        )
+        dropped.forEach { d -> d.thumbnailPath?.let { p -> runCatching { File(p).delete() } } }
+        saveAll(kept)
+        return kept
     }
+
+    fun currentDatasetVersion(): Int = datasetVersion.get()
+
+    fun countIncompatibleSamples(activeEmbeddingType: String): Int =
+        loadAll().count { it.embeddingType != activeEmbeddingType }
 
     @Synchronized
     fun deleteById(sampleId: String): List<VisionPrototypeSample> {
@@ -577,8 +760,14 @@ class VisionPrototypeStore(context: Context) {
             JSONArray(trimmed)
         }
         val imported = parseSamplesArray(arr)
-        val merged = (loadAll() + imported).distinctBy { it.id }.takeLast(MAX_SAMPLES)
-        saveAll(merged)
+        val mergedRaw = (loadAll() + imported).distinctBy { it.id }
+        val (kept, dropped) = VisionPrototypeMatcher.evictClassBalanced(
+            samples = mergedRaw,
+            maxGlobal = MAX_SAMPLES,
+            maxPerClass = MAX_SAMPLES_PER_CLASS,
+        )
+        dropped.forEach { d -> d.thumbnailPath?.let { p -> runCatching { File(p).delete() } } }
+        saveAll(kept)
         imported.size
     }
 
@@ -643,10 +832,13 @@ class VisionPrototypeStore(context: Context) {
             .put("version", SCHEMA_VERSION)
             .put("samples", serializeSamples(list))
         runCatching { file.writeText(root.toString()) }
+        datasetVersion.incrementAndGet()
     }
 
     companion object {
         const val SCHEMA_VERSION = 2
-        const val MAX_SAMPLES = 120
+        const val MAX_SAMPLES = 240
+        const val MAX_SAMPLES_PER_CLASS = 15
+        private val datasetVersion = AtomicInteger(1)
     }
 }

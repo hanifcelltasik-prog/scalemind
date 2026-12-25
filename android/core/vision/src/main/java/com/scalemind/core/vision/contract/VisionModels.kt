@@ -43,9 +43,46 @@ enum class TensorDType {
     UNSUPPORTED,
 }
 
+enum class LocalVisionEngineMode {
+    /** Hanya LiteRT detector umum (COCO / custom .tflite). Paling ringan. */
+    COCO_ONLY,
+
+    /** Hanya MobileNetV3 + Prototype Matcher di reticle tengah (1 objek). */
+    PROTOTYPE_ONLY,
+
+    /** Two-stage multi-object: detector mencari kotak, embedder mencocokkan tiap kotak. */
+    HYBRID_DETECT_THEN_EMBED,
+
+    /** Paralel klasik: kotak COCO + klasifikasi reticle tengah secara terpisah. */
+    HYBRID_PARALLEL,
+    ;
+
+    companion object {
+        fun fromName(raw: String?): LocalVisionEngineMode =
+            entries.firstOrNull { it.name.equals(raw?.trim(), ignoreCase = true) }
+                ?: HYBRID_DETECT_THEN_EMBED
+    }
+}
+
+enum class EmbedderStatus {
+    DISABLED,
+    LOADING,
+    READY,
+    FAILED_FALLBACK_HSV,
+}
+
+enum class DetectionSource {
+    COCO_DETECTOR,
+    PROTOTYPE_MATCHED,
+    PROTOTYPE_BORDERLINE,
+}
+
 data class VisionConfig(
     val enabled: Boolean = false,
     val mode: VisionTriggerMode = VisionTriggerMode.EVENT_DRIVEN,
+    val engineMode: LocalVisionEngineMode = LocalVisionEngineMode.HYBRID_DETECT_THEN_EMBED,
+    val maxRoiEmbeddingsPerFrame: Int = 3,
+    val nmsIouThreshold: Float = 0.45f,
     val minFrameIntervalMs: Long = 333L,
     val stableWeightDeltaGrams: Float = 5.0f,
     val eventCooldownMs: Long = 1_800L,
@@ -81,6 +118,8 @@ data class DetectedObject(
     val label: String,
     val confidence: Float,
     val box: NormalizedBox,
+    val source: DetectionSource = DetectionSource.COCO_DETECTOR,
+    val secondaryLabel: String? = null,
 )
 
 data class VisionDetectionSnapshot(
@@ -98,9 +137,11 @@ data class VisionDetectionSnapshot(
         if (objects.isEmpty()) {
             return "model=$modelLabel detections=none age_ms=$ageMs"
         }
-        val items = objects.take(5).joinToString(", ") {
-            val pct = String.format(Locale.US, "%.2f", it.confidence.coerceIn(0f, 1f))
-            "${it.label}($pct)"
+        val grouped = objects.groupBy { it.label.trim() }
+        val items = grouped.entries.take(6).joinToString(", ") { (lbl, list) ->
+            val best = list.maxOf { it.confidence.coerceIn(0f, 1f) }
+            val pct = String.format(Locale.US, "%.2f", best)
+            if (list.size > 1) "${list.size}x $lbl($pct)" else "$lbl($pct)"
         }
         return "model=$modelLabel detections=\"$items\" count=${objects.size} age_ms=$ageMs"
     }

@@ -16,6 +16,12 @@ import androidx.compose.ui.graphics.toArgb
 import com.scalemind.core.ui.theme.LocalSkeuoColors
 import java.util.Locale
 
+enum class OverlayBoxRole {
+    GENERAL,
+    MATCHED,
+    BORDERLINE,
+}
+
 data class VisionOverlayBox(
     val left: Float,
     val top: Float,
@@ -23,6 +29,8 @@ data class VisionOverlayBox(
     val bottom: Float,
     val label: String,
     val confidence: Float,
+    val sourceTag: String? = null,
+    val role: OverlayBoxRole = OverlayBoxRole.GENERAL,
 )
 
 /**
@@ -36,21 +44,23 @@ fun VisionBoundingBoxOverlay(
 ) {
     if (boxes.isEmpty()) return
     val colors = LocalSkeuoColors.current
-    val strokeColor = colors.accentCyan
+    val generalStroke = colors.accentCyan
+    val matchedStroke = colors.ledEmeraldActive
+    val borderlineStroke = colors.amberText
     val labelBgArgb = colors.surfaceElevated.toArgb()
     val labelTextArgb = colors.lcdDigitPrimary.toArgb()
 
     val textPaint = remember(labelTextArgb) {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = labelTextArgb
-            textSize = 28f
+            textSize = 26f
             typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
         }
     }
     val bgPaint = remember(labelBgArgb) {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = labelBgArgb
-            alpha = 215
+            alpha = 225
         }
     }
 
@@ -67,18 +77,29 @@ fun VisionBoundingBoxOverlay(
             val bw = (r - l).coerceAtLeast(1f)
             val bh = (b - t).coerceAtLeast(1f)
 
+            val strokeColor = when (box.role) {
+                OverlayBoxRole.MATCHED -> matchedStroke
+                OverlayBoxRole.BORDERLINE -> borderlineStroke
+                OverlayBoxRole.GENERAL -> generalStroke
+            }
+
             drawRoundRect(
                 color = strokeColor,
                 topLeft = Offset(l, t),
                 size = Size(bw, bh),
                 cornerRadius = CornerRadius(8f, 8f),
-                style = Stroke(width = 3f),
+                style = Stroke(width = 3.5f),
             )
 
-            val caption = "${box.label} ${(box.confidence.coerceIn(0f, 1f) * 100f).toInt()}%"
+            val pct = (box.confidence.coerceIn(0f, 1f) * 100f).toInt()
+            val caption = if (!box.sourceTag.isNullOrBlank()) {
+                "${box.sourceTag} ${box.label} $pct%"
+            } else {
+                "${box.label} $pct%"
+            }
             val textW = textPaint.measureText(caption)
             val padH = 10f
-            val pillH = 38f
+            val pillH = 36f
             val pillTop = (t - pillH).coerceAtLeast(0f)
             val pillRight = (l + textW + padH * 2f).coerceAtMost(w)
             val native = drawContext.canvas.nativeCanvas
@@ -86,7 +107,7 @@ fun VisionBoundingBoxOverlay(
             native.drawText(
                 caption,
                 l + padH,
-                pillTop + 28f,
+                pillTop + 26f,
                 textPaint,
             )
         }

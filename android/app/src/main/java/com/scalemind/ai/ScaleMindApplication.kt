@@ -39,8 +39,11 @@ import com.scalemind.core.ui.time.AppTimeManager
 import com.scalemind.core.ui.time.HeaderClockMode
 import com.scalemind.core.ui.time.TimeZoneMode
 import com.scalemind.core.vision.VisionRuntimeCoordinator
+import com.scalemind.core.vision.contract.LocalVisionEngineMode
 import com.scalemind.core.vision.contract.VisionConfig
 import com.scalemind.core.vision.contract.VisionTriggerMode
+import com.scalemind.core.vision.training.VisionMatchSensitivity
+import com.scalemind.core.vision.training.VisionPrototypeStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -68,6 +71,10 @@ class ScaleMindApplication : Application() {
     @Volatile
     private var visionCoordinatorInstance: VisionRuntimeCoordinator? = null
 
+    private val visionPrototypeStore: VisionPrototypeStore by lazy {
+        VisionPrototypeStore(applicationContext)
+    }
+
     fun visionCoordinatorOrNull(): VisionRuntimeCoordinator? = visionCoordinatorInstance
 
     @Synchronized
@@ -78,12 +85,21 @@ class ScaleMindApplication : Application() {
         val cfg = VisionConfig(
             enabled = s.visionEnabled,
             mode = VisionTriggerMode.fromName(s.visionTriggerMode),
+            engineMode = LocalVisionEngineMode.fromName(s.visionEngineMode),
+            maxRoiEmbeddingsPerFrame = s.visionMaxRoiPerFrame,
             stableWeightDeltaGrams = s.visionDeltaGrams,
             eventCooldownMs = s.visionCooldownMs,
             maxSnapshotDimensionPx = s.visionMaxSnapshotDimPx,
         )
-        return VisionRuntimeCoordinator(applicationContext, initialConfig = cfg).also {
-            visionCoordinatorInstance = it
+        return VisionRuntimeCoordinator(applicationContext, initialConfig = cfg).also { coord ->
+            coord.setPrototypeDataProvider {
+                visionPrototypeStore.currentDatasetVersion() to visionPrototypeStore.loadAll()
+            }
+            coord.updatePrototypeMatcherConfig(
+                sensitivity = VisionMatchSensitivity.fromName(s.visionMatchSensitivity),
+                weightFusionEnabled = s.visionWeightFusionEnabled,
+            )
+            visionCoordinatorInstance = coord
         }
     }
 
@@ -95,10 +111,16 @@ class ScaleMindApplication : Application() {
             return
         }
         val coord = getOrCreateVisionCoordinator()
+        coord.updatePrototypeMatcherConfig(
+            sensitivity = VisionMatchSensitivity.fromName(s.visionMatchSensitivity),
+            weightFusionEnabled = s.visionWeightFusionEnabled,
+        )
         coord.updateConfig(
             VisionConfig(
                 enabled = true,
                 mode = VisionTriggerMode.fromName(s.visionTriggerMode),
+                engineMode = LocalVisionEngineMode.fromName(s.visionEngineMode),
+                maxRoiEmbeddingsPerFrame = s.visionMaxRoiPerFrame,
                 stableWeightDeltaGrams = s.visionDeltaGrams,
                 eventCooldownMs = s.visionCooldownMs,
                 maxSnapshotDimensionPx = s.visionMaxSnapshotDimPx,
