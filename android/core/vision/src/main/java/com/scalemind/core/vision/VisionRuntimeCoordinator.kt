@@ -135,6 +135,9 @@ class VisionRuntimeCoordinator(
     private var useCenterReticleForEmbedding: Boolean = true
 
     @Volatile
+    private var bypassLocalInference: Boolean = false
+
+    @Volatile
     private var lastAnalyzedReason: TriggerReason? = null
 
     @Synchronized
@@ -168,6 +171,22 @@ class VisionRuntimeCoordinator(
     fun setUseCenterReticleOnly(enabled: Boolean) {
         useCenterReticleForEmbedding = enabled
     }
+
+    /**
+     * When true (CLOUD_LIVE_DIRECT / CLOUD_MULTIMODAL_DIRECT), skips local EfficientDet & MobileNetV3
+     * inference so cloud multimodal models receive clean JPEG frames with zero anchoring collision.
+     */
+    fun setBypassLocalInference(bypass: Boolean) {
+        bypassLocalInference = bypass
+        if (bypass) {
+            _latestDetection.value = null
+            _latestEmbedding.value = null
+            _latestQuality.value = null
+            _latestInferenceMs.value = 0L
+        }
+    }
+
+    val isBypassingLocalInference: Boolean get() = bypassLocalInference
 
     fun onPermissionMissing() {
         if (!isActiveFlag.get()) return
@@ -362,8 +381,9 @@ class VisionRuntimeCoordinator(
                 )
             }
 
-            // Run object detector on the upright frame
-            val det = detector
+            // Run object detector on the upright frame (skipped when cloud multimodal owns vision)
+            val skipLocal = bypassLocalInference
+            val det = if (skipLocal) null else detector
             val snapshot = det?.detect(
                 bitmap = frame,
                 triggerReason = reason,
@@ -376,11 +396,13 @@ class VisionRuntimeCoordinator(
                 if (_status.value == VisionBackendStatus.STARTING) {
                     _status.value = VisionBackendStatus.ACTIVE
                 }
+            } else if (skipLocal && isActiveFlag.get() && _status.value == VisionBackendStatus.STARTING) {
+                _status.value = VisionBackendStatus.ACTIVE
             }
 
             // Compute live semantic embedding when Vision Studio Uji/Sandbox is active
             val roi = liveEmbeddingRoi
-            if (roi != null && isActiveFlag.get()) {
+            if (!skipLocal && roi != null && isActiveFlag.get()) {
                 val startNs = System.nanoTime()
                 val targetBox = if (useCenterReticleForEmbedding) {
                     roi
@@ -399,12 +421,12 @@ class VisionRuntimeCoordinator(
                 reason == TriggerReason.MANUAL_CAPTURE ||
                 reason == TriggerReason.AI_TOOL_REQUEST
             if (wantsJpeg && isActiveFlag.get()) {
-                val cropBox = if (capReq?.cropTopObject == true) {
+                val cropBox = if (!skipLocal && capReq?.cropTopObject == true) {
                     snapshot?.objects?.maxByOrNull { it.confidence }?.box
                 } else {
                     null
                 }
-                val extractedEmb = if (capReq?.extractEmbedding == true) {
+                val extractedEmb = if (!skipLocal && capReq?.extractEmbedding == true) {
                     val embBox = if (useCenterReticleForEmbedding) {
                         capReq.embeddingRoi ?: DEFAULT_CENTER_RETICLE
                     } else {

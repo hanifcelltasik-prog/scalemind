@@ -1200,6 +1200,14 @@ object SmartScaleToolAdapters {
                         .put("error", "VISION_DISABLED")
                         .put("message", "Vision is currently disabled in Settings.")
                         .toString()
+                if (coord.isBypassingLocalInference) {
+                    return JSONObject()
+                        .put("ok", true)
+                        .put("route", "CLOUD_DIRECT")
+                        .put("local_inference_bypassed", true)
+                        .put("hint", "Local detector is bypassed to avoid colliding with cloud/live vision. Use vision_capture_snapshot or look at the live video frame directly.")
+                        .toString()
+                }
                 val det = coord.latestDetection.value
                     ?: return JSONObject()
                         .put("ok", true)

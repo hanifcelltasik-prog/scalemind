@@ -505,6 +505,17 @@ class AgentSessionController(
         speakLocally(reply.trim(), useAddQueue = false, emotion = emotion)
     }
 
+    /**
+     * Streams a clean JPEG frame directly to Gemini Live without creating a chat transcript turn.
+     */
+    fun sendLiveVideoFrame(jpegBytes: ByteArray, mimeType: String = "image/jpeg") {
+        val backend = activeBackend ?: return
+        if (!backend.isReady || backend.backendType != AgentBackendType.GEMINI_LIVE) return
+        scope.launch {
+            backend.sendImageJpegFrame(jpegBytes, mimeType)
+        }
+    }
+
     fun sendMultimodal(
         text: String,
         attachments: List<com.scalemind.core.ai.contract.ImageAttachment>,

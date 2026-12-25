@@ -17,8 +17,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -36,7 +38,9 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.scalemind.core.ai.contract.AgentBackendType
+import com.scalemind.core.ai.contract.AgentState
 import com.scalemind.core.ai.contract.ImageAttachment
+import com.scalemind.core.ai.contract.OpenAiProviderPreset
 import com.scalemind.core.ui.components.SkeuoSectionCard
 import com.scalemind.core.ui.components.SkeuoTactileButton
 import com.scalemind.core.ui.i18n.DynamicLocaleManager
@@ -45,6 +49,8 @@ import com.scalemind.core.ui.theme.SkeuoTypography
 import com.scalemind.core.ui.vision.VisionBoundingBoxOverlay
 import com.scalemind.core.ui.vision.VisionOverlayBox
 import com.scalemind.core.vision.contract.VisionBackendStatus
+import com.scalemind.core.vision.contract.VisionExecutionRoute
+import com.scalemind.core.vision.contract.VisionRoutingPolicy
 import com.scalemind.core.vision.contract.VisionTriggerMode
 import com.scalemind.core.vision.training.MatchDecision
 import com.scalemind.core.vision.training.VisionMatchSensitivity
@@ -83,9 +89,45 @@ fun VisionMiniPreviewPanel(
     val coordinator = remember { app.getOrCreateVisionCoordinator() }
     val visionStatus by coordinator.status.collectAsState()
     val latestDetection by coordinator.latestDetection.collectAsState()
+    val agentState by app.agentController.state.collectAsState()
+    val agentBackend by app.agentController.backendType.collectAsState()
+
+    val isBackendConnected = agentState != AgentState.DISCONNECTED && agentState != AgentState.ERROR
+    val activePreset = OpenAiProviderPreset.fromId(settings.openAiPresetId)
+    val activeCloudModel = settings.presetModel(activePreset.id, activePreset.defaultModel)
+    val activeRoute = VisionRoutingPolicy.resolve(
+        visionEnabled = settings.visionEnabled,
+        studioOpen = pausedForStudio,
+        backendName = agentBackend.name,
+        isBackendConnected = isBackendConnected,
+        cloudModelId = activeCloudModel,
+        cloudPresetId = activePreset.id,
+    )
 
     var expanded by rememberSaveable { mutableStateOf(true) }
     var isScanning by remember { mutableStateOf(false) }
+    var autoFrameLive by rememberSaveable { mutableStateOf(false) }
+    var lastAutoFrameWeight by remember { mutableFloatStateOf(rawWeightGrams) }
+
+    LaunchedEffect(activeRoute, pausedForStudio) {
+        if (!pausedForStudio) {
+            coordinator.setBypassLocalInference(!activeRoute.runsLocalInference)
+        }
+    }
+
+    // Optional clean Auto-Frame push to Gemini Live when weight settles after a real change (default OFF)
+    LaunchedEffect(autoFrameLive, activeRoute, isScaleStable, rawWeightGrams) {
+        if (autoFrameLive && activeRoute == VisionExecutionRoute.CLOUD_LIVE_DIRECT && isScaleStable && !pausedForStudio) {
+            val delta = kotlin.math.abs(rawWeightGrams - lastAutoFrameWeight)
+            if (delta >= settings.visionDeltaGrams) {
+                lastAutoFrameWeight = rawWeightGrams
+                val snap = coordinator.captureFreshSnapshot(cropTopObject = false, timeoutMs = 1_800L)
+                if (snap != null) {
+                    app.agentController.sendLiveVideoFrame(snap.jpegBytes, snap.mimeType)
+                }
+            }
+        }
+    }
 
     val hasCameraPermission = remember(context) {
         ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
@@ -130,6 +172,23 @@ fun VisionMiniPreviewPanel(
         stringResource(R.string.vision_mode_event_driven)
     }
 
+    val routeLabel = when (activeRoute) {
+        VisionExecutionRoute.LOCAL_OFFLINE -> "LOKAL"
+        VisionExecutionRoute.CLOUD_LIVE_DIRECT -> "LIVE LANGSUNG"
+        VisionExecutionRoute.CLOUD_MULTIMODAL_DIRECT -> "CLOUD LANGSUNG"
+        VisionExecutionRoute.LOCAL_ASSIST_FOR_TEXT -> "TEKS + LOKAL"
+        VisionExecutionRoute.LOCAL_FALLBACK -> "FALLBACK LOKAL"
+        VisionExecutionRoute.LOCAL_STUDIO -> "STUDIO"
+        VisionExecutionRoute.DISABLED -> "OFF"
+    }
+    val routeColor = when (activeRoute) {
+        VisionExecutionRoute.CLOUD_LIVE_DIRECT,
+        VisionExecutionRoute.CLOUD_MULTIMODAL_DIRECT -> colors.cyanText
+        VisionExecutionRoute.LOCAL_FALLBACK,
+        VisionExecutionRoute.LOCAL_ASSIST_FOR_TEXT -> colors.amberText
+        else -> colors.emeraldText
+    }
+
     SkeuoSectionCard {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -138,14 +197,18 @@ fun VisionMiniPreviewPanel(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "VISION • $modeBadge",
+                    text = "VISION • $routeLabel",
                     style = SkeuoTypography.microLabel,
-                    color = if (visionStatus == VisionBackendStatus.ACTIVE) colors.emeraldText else colors.amberText,
+                    color = routeColor,
                 )
                 val metaLine = buildString {
                     append(statusText)
-                    latestDetection?.let { d ->
-                        append(" • ${d.inferenceMs}ms • ${d.objects.size} obj")
+                    if (!activeRoute.runsLocalInference) {
+                        append(" • Bypass lokal aktif")
+                    } else {
+                        latestDetection?.let { d ->
+                            append(" • ${d.inferenceMs}ms • ${d.objects.size} obj")
+                        }
                     }
                 }
                 Text(
@@ -210,15 +273,24 @@ fun VisionMiniPreviewPanel(
             }
 
             Spacer(Modifier.height(6.dp))
-            val summaryText = latestDetection?.let { det ->
-                if (det.objects.isEmpty()) {
-                    stringResource(R.string.vision_panel_no_objects)
+            val summaryText = if (!activeRoute.runsLocalInference) {
+                if (activeRoute == VisionExecutionRoute.CLOUD_LIVE_DIRECT) {
+                    if (autoFrameLive) "Mode Live Langsung: auto-kirim frame bersih saat berat stabil."
+                    else "Mode Live Langsung: ketuk Scan untuk kirim gambar bersih tanpa tebakan lokal."
                 } else {
-                    det.objects.take(4).joinToString(", ") {
-                        "${it.label} ${(it.confidence * 100f).toInt()}%"
-                    }
+                    "Mode Cloud Langsung: gambar bersih dikirim langsung ke AI multimodal."
                 }
-            } ?: stringResource(R.string.vision_panel_hint)
+            } else {
+                latestDetection?.let { det ->
+                    if (det.objects.isEmpty()) {
+                        stringResource(R.string.vision_panel_no_objects)
+                    } else {
+                        det.objects.take(4).joinToString(", ") {
+                            "${it.label} ${(it.confidence * 100f).toInt()}%"
+                        }
+                    }
+                } ?: stringResource(R.string.vision_panel_hint)
+            }
 
             Text(
                 text = summaryText,
@@ -233,6 +305,15 @@ fun VisionMiniPreviewPanel(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
+                if (activeRoute == VisionExecutionRoute.CLOUD_LIVE_DIRECT) {
+                    SkeuoTactileButton(
+                        label = if (autoFrameLive) "Auto-Frame: ON" else "Auto-Frame",
+                        onClick = { autoFrameLive = !autoFrameLive },
+                        selected = autoFrameLive,
+                        accentColor = colors.accentCyan,
+                        height = 38.dp,
+                    )
+                }
                 SkeuoTactileButton(
                     label = if (isScanning) {
                         stringResource(R.string.vision_panel_scanning)
@@ -244,6 +325,38 @@ fun VisionMiniPreviewPanel(
                         isScanning = true
                         scope.launch {
                             try {
+                                val isId = DynamicLocaleManager.isIndonesian()
+                                val scaleCtx = if (isScaleConnected) {
+                                    "weight=$formattedWeight$unitSymbol temp=${formattedTemp ?: "N/A"}"
+                                } else {
+                                    "scale=disconnected"
+                                }
+
+                                // 1. CLOUD DIRECT (Gemini Live / Multimodal Cloud): send CLEAN JPEG only, zero local prompt poisoning!
+                                if (activeRoute.sendsCleanImageToCloud) {
+                                    val snap = coordinator.captureFreshSnapshot(cropTopObject = false, timeoutMs = 2_500L)
+                                    val prompt = if (isId) {
+                                        "[ScaleContext $scaleCtx]\nAnalisa langsung benda pada gambar ini (tanpa asumsi sebelumnya) dan kaitkan dengan pembacaan timbangan."
+                                    } else {
+                                        "[ScaleContext $scaleCtx]\nAnalyze the object in this image directly and relate it to the scale reading."
+                                    }
+                                    val attachments = if (snap != null) {
+                                        listOf(
+                                            ImageAttachment(
+                                                jpegBytes = snap.jpegBytes,
+                                                mimeType = snap.mimeType,
+                                                width = snap.width,
+                                                height = snap.height,
+                                            ),
+                                        )
+                                    } else {
+                                        emptyList()
+                                    }
+                                    app.agentController.sendMultimodal(prompt, attachments)
+                                    return@launch
+                                }
+
+                                // 2. LOCAL pipeline (Offline, Fallback, or Text-Only Cloud Assist)
                                 val captured = coordinator.captureFreshSnapshotWithEmbedding(
                                     cropTopObject = false,
                                     extractEmbedding = true,
@@ -283,89 +396,65 @@ fun VisionMiniPreviewPanel(
                                 val protoText = acceptedProtos.joinToString(", ") {
                                     "${it.label} (${(it.similarity * 100f).toInt()}%)"
                                 }
-                                val isOffline = app.agentController.backendType.value == AgentBackendType.OFFLINE_LOCAL
-                                val isId = DynamicLocaleManager.isIndonesian()
-                                val scaleCtx = if (isScaleConnected) {
-                                    "weight=$formattedWeight$unitSymbol temp=${formattedTemp ?: "N/A"}"
-                                } else {
-                                    "scale=disconnected"
+                                val detObjects = coordinator.latestDetection.value?.objects.orEmpty()
+                                val cocoText = detObjects.take(3).joinToString(", ") {
+                                    "${it.label} (${(it.confidence * 100f).toInt()}%)"
                                 }
 
-                                if (isOffline) {
-                                    val detObjects = coordinator.latestDetection.value?.objects.orEmpty()
-                                    val cocoText = detObjects.take(3).joinToString(", ") {
-                                        "${it.label} (${(it.confidence * 100f).toInt()}%)"
-                                    }
-                                    val userQ = if (isId) "Scan & cek objek (Offline)" else "Scan & check object (Offline)"
-                                    val reply = if (isId) {
-                                        buildString {
-                                            append("Hasil deteksi offline")
-                                            if (isScaleConnected) append(" (berat $formattedWeight $unitSymbol)")
-                                            append(": ")
-                                            when {
-                                                protoText.isNotEmpty() && cocoText.isNotEmpty() ->
-                                                    append("cocok dengan latihan Anda [$protoText], deteksi umum [$cocoText].")
-                                                protoText.isNotEmpty() ->
-                                                    append("cocok dengan latihan Anda [$protoText].")
-                                                cocoText.isNotEmpty() ->
-                                                    append("[$cocoText].")
-                                                else ->
-                                                    append("belum ada objek dikenali. Tambah contoh di Pustaka → Otak AI → Training Vision.")
-                                            }
-                                            append(" Untuk baca merek/kemasan detail, aktifkan AI online di Pengaturan.")
-                                        }
+                                if (activeRoute == VisionExecutionRoute.LOCAL_ASSIST_FOR_TEXT) {
+                                    // Text-only cloud model: send verified local observations WITHOUT image_url
+                                    val prompt = if (isId) {
+                                        "[ScaleContext $scaleCtx]\n[VisionLocal $detSummary" +
+                                            (if (protoText.isNotEmpty()) " trained=\"$protoText\"" else "") +
+                                            "]\nModel aktif tidak mendukung gambar langsung. Berdasarkan deteksi lokal di atas dan berat timbangan, berikan penjelasan singkat."
                                     } else {
-                                        buildString {
-                                            append("Offline detection")
-                                            if (isScaleConnected) append(" (weight $formattedWeight $unitSymbol)")
-                                            append(": ")
-                                            when {
-                                                protoText.isNotEmpty() && cocoText.isNotEmpty() ->
-                                                    append("matched trained samples [$protoText], general model [$cocoText].")
-                                                protoText.isNotEmpty() ->
-                                                    append("matched trained samples [$protoText].")
-                                                cocoText.isNotEmpty() ->
-                                                    append("[$cocoText].")
-                                                else ->
-                                                    append("no objects recognized yet. Teach examples in Library → AI Brain → Vision Training.")
-                                            }
-                                            append(" For detailed packaging/brand reading, switch to an online AI backend.")
-                                        }
+                                        "[ScaleContext $scaleCtx]\n[VisionLocal $detSummary" +
+                                            (if (protoText.isNotEmpty()) " trained=\"$protoText\"" else "") +
+                                            "]\nActive model is text-only. Based on the local detections above and scale reading, give a concise explanation."
                                     }
-                                    app.agentController.postOfflineVisionReply(userQ, reply)
+                                    app.agentController.sendText(prompt)
                                     return@launch
                                 }
 
-                                val prompt = if (isId) {
+                                // OFFLINE_LOCAL or LOCAL_FALLBACK: answer directly from local brain
+                                val fallbackTag = if (activeRoute == VisionExecutionRoute.LOCAL_FALLBACK) {
+                                    if (isId) " [Fallback Offline]" else " [Offline Fallback]"
+                                } else ""
+                                val userQ = (if (isId) "Scan & cek objek" else "Scan & check object") + fallbackTag
+                                val reply = if (isId) {
                                     buildString {
-                                        append("[ScaleContext $scaleCtx]\n")
-                                        append("[VisionLocal $detSummary")
-                                        if (protoText.isNotEmpty()) append(" trained=\"$protoText\"")
-                                        append("]\n")
-                                        append("Tolong identifikasi benda pada gambar ini dan jelaskan kaitannya dengan pembacaan timbangan.")
+                                        append("Hasil deteksi lokal$fallbackTag")
+                                        if (isScaleConnected) append(" (berat $formattedWeight $unitSymbol)")
+                                        append(": ")
+                                        when {
+                                            protoText.isNotEmpty() && cocoText.isNotEmpty() ->
+                                                append("cocok dengan latihan Anda [$protoText], deteksi umum [$cocoText].")
+                                            protoText.isNotEmpty() ->
+                                                append("cocok dengan latihan Anda [$protoText].")
+                                            cocoText.isNotEmpty() ->
+                                                append("[$cocoText].")
+                                            else ->
+                                                append("belum ada objek dikenali. Tambah contoh di Vision Studio.")
+                                        }
                                     }
                                 } else {
                                     buildString {
-                                        append("[ScaleContext $scaleCtx]\n")
-                                        append("[VisionLocal $detSummary")
-                                        if (protoText.isNotEmpty()) append(" trained=\"$protoText\"")
-                                        append("]\n")
-                                        append("Please identify the object in this image and relate it to the scale reading.")
+                                        append("Local detection$fallbackTag")
+                                        if (isScaleConnected) append(" (weight $formattedWeight $unitSymbol)")
+                                        append(": ")
+                                        when {
+                                            protoText.isNotEmpty() && cocoText.isNotEmpty() ->
+                                                append("matched trained samples [$protoText], general model [$cocoText].")
+                                            protoText.isNotEmpty() ->
+                                                append("matched trained samples [$protoText].")
+                                            cocoText.isNotEmpty() ->
+                                                append("[$cocoText].")
+                                            else ->
+                                                append("no objects recognized yet. Train samples in Vision Studio.")
+                                        }
                                     }
                                 }
-                                val attachments = if (snap != null) {
-                                    listOf(
-                                        ImageAttachment(
-                                            jpegBytes = snap.jpegBytes,
-                                            mimeType = snap.mimeType,
-                                            width = snap.width,
-                                            height = snap.height,
-                                        ),
-                                    )
-                                } else {
-                                    emptyList()
-                                }
-                                app.agentController.sendMultimodal(prompt, attachments)
+                                app.agentController.postOfflineVisionReply(userQ, reply)
                             } finally {
                                 isScanning = false
                             }

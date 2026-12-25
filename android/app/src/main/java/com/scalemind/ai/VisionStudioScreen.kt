@@ -203,6 +203,7 @@ fun VisionStudioScreen(
     DisposableEffect(lifecycleOwner, coordinator, hasCameraPermission, subTab, settings.visionUseCenterReticleOnly) {
         if (coordinator != null && hasCameraPermission && (subTab == 0 || subTab == 1)) {
             app.syncVisionConfigFromSettings()
+            coordinator.setBypassLocalInference(false)
             coordinator.setUseCenterReticleOnly(settings.visionUseCenterReticleOnly)
             coordinator.setLiveEmbeddingRoi(VisionRuntimeCoordinator.DEFAULT_CENTER_RETICLE)
             coordinator.attachUiSurface(lifecycleOwner, previewView)
