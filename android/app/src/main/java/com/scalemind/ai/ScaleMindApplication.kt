@@ -28,7 +28,12 @@ import com.scalemind.core.data.entity.ItemPriceEntity
 import com.scalemind.core.data.entity.OfflineTrainingExampleEntity
 import com.scalemind.core.data.entity.RecipeSessionStateEntity
 import com.scalemind.core.data.entity.ScalePatternEntity
+import com.scalemind.core.scalelink.protocol.ScaleCommand
 import com.scalemind.core.scalelink.transport.ScaleTransportManager
+import com.scalemind.feature.barista.audio.BrewCoachCuePlayer
+import com.scalemind.feature.barista.engine.BaristaBrewController
+import com.scalemind.feature.barista.engine.BrewSideEffect
+import com.scalemind.feature.barista.engine.CoachCueEvent
 import com.scalemind.core.ui.audio.ScaleAudioBeepPlayer
 import com.scalemind.core.ui.audio.ScaleBeepEngine
 import com.scalemind.core.ui.audio.ScaleBeepEvent
@@ -66,6 +71,33 @@ class ScaleMindApplication : Application() {
     val proactiveEngine: ScaleProactiveEngine by lazy { ScaleProactiveEngine() }
     val recipeRunner: RecipeRunnerEngine by lazy { RecipeRunnerEngine() }
     val offlineTrainer: OfflineIntentTrainer by lazy { OfflineIntentTrainer() }
+    val baristaCuePlayer: BrewCoachCuePlayer by lazy { BrewCoachCuePlayer(applicationContext) }
+    val baristaController: BaristaBrewController by lazy {
+        BaristaBrewController(
+            onTareRequest = { appScope.launch { transport.sendCommand(ScaleCommand.Tare) } },
+            onSideEffectCue = { eff ->
+                val audioOn = baristaController.state.value.audioCueEnabled
+                when (eff) {
+                    BrewSideEffect.BrewStarted -> baristaCuePlayer.playBrewStartCue(audioOn)
+                    BrewSideEffect.BrewAutoFrozen -> baristaCuePlayer.playTargetReachedCue(audioOn)
+                    else -> Unit
+                }
+            },
+            onCoachCue = { cue ->
+                val audioOn = baristaController.state.value.audioCueEnabled
+                when (cue) {
+                    is CoachCueEvent.PreStageTransition -> baristaCuePlayer.playPreStageCue(audioOn)
+                    is CoachCueEvent.TargetMassReached -> baristaCuePlayer.playTargetReachedCue(audioOn)
+                }
+            },
+            onCoachAnnouncement = { msg ->
+                if (!agentController.isMicCapturing.value) {
+                    agentController.speakProactiveNotice(msg)
+                }
+            },
+            isIndonesianProvider = { DynamicLocaleManager.isIndonesian() },
+        )
+    }
 
     // Lazy Total-Disable Vision Coordinator: never allocated until the user enables Vision in Settings.
     @Volatile
@@ -332,6 +364,11 @@ class ScaleMindApplication : Application() {
         val notes = database.agentNoteDao().getPinnedOrRecent(6).map { it.toDomain() }
         val recentMsgs = database.agentMessageDao().getRecent(10).map { it.toTranscript() }
         val topPrices = database.itemPriceDao().getAll().take(15).map { it.toDomain() }
+        val isId = lang == "id" || lang == "in"
+        val combinedRecipeSummary = listOfNotNull(
+            recipeRunner.buildPromptSummary(isId),
+            baristaController.buildPromptSummary(isId),
+        ).joinToString(" | ").ifBlank { null }
         AgentContextBuilder.buildPromptBlock(
             languageTag = lang,
             memories = memories,
@@ -341,7 +378,7 @@ class ScaleMindApplication : Application() {
             maxChars = if (settingsStore.settings.value.lowTokenMode) 900 else AgentContextBuilder.DEFAULT_MAX_CHARS,
             activeContainer = proactiveEngine.activeContainer,
             topPrices = topPrices,
-            activeRecipeSummary = recipeRunner.buildPromptSummary(lang == "id" || lang == "in"),
+            activeRecipeSummary = combinedRecipeSummary,
             localTimeAnchor = AppTimeManager.formatAiTimeAnchor(
                 ms = System.currentTimeMillis(),
                 locale = if (lang == "id" || lang == "in") java.util.Locale("id", "ID") else java.util.Locale.US,

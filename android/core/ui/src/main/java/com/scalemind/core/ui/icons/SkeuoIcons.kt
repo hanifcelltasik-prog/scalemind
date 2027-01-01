@@ -319,6 +319,129 @@ object SkeuoIcons {
         }
     }
 
+    // Barista & Brewing icons (zero emoji)
+    val CoffeeCup: ImageVector by lazy {
+        strokeIcon("CoffeeCup") {
+            strokePath("M17 8 H19 C20.7 8 22 9.3 22 11 C22 12.7 20.7 14 19 14 H17")
+            strokePath("M3 8 H17 V15 C17 18.3 14.3 21 11 21 H9 C5.7 21 3 18.3 3 15 Z")
+            strokePath("M7 2 V5 M11 2 V5 M14 2 V5")
+        }
+    }
+
+    val PourOver: ImageVector by lazy {
+        strokeIcon("PourOver") {
+            strokePath("M4 4 H20 L14 11 H10 Z")
+            strokePath("M10 11 L8 20 H16 L14 11")
+            strokePath("M6 20 H18")
+        }
+    }
+
+    val Receipt: ImageVector by lazy {
+        strokeIcon("Receipt") {
+            strokePath("M5 3 H19 V21 L16 19 L12 21 L8 19 L5 21 Z")
+            strokePath("M8 8 H16 M8 12 H16 M8 16 H12")
+        }
+    }
+
+    val LineChart: ImageVector by lazy {
+        strokeIcon("LineChart") {
+            strokePath("M3 3 V21 H21")
+            strokePath("M6 16 L10 11 L14 14 L20 7")
+        }
+    }
+
+    val TrendingUp: ImageVector by lazy {
+        strokeIcon("TrendingUp") {
+            strokePath("M3 17 L9 11 L13 15 L21 7")
+            strokePath("M15 7 H21 V13")
+        }
+    }
+
+    val Lock: ImageVector by lazy {
+        strokeIcon("Lock") {
+            strokePath("M5 11 H19 V21 H5 Z")
+            strokePath("M8 11 V7 C8 4.8 9.8 3 12 3 C14.2 3 16 4.8 16 7 V11")
+            strokePath("M12 15 V17")
+        }
+    }
+
+    val Share: ImageVector by lazy {
+        strokeIcon("Share") {
+            strokePath("M18 8 C19.7 8 21 6.7 21 5 C21 3.3 19.7 2 18 2 C16.3 2 15 3.3 15 5 C15 6.7 16.3 8 18 8 Z")
+            strokePath("M6 15 C7.7 15 9 13.7 9 12 C9 10.3 7.7 9 6 9 C4.3 9 3 10.3 3 12 C3 13.7 4.3 15 6 15 Z")
+            strokePath("M18 22 C19.7 22 21 20.7 21 19 C21 17.3 19.7 16 18 16 C16.3 16 15 17.3 15 19 C15 20.7 16.3 22 18 22 Z")
+            strokePath("M8.6 13.5 L15.4 17.5 M15.4 6.5 L8.6 10.5")
+        }
+    }
+
+    val FileExport: ImageVector by lazy {
+        strokeIcon("FileExport") {
+            strokePath("M14 2 H6 C4.9 2 4 2.9 4 4 V20 C4 21.1 4.9 22 6 22 H18 C19.1 22 20 21.1 20 20 V8 Z")
+            strokePath("M14 2 V8 H20")
+            strokePath("M12 18 V12 M9 15 L12 12 L15 15")
+        }
+    }
+
+    val VolumeOff: ImageVector by lazy {
+        strokeIcon("VolumeOff") {
+            strokePath("M11 5 L6 9 H2 V15 H6 L11 19 Z")
+            strokePath("M22 9 L16 15 M16 9 L22 15")
+        }
+    }
+
+    val StarFilled: ImageVector by lazy {
+        strokeIcon("StarFilled") {
+            path(
+                fill = SolidColor(Color.Black),
+                stroke = SolidColor(Color.Black),
+                strokeLineWidth = 1.6f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            ) {
+                moveTo(12f, 2f)
+                lineTo(15f, 8.5f)
+                lineTo(22f, 9.5f)
+                lineTo(17f, 14.5f)
+                lineTo(18.2f, 21.5f)
+                lineTo(12f, 18.2f)
+                lineTo(5.8f, 21.5f)
+                lineTo(7f, 14.5f)
+                lineTo(2f, 9.5f)
+                lineTo(9f, 8.5f)
+                close()
+            }
+        }
+    }
+
+    val Thermometer: ImageVector by lazy {
+        strokeIcon("Thermometer") {
+            strokePath("M14 14.76 V3.5 C14 2.1 13.1 1.5 12 1.5 C10.9 1.5 10 2.1 10 3.5 V14.76 C8.8 15.5 8 16.8 8 18.2 C8 20.4 9.8 22.2 12 22.2 C14.2 22.2 16 20.4 16 18.2 C16 16.8 15.2 15.5 14 14.76 Z")
+            strokePath("M12 10 V18")
+        }
+    }
+
+    val Sliders: ImageVector by lazy {
+        strokeIcon("Sliders") {
+            strokePath("M4 21 V14 M4 10 V3 M12 21 V12 M12 8 V3 M20 21 V16 M20 12 V3")
+            strokePath("M1 14 H7 M9 8 H15 M17 16 H23")
+        }
+    }
+
+    val ChevronDown: ImageVector by lazy {
+        strokePathIcon("ChevronDown", "M6 9 L12 15 L18 9")
+    }
+
+    val ChevronUp: ImageVector by lazy {
+        strokePathIcon("ChevronUp", "M18 15 L12 9 L6 15")
+    }
+
+    val Info: ImageVector by lazy {
+        strokeIcon("Info") {
+            strokePath("M12 22 C17.5 22 22 17.5 22 12 C22 6.5 17.5 2 12 2 C6.5 2 2 6.5 2 12 C2 17.5 6.5 22 12 22 Z")
+            strokePath("M12 16 V12 M12 8 H12.01")
+        }
+    }
+
     private fun strokePathIcon(name: String, d: String): ImageVector =
         strokeIcon(name) { strokePath(d) }
 }

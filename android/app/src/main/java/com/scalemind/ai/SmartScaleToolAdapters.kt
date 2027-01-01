@@ -10,9 +10,15 @@ import com.scalemind.core.ai.recipe.RecipeRunnerEngine
 import com.scalemind.core.data.ScaleMindDatabase
 import com.scalemind.core.data.entity.AgentMemoryEntity
 import com.scalemind.core.data.entity.AgentNoteEntity
+import com.scalemind.core.data.entity.BaristaRecipeEntity
+import com.scalemind.core.data.entity.BaristaRecipeStepEntity
 import com.scalemind.core.data.entity.ContainerProfileEntity
 import com.scalemind.core.data.entity.ItemPriceEntity
 import com.scalemind.core.data.entity.MeasurementLogEntity
+import com.scalemind.feature.barista.engine.BaristaBrewController
+import com.scalemind.feature.barista.engine.BaristaBrewMode
+import com.scalemind.feature.barista.export.BaristaFlavorCodec
+import java.util.UUID
 import com.scalemind.core.scalelink.protocol.AckFrame
 import com.scalemind.core.scalelink.protocol.ScaleCommand
 import com.scalemind.core.scalelink.protocol.ScaleProtocolCodec
@@ -69,6 +75,7 @@ object SmartScaleToolAdapters {
         onContainerApplied: (ContainerProfileInfo, Float) -> Unit = { _, _ -> },
         onActiveItemHint: (String?) -> Unit = {},
         recipeRunner: RecipeRunnerEngine? = null,
+        baristaController: BaristaBrewController? = null,
         onRecipeChanged: () -> Unit = {},
         onTeachOfflineAi: (suspend (text: String, intentName: String) -> Boolean)? = null,
         onCommerceSelectItem: ((id: Long, displayName: String) -> Unit)? = null,
@@ -932,28 +939,351 @@ object SmartScaleToolAdapters {
         },
         object : AgentTool {
             override val name = "barista_get_brew_metrics"
-            override val description = "Compute live coffee brew ratio, target water weight, and pour flow-rate guidance."
+            override val description = "Read live Barista brew state, FSM mode, dose, yield, target water, ratio, elapsed time, flow rate, thermal zone, active recipe, and coach stage."
             override val parametersJsonSchema =
                 "{\"type\":\"OBJECT\",\"properties\":{\"coffee_dose_g\":{\"type\":\"NUMBER\"},\"ratio\":{\"type\":\"NUMBER\",\"description\":\"Water-to-coffee ratio e.g. 15 or 16\"}}}"
             override val safetyLevel = ToolSafetyLevel.READ
             override suspend fun execute(argsJson: String): String {
                 val args = runCatching { JSONObject(argsJson) }.getOrDefault(JSONObject())
                 val s = snapshotProvider()
-                val dose = args.optDouble("coffee_dose_g", 15.0).coerceAtLeast(1.0)
-                val ratio = args.optDouble("ratio", 15.0).coerceIn(1.0, 30.0)
+                val bState = baristaController?.state?.value
+                val snap = bState?.snapshot
+                val dose = if (args.has("coffee_dose_g")) {
+                    args.optDouble("coffee_dose_g", 15.0).coerceAtLeast(0.5)
+                } else {
+                    (snap?.doseGrams ?: 15f).toDouble()
+                }
+                val ratio = if (args.has("ratio")) {
+                    args.optDouble("ratio", 15.0).coerceIn(0.5, 40.0)
+                } else {
+                    (snap?.targetRatio ?: 15f).toDouble()
+                }
                 val targetWater = dose * ratio
-                val currentG = s.weightGrams.toDouble().coerceAtLeast(0.0)
+                val currentG = (snap?.currentWeightGrams ?: s.weightGrams).toDouble().coerceAtLeast(0.0)
                 val remainingG = (targetWater - currentG).coerceAtLeast(0.0)
-                return JSONObject()
+                val res = JSONObject()
                     .put("ok", true)
+                    .put("mode", snap?.mode?.name ?: "POUR_OVER")
+                    .put("state", snap?.state?.name ?: "IDLE")
                     .put("dose_g", round2(dose.toFloat()))
                     .put("ratio", round1(ratio.toFloat()))
+                    .put("live_ratio", round1(snap?.liveRatio ?: if (dose > 0.0) (currentG / dose).toFloat() else 0f))
                     .put("target_water_g", round1(targetWater.toFloat()))
                     .put("current_weight_g", round2(currentG.toFloat()))
                     .put("remaining_water_g", round1(remainingG.toFloat()))
-                    .put("flow_gs", round2(s.flowRateGs))
+                    .put("elapsed_s", ((snap?.elapsedMillis ?: 0L) / 1000L).toInt())
+                    .put("flow_gs", round2(snap?.flowRateGs ?: s.flowRateGs))
                     .put("temp_c", s.tempCelsius?.let { round1(it) } ?: JSONObject.NULL)
+                    .put("thermal_zone", bState?.thermalZone?.name ?: "NO_PROBE")
+                    .put("active_recipe", bState?.activeRecipe?.recipe?.title ?: JSONObject.NULL)
+                bState?.coachStatus?.activeStage?.let { st ->
+                    res.put("active_stage", st.title)
+                        .put("stage_target_g", round1(st.targetCumulativeGrams))
+                        .put("stage_remaining_s", bState.coachStatus?.remainingStageSeconds ?: 0)
+                }
+                return res.toString()
+            }
+        },
+        object : AgentTool {
+            override val name = "barista_set_mode"
+            override val description = "Switch Barista brewing mode between MANUAL, POUR_OVER, and ESPRESSO."
+            override val parametersJsonSchema =
+                "{\"type\":\"OBJECT\",\"properties\":{\"mode\":{\"type\":\"STRING\",\"description\":\"MANUAL, POUR_OVER, or ESPRESSO\"}},\"required\":[\"mode\"]}"
+            override val safetyLevel = ToolSafetyLevel.SAFE_WRITE
+            override suspend fun execute(argsJson: String): String {
+                val ctrl = baristaController
+                    ?: return JSONObject().put("ok", false).put("error", "BARISTA_UNAVAILABLE").toString()
+                val raw = runCatching { JSONObject(argsJson).optString("mode") }.getOrDefault("").trim().uppercase()
+                val mode = when (raw) {
+                    "MANUAL" -> BaristaBrewMode.MANUAL
+                    "POUR_OVER", "POUROVER", "V60" -> BaristaBrewMode.POUR_OVER
+                    "ESPRESSO" -> BaristaBrewMode.ESPRESSO
+                    else -> return JSONObject().put("ok", false).put("error", "INVALID_MODE").toString()
+                }
+                ctrl.setMode(mode)
+                return JSONObject().put("ok", true).put("mode", mode.name).toString()
+            }
+        },
+        object : AgentTool {
+            override val name = "barista_configure_brew"
+            override val description = "Set Barista coffee dose (grams) and target brew ratio (e.g. 15 for 1:15 or 2 for espresso 1:2)."
+            override val parametersJsonSchema =
+                "{\"type\":\"OBJECT\",\"properties\":{\"dose_g\":{\"type\":\"NUMBER\"},\"ratio\":{\"type\":\"NUMBER\"},\"lock_arm\":{\"type\":\"BOOLEAN\"}},\"required\":[\"dose_g\",\"ratio\"]}"
+            override val safetyLevel = ToolSafetyLevel.SAFE_WRITE
+            override suspend fun execute(argsJson: String): String {
+                val ctrl = baristaController
+                    ?: return JSONObject().put("ok", false).put("error", "BARISTA_UNAVAILABLE").toString()
+                val args = runCatching { JSONObject(argsJson) }.getOrDefault(JSONObject())
+                val dose = args.optDouble("dose_g", 15.0).toFloat().coerceIn(0.5f, 500f)
+                val ratio = args.optDouble("ratio", 15.0).toFloat().coerceIn(0.5f, 40f)
+                val lockArm = args.optBoolean("lock_arm", false)
+                ctrl.configureDoseAndRatio(dose, ratio, lockAndArm = lockArm)
+                val snap = ctrl.state.value.snapshot
+                return JSONObject()
+                    .put("ok", true)
+                    .put("dose_g", round2(snap.doseGrams))
+                    .put("ratio", round1(snap.targetRatio))
+                    .put("target_water_g", round1(snap.targetWaterGrams))
+                    .put("state", snap.state.name)
                     .toString()
+            }
+        },
+        object : AgentTool {
+            override val name = "barista_brew_control"
+            override val description = "Control the Barista brew session: start, pause, resume, freeze, reset, or lock_dose."
+            override val parametersJsonSchema =
+                "{\"type\":\"OBJECT\",\"properties\":{\"action\":{\"type\":\"STRING\",\"description\":\"start, pause, resume, freeze, reset, or lock_dose\"}},\"required\":[\"action\"]}"
+            override val safetyLevel = ToolSafetyLevel.SAFE_WRITE
+            override suspend fun execute(argsJson: String): String {
+                val ctrl = baristaController
+                    ?: return JSONObject().put("ok", false).put("error", "BARISTA_UNAVAILABLE").toString()
+                val action = runCatching { JSONObject(argsJson).optString("action") }
+                    .getOrDefault("")
+                    .trim()
+                    .lowercase()
+                when (action) {
+                    "start" -> ctrl.startBrewing()
+                    "pause" -> ctrl.pauseBrewing()
+                    "resume" -> ctrl.resumeBrewing()
+                    "freeze", "stop", "finish" -> ctrl.stopAndFreeze()
+                    "reset" -> ctrl.reset()
+                    "lock_dose", "lock", "arm" -> ctrl.lockDoseAndArm()
+                    else -> return JSONObject().put("ok", false).put("error", "INVALID_ACTION").toString()
+                }
+                return JSONObject()
+                    .put("ok", true)
+                    .put("action", action)
+                    .put("state", ctrl.state.value.snapshot.state.name)
+                    .toString()
+            }
+        },
+        object : AgentTool {
+            override val name = "barista_list_recipes"
+            override val description = "List built-in and custom Barista brewing recipes (optional filter by method or favorite_only)."
+            override val parametersJsonSchema =
+                "{\"type\":\"OBJECT\",\"properties\":{\"method\":{\"type\":\"STRING\",\"description\":\"POUR_OVER, ESPRESSO, or IMMERSION\"},\"favorite_only\":{\"type\":\"BOOLEAN\"}}}"
+            override val safetyLevel = ToolSafetyLevel.READ
+            override suspend fun execute(argsJson: String): String {
+                val args = runCatching { JSONObject(argsJson) }.getOrDefault(JSONObject())
+                val methodFilter = args.optString("method").trim().uppercase().takeIf { it.isNotEmpty() }
+                val favOnly = args.optBoolean("favorite_only", false)
+                val all = database.baristaRecipeDao().getAllRecipesWithSteps()
+                    .filter { b ->
+                        (methodFilter == null || b.recipe.method.equals(methodFilter, ignoreCase = true)) &&
+                            (!favOnly || b.recipe.isFavorite)
+                    }
+                val arr = JSONArray()
+                all.take(25).forEach { b ->
+                    val r = b.recipe
+                    arr.put(
+                        JSONObject()
+                            .put("id", r.id)
+                            .put("title", r.title)
+                            .put("method", r.method)
+                            .put("dose_g", round1(r.coffeeWeightGrams))
+                            .put("water_g", round1(r.targetWaterGrams))
+                            .put("ratio", round1(r.targetRatio))
+                            .put("steps", b.steps.size)
+                            .put("favorite", r.isFavorite),
+                    )
+                }
+                return JSONObject().put("ok", true).put("count", all.size).put("recipes", arr).toString()
+            }
+        },
+        object : AgentTool {
+            override val name = "barista_load_recipe"
+            override val description = "Load a Barista brewing recipe into the active Brew screen by recipe_id or title query."
+            override val parametersJsonSchema =
+                "{\"type\":\"OBJECT\",\"properties\":{\"recipe_id\":{\"type\":\"STRING\"},\"query\":{\"type\":\"STRING\"}}}"
+            override val safetyLevel = ToolSafetyLevel.SAFE_WRITE
+            override suspend fun execute(argsJson: String): String {
+                val ctrl = baristaController
+                    ?: return JSONObject().put("ok", false).put("error", "BARISTA_UNAVAILABLE").toString()
+                val args = runCatching { JSONObject(argsJson) }.getOrDefault(JSONObject())
+                val recipeId = args.optString("recipe_id").trim()
+                val query = args.optString("query").trim()
+                val bundle = when {
+                    recipeId.isNotEmpty() -> database.baristaRecipeDao().getRecipeWithSteps(recipeId)
+                    query.isNotEmpty() -> database.baristaRecipeDao().searchRecipes(query).firstOrNull()
+                    else -> database.baristaRecipeDao().getAllRecipesWithSteps().firstOrNull()
+                } ?: return JSONObject().put("ok", false).put("error", "RECIPE_NOT_FOUND").toString()
+                ctrl.loadRecipe(bundle)
+                val r = bundle.recipe
+                return JSONObject()
+                    .put("ok", true)
+                    .put("recipe_id", r.id)
+                    .put("title", r.title)
+                    .put("method", r.method)
+                    .put("dose_g", round1(r.coffeeWeightGrams))
+                    .put("target_water_g", round1(r.targetWaterGrams))
+                    .put("steps", bundle.steps.size)
+                    .toString()
+            }
+        },
+        object : AgentTool {
+            override val name = "barista_save_recipe"
+            override val description = "Create and save a custom multi-stage Barista brewing recipe."
+            override val parametersJsonSchema =
+                "{\"type\":\"OBJECT\",\"properties\":{\"title\":{\"type\":\"STRING\"},\"method\":{\"type\":\"STRING\",\"description\":\"POUR_OVER, ESPRESSO, or IMMERSION\"},\"dose_g\":{\"type\":\"NUMBER\"},\"water_g\":{\"type\":\"NUMBER\"},\"steps\":{\"type\":\"ARRAY\",\"items\":{\"type\":\"OBJECT\",\"properties\":{\"title\":{\"type\":\"STRING\"},\"target_g\":{\"type\":\"NUMBER\"},\"duration_s\":{\"type\":\"INTEGER\"},\"instruction\":{\"type\":\"STRING\"}}}}},\"required\":[\"title\",\"dose_g\",\"water_g\"]}"
+            override val safetyLevel = ToolSafetyLevel.SAFE_WRITE
+            override suspend fun execute(argsJson: String): String {
+                val args = runCatching { JSONObject(argsJson) }.getOrDefault(JSONObject())
+                val title = args.optString("title").trim().ifBlank { "Custom Brew" }.take(60)
+                val rawMethod = args.optString("method", "POUR_OVER").trim().uppercase()
+                val method = if (rawMethod in setOf("POUR_OVER", "ESPRESSO", "IMMERSION")) rawMethod else "POUR_OVER"
+                val dose = args.optDouble("dose_g", 15.0).toFloat().coerceIn(1f, 300f)
+                val water = args.optDouble("water_g", 225.0).toFloat().coerceIn(1f, 5000f)
+                val recipeId = "ai-${UUID.randomUUID()}"
+                val stepsArr = args.optJSONArray("steps")
+                var cursorSec = 0
+                val steps = if (stepsArr != null && stepsArr.length() > 0) {
+                    buildList {
+                        for (i in 0 until minOf(stepsArr.length(), 10)) {
+                            val obj = stepsArr.optJSONObject(i) ?: continue
+                            val dur = obj.optInt("duration_s", 35).coerceIn(5, 600)
+                            val targetG = obj.optDouble("target_g", water.toDouble()).toFloat().coerceIn(1f, 5000f)
+                            add(
+                                BaristaRecipeStepEntity(
+                                    id = "$recipeId-step-${i + 1}",
+                                    recipeId = recipeId,
+                                    stepOrder = i + 1,
+                                    title = obj.optString("title").trim().ifBlank { "Stage ${i + 1}" }.take(40),
+                                    targetCumulativeGrams = targetG,
+                                    startTimeSeconds = cursorSec,
+                                    durationSeconds = dur,
+                                    instruction = obj.optString("instruction").trim().ifBlank { "Steady pour" }.take(160),
+                                ),
+                            )
+                            cursorSec += dur
+                        }
+                    }
+                } else {
+                    val bloomG = (dose * 3f).coerceAtMost(water * 0.4f)
+                    cursorSec = 180
+                    listOf(
+                        BaristaRecipeStepEntity("$recipeId-step-1", recipeId, 1, "Bloom", bloomG, 0, 45, "Saturate grounds evenly"),
+                        BaristaRecipeStepEntity("$recipeId-step-2", recipeId, 2, "Main Pour", water, 45, 135, "Pour steadily to target and let drain"),
+                    )
+                }
+                val recipe = BaristaRecipeEntity(
+                    id = recipeId,
+                    title = title,
+                    author = "ScaleMind AI",
+                    method = method,
+                    coffeeWeightGrams = dose,
+                    targetWaterGrams = water,
+                    targetRatio = water / dose,
+                    targetTimeSeconds = cursorSec.coerceAtLeast(30),
+                    isFavorite = false,
+                    isBuiltIn = false,
+                    createdAtMs = System.currentTimeMillis(),
+                )
+                database.baristaRecipeDao().saveRecipeWithSteps(recipe, steps)
+                return JSONObject()
+                    .put("ok", true)
+                    .put("recipe_id", recipeId)
+                    .put("title", title)
+                    .put("method", method)
+                    .put("steps", steps.size)
+                    .toString()
+            }
+        },
+        object : AgentTool {
+            override val name = "barista_get_recent_sessions"
+            override val description = "Get recent Barista brew sessions with SCA sensory ratings and notes for dial-in analysis."
+            override val parametersJsonSchema =
+                "{\"type\":\"OBJECT\",\"properties\":{\"limit\":{\"type\":\"INTEGER\"}}}"
+            override val safetyLevel = ToolSafetyLevel.READ
+            override suspend fun execute(argsJson: String): String {
+                val limit = runCatching { JSONObject(argsJson).optInt("limit", 5) }.getOrDefault(5).coerceIn(1, 20)
+                val sessions = database.baristaSessionDao().getRecentSessions(limit)
+                val arr = JSONArray()
+                sessions.forEach { ses ->
+                    arr.put(
+                        JSONObject()
+                            .put("id", ses.id)
+                            .put("bean", ses.beanName)
+                            .put("mode", ses.brewMode)
+                            .put("dose_g", round1(ses.actualCoffeeGrams))
+                            .put("yield_g", round1(ses.actualWaterGrams))
+                            .put("ratio", round1(ses.finalRatio))
+                            .put("duration_s", ses.durationSeconds)
+                            .put("peak_flow_gs", round1(ses.peakFlowGs))
+                            .put("temp_c", ses.waterTempCelsius?.let { round1(it) } ?: JSONObject.NULL)
+                            .put("rating", round1(ses.overallRating))
+                            .put("acidity", round1(ses.ratingAcidity))
+                            .put("sweetness", round1(ses.ratingSweetness))
+                            .put("body", round1(ses.ratingBody))
+                            .put("bitterness", round1(ses.ratingBitterness))
+                            .put("clarity", round1(ses.ratingClarity))
+                            .put("tags", JSONArray(BaristaFlavorCodec.decodeTagsJson(ses.flavorTagsJson)))
+                            .put("notes", ses.tastingNotes),
+                    )
+                }
+                return JSONObject().put("ok", true).put("count", sessions.size).put("sessions", arr).toString()
+            }
+        },
+        object : AgentTool {
+            override val name = "barista_save_session_note"
+            override val description = "Update tasting notes, overall rating (1-5), and flavor tags on the latest or specified Barista brew session."
+            override val parametersJsonSchema =
+                "{\"type\":\"OBJECT\",\"properties\":{\"session_id\":{\"type\":\"STRING\"},\"rating\":{\"type\":\"NUMBER\"},\"notes\":{\"type\":\"STRING\"},\"tags\":{\"type\":\"ARRAY\",\"items\":{\"type\":\"STRING\"}}}}"
+            override val safetyLevel = ToolSafetyLevel.SAFE_WRITE
+            override suspend fun execute(argsJson: String): String {
+                val args = runCatching { JSONObject(argsJson) }.getOrDefault(JSONObject())
+                val reqId = args.optString("session_id").trim()
+                val target = if (reqId.isNotEmpty()) {
+                    database.baristaSessionDao().getSessionById(reqId)
+                } else {
+                    database.baristaSessionDao().getLatestSession()
+                } ?: return JSONObject().put("ok", false).put("error", "SESSION_NOT_FOUND").toString()
+                val newRating = if (args.has("rating")) {
+                    args.optDouble("rating", target.overallRating.toDouble()).toFloat().coerceIn(1f, 5f)
+                } else {
+                    target.overallRating
+                }
+                val newNotes = if (args.has("notes")) args.optString("notes").trim().take(500) else target.tastingNotes
+                val newTagsJson = if (args.has("tags")) {
+                    val arr = args.optJSONArray("tags")
+                    val tags = buildList {
+                        if (arr != null) {
+                            for (i in 0 until minOf(arr.length(), 10)) {
+                                val t = arr.optString(i).trim()
+                                if (t.isNotEmpty()) add(t)
+                            }
+                        }
+                    }
+                    BaristaFlavorCodec.encodeTagsJson(tags)
+                } else {
+                    target.flavorTagsJson
+                }
+                database.baristaSessionDao().updateSessionNotesAndRating(
+                    sessionId = target.id,
+                    overallRating = newRating,
+                    flavorTagsJson = newTagsJson,
+                    tastingNotes = newNotes,
+                )
+                return JSONObject()
+                    .put("ok", true)
+                    .put("session_id", target.id)
+                    .put("bean", target.beanName)
+                    .put("rating", round1(newRating))
+                    .toString()
+            }
+        },
+        object : AgentTool {
+            override val name = "barista_delete_session"
+            override val description = "Delete a saved Barista brew session (requires manual user confirmation)."
+            override val parametersJsonSchema =
+                "{\"type\":\"OBJECT\",\"properties\":{\"session_id\":{\"type\":\"STRING\"}},\"required\":[\"session_id\"]}"
+            override val safetyLevel = ToolSafetyLevel.CONFIRM_REQUIRED
+            override suspend fun execute(argsJson: String): String {
+                val sid = runCatching { JSONObject(argsJson).optString("session_id") }.getOrDefault("").trim()
+                if (sid.isEmpty()) {
+                    return JSONObject().put("ok", false).put("error", "INVALID_SESSION_ID").toString()
+                }
+                val deleted = database.baristaSessionDao().deleteSession(sid)
+                return JSONObject().put("ok", deleted > 0).put("deleted", deleted).toString()
             }
         },
         object : AgentTool {

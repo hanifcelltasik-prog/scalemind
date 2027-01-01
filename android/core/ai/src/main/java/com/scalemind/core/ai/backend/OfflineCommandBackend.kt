@@ -350,15 +350,72 @@ class OfflineCommandBackend : AgentBackend {
             }
             "commerce_cart_clear" -> if (isId()) "Keranjang Niaga dikosongkan." else "Commerce cart cleared."
             "barista_get_brew_metrics" -> {
+                val mode = obj.optString("mode", "POUR_OVER")
+                val state = obj.optString("state", "IDLE")
                 val dose = obj.optDouble("dose_g", 0.0)
                 val target = obj.optDouble("target_water_g", 0.0)
                 val ratio = obj.optDouble("ratio", 15.0)
+                val current = obj.optDouble("current_weight_g", 0.0)
+                val flow = obj.optDouble("flow_gs", 0.0)
                 if (isId()) {
-                    "Dosis %.1f g (1:%.0f) -> target air %.0f g.".format(Locale.US, dose, ratio, target)
+                    "Barista (%s | %s): %.1f/%.0f g (dosis %.1f g, 1:%.0f), flow %.1f g/s.".format(Locale.US, mode, state, current, target, dose, ratio, flow)
                 } else {
-                    "Dose %.1f g (1:%.0f) -> target water %.0f g.".format(Locale.US, dose, ratio, target)
+                    "Barista (%s | %s): %.1f/%.0f g (dose %.1f g, 1:%.0f), flow %.1f g/s.".format(Locale.US, mode, state, current, target, dose, ratio, flow)
                 }
             }
+            "barista_set_mode" -> {
+                val mode = obj.optString("mode", "POUR_OVER")
+                if (isId()) "Mode Barista diubah ke $mode." else "Barista mode set to $mode."
+            }
+            "barista_configure_brew" -> {
+                val dose = obj.optDouble("dose_g", 15.0)
+                val target = obj.optDouble("target_water_g", 225.0)
+                val ratio = obj.optDouble("ratio", 15.0)
+                if (isId()) {
+                    "Setelan seduh: %.1f g (1:%.1f), target air %.0f g.".format(Locale.US, dose, ratio, target)
+                } else {
+                    "Brew configured: %.1f g (1:%.1f), target water %.0f g.".format(Locale.US, dose, ratio, target)
+                }
+            }
+            "barista_brew_control" -> {
+                val action = obj.optString("action", "")
+                val state = obj.optString("state", "")
+                if (isId()) "Kontrol seduh: $action (status $state)." else "Brew control: $action (state $state)."
+            }
+            "barista_list_recipes" -> {
+                val arr = obj.optJSONArray("recipes")
+                if (arr == null || arr.length() == 0) {
+                    if (isId()) "Belum ada resep Barista." else "No Barista recipes found."
+                } else {
+                    val names = (0 until minOf(arr.length(), 4)).joinToString(", ") {
+                        arr.getJSONObject(it).optString("title")
+                    }
+                    if (isId()) "Tersedia ${arr.length()} resep: $names." else "Available ${arr.length()} recipes: $names."
+                }
+            }
+            "barista_load_recipe" -> {
+                val title = obj.optString("title", "")
+                val dose = obj.optDouble("dose_g", 0.0)
+                val water = obj.optDouble("target_water_g", 0.0)
+                if (isId()) {
+                    "Resep '$title' dimuat (%.0fg -> %.0fg).".format(Locale.US, dose, water)
+                } else {
+                    "Loaded recipe '$title' (%.0fg -> %.0fg).".format(Locale.US, dose, water)
+                }
+            }
+            "barista_save_recipe" -> {
+                val title = obj.optString("title", "")
+                if (isId()) "Resep Barista '$title' tersimpan." else "Barista recipe '$title' saved."
+            }
+            "barista_get_recent_sessions" -> {
+                val count = obj.optInt("count", 0)
+                if (isId()) "Ditemukan $count riwayat seduhan Barista." else "Found $count recent Barista brew sessions."
+            }
+            "barista_save_session_note" -> {
+                val bean = obj.optString("bean", "")
+                if (isId()) "Catatan rasa '$bean' diperbarui." else "Updated tasting notes for '$bean'."
+            }
+            "barista_delete_session" -> if (isId()) "Sesi seduh dihapus." else "Brew session deleted."
             "industrial_estimate_pieces" -> {
                 val pcs = obj.optInt("estimated_pieces", 0)
                 if (isId()) "Perkiraan jumlah: $pcs pcs." else "Estimated count: $pcs pieces."
@@ -639,6 +696,68 @@ class OfflineCommandBackend : AgentBackend {
                         JSONObject().put("name", parsed.name).put("container_key", parsed.containerKey).toString(),
                     )
                 }
+            }
+
+            if (q.contains("buka barista") || q.contains("menu barista") || q.contains("open barista") ||
+                q.contains("tab barista") || q == "barista"
+            ) {
+                return ParsedIntent("app_navigate", JSONObject().put("tab", "BARISTA").toString())
+            }
+
+            if (q.contains("mode espresso") || q.contains("set espresso") || q == "espresso") {
+                return ParsedIntent("barista_set_mode", JSONObject().put("mode", "ESPRESSO").toString())
+            }
+
+            if (q.contains("mode pour over") || q.contains("mode pourover") || q.contains("mode v60") || q == "pour over") {
+                return ParsedIntent("barista_set_mode", JSONObject().put("mode", "POUR_OVER").toString())
+            }
+
+            if (q.contains("mode manual")) {
+                return ParsedIntent("barista_set_mode", JSONObject().put("mode", "MANUAL").toString())
+            }
+
+            if (q.contains("mulai seduh") || q.contains("start brew")) {
+                return ParsedIntent("barista_brew_control", JSONObject().put("action", "start").toString())
+            }
+
+            if (q.contains("jeda seduh") || q.contains("pause brew")) {
+                return ParsedIntent("barista_brew_control", JSONObject().put("action", "pause").toString())
+            }
+
+            if (q.contains("lanjut seduh") || q.contains("resume brew")) {
+                return ParsedIntent("barista_brew_control", JSONObject().put("action", "resume").toString())
+            }
+
+            if (q.contains("reset seduh") || q.contains("reset brew")) {
+                return ParsedIntent("barista_brew_control", JSONObject().put("action", "reset").toString())
+            }
+
+            if (q.contains("selesai seduh") || q.contains("finish brew") || q.contains("bekukan seduh")) {
+                return ParsedIntent("barista_brew_control", JSONObject().put("action", "freeze").toString())
+            }
+
+            if (q.contains("status seduh") || q.contains("metrik seduh") || q.contains("brew status") || q.contains("brew metrics")) {
+                return ParsedIntent("barista_get_brew_metrics")
+            }
+
+            if (q.contains("daftar resep kopi") || q.contains("lihat resep kopi") || q.contains("tampilkan resep kopi") ||
+                q == "resep kopi" || q.contains("list coffee recipes") || q.contains("list brew recipes") ||
+                q.contains("show coffee recipes")
+            ) {
+                return ParsedIntent("barista_list_recipes")
+            }
+
+            if (q.startsWith("muat resep ") || q.startsWith("load recipe ")) {
+                val target = input.trim()
+                    .replaceFirst(Regex("^(muat\\s+resep|load\\s+recipe)\\s+", RegexOption.IGNORE_CASE), "")
+                    .trim()
+                if (target.isNotEmpty()) {
+                    return ParsedIntent("barista_load_recipe", JSONObject().put("query", target).toString())
+                }
+            }
+
+            if (q.contains("riwayat seduh") || q.contains("riwayat kopi") || q.contains("recent brews")) {
+                return ParsedIntent("barista_get_recent_sessions")
             }
 
             if (q.startsWith("mulai resep") || q.startsWith("jalankan resep") || q.startsWith("start recipe") || q.startsWith("run recipe")) {

@@ -148,5 +148,12 @@ class OfflineUpgradeTests {
         val catatResep = OfflineCommandBackend.parseIntent("tolong catat resep kopi v60", "id")
         assertEquals("note_save", catatResep?.toolName)
         assertTrue(catatResep!!.argsJson.contains("BARISTA"))
+
+        assertEquals("app_navigate", OfflineCommandBackend.parseIntent("buka barista", "id")?.toolName)
+        assertEquals("barista_set_mode", OfflineCommandBackend.parseIntent("mode espresso", "id")?.toolName)
+        assertEquals("barista_get_brew_metrics", OfflineCommandBackend.parseIntent("status seduh", "id")?.toolName)
+        assertEquals("barista_list_recipes", OfflineCommandBackend.parseIntent("daftar resep kopi", "id")?.toolName)
+        assertEquals("barista_load_recipe", OfflineCommandBackend.parseIntent("muat resep hoffmann", "id")?.toolName)
+        assertEquals("barista_brew_control", OfflineCommandBackend.parseIntent("mulai seduh", "id")?.toolName)
     }
 }

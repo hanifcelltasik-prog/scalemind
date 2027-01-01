@@ -288,6 +288,7 @@
     <string name="mic_perm_denied">Izin mikrofon ditolak. Anda tetap bisa mengontrol ScaleMind lewat teks.</string>
     <string name="nav_assistant">Asisten</string>
     <string name="nav_cockpit">Kokpit</string>
+    <string name="nav_barista">Barista</string>
     <string name="nav_commerce">Niaga</string>
     <string name="nav_library">Pustaka</string>
     <string name="set_tab_general">Umum</string>

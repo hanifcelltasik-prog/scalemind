@@ -7,6 +7,7 @@ package com.scalemind.core.ai.proactive
 enum class AppCluster {
     ASSISTANT,
     COCKPIT,
+    BARISTA,
     COMMERCE,
     LIBRARY,
 }
@@ -19,6 +20,8 @@ enum class AppCluster {
  * - Critical thermal safety alerts ALWAYS cross every cluster.
  * - [AppCluster.LIBRARY] is a calm reading/archive cluster with no non-critical popups
  *   or telemetry beeps.
+ * - [AppCluster.BARISTA] suppresses non-critical price/container popups and telemetry beeps
+ *   so delicate pour-over and espresso extractions stay uninterrupted.
  * - [AppCluster.ASSISTANT] receives contextual vessel/drift/recipe hints without
  *   spamming auto price popups while doing coffee/recipe/general queries.
  */
@@ -30,6 +33,7 @@ object ClusterEventPolicy {
             AppCluster.COMMERCE -> kind == "PRICE" || kind == "UNKNOWN_ITEM" ||
                 kind == "CONTAINER" || kind == "LEARN_CONTAINER"
             AppCluster.COCKPIT -> kind == "CONTAINER" || kind == "LEARN_CONTAINER" || kind == "DRIFT"
+            AppCluster.BARISTA -> false
             AppCluster.ASSISTANT -> kind == "CONTAINER" || kind == "LEARN_CONTAINER" ||
                 kind == "DRIFT" || kind == "RECIPE"
             AppCluster.LIBRARY -> false
@@ -44,10 +48,11 @@ object ClusterEventPolicy {
         is ProactiveEvent.ObjectPlaced -> cluster == AppCluster.COMMERCE
         is ProactiveEvent.ContainerDetected,
         is ProactiveEvent.ContainerLearnSuggestion,
-        is ProactiveEvent.ObjectRemoved -> cluster != AppCluster.LIBRARY
+        is ProactiveEvent.ObjectRemoved -> cluster != AppCluster.LIBRARY && cluster != AppCluster.BARISTA
         is ProactiveEvent.ZeroDriftWarning -> cluster == AppCluster.COCKPIT || cluster == AppCluster.ASSISTANT
         is ProactiveEvent.RecipeHint -> cluster == AppCluster.ASSISTANT
     }
 
-    fun shouldPlayTelemetryBeep(cluster: AppCluster): Boolean = cluster != AppCluster.LIBRARY
+    fun shouldPlayTelemetryBeep(cluster: AppCluster): Boolean =
+        cluster != AppCluster.LIBRARY && cluster != AppCluster.BARISTA
 }

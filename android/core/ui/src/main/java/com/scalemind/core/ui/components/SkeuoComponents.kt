@@ -539,10 +539,11 @@ fun SkeuoBottomNavBar(
                     strokeWidth = 1.dp.toPx(),
                 )
             }
-            .padding(horizontal = 8.dp),
+            .padding(horizontal = if (items.size >= 5) 4.dp else 8.dp),
         horizontalArrangement = Arrangement.SpaceEvenly,
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        val denseBar = items.size >= 5
         items.forEachIndexed { idx, item ->
             val selected = idx == selectedIndex
             val fg = if (selected) colors.cyanText else colors.labelEngraved
@@ -573,35 +574,43 @@ fun SkeuoBottomNavBar(
                     }
                 }
 
+            val labelStyle = SkeuoTypography.navLabel.copy(
+                fontSize = if (denseBar && compact) 9.sp else if (denseBar) 10.sp else SkeuoTypography.navLabel.fontSize,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                letterSpacing = if (denseBar) 0.sp else SkeuoTypography.navLabel.letterSpacing,
+            )
+
             if (compact) {
                 Row(
-                    modifier = slotModifier,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                    modifier = slotModifier.padding(horizontal = if (denseBar) 2.dp else 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(if (denseBar) 3.dp else 6.dp, Alignment.CenterHorizontally),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(imageVector = item.icon, contentDescription = item.label, tint = fg, modifier = Modifier.size(18.dp))
+                    Icon(imageVector = item.icon, contentDescription = item.label, tint = fg, modifier = Modifier.size(if (denseBar) 16.dp else 18.dp))
                     Text(
                         text = item.label,
-                        style = SkeuoTypography.navLabel.copy(fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium),
+                        style = labelStyle,
                         color = fg,
                         maxLines = 1,
                         softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             } else {
                 Column(
-                    modifier = slotModifier,
+                    modifier = slotModifier.padding(horizontal = if (denseBar) 2.dp else 4.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center,
                 ) {
-                    Icon(imageVector = item.icon, contentDescription = item.label, tint = fg, modifier = Modifier.size(22.dp))
+                    Icon(imageVector = item.icon, contentDescription = item.label, tint = fg, modifier = Modifier.size(if (denseBar) 20.dp else 22.dp))
                     Spacer(Modifier.height(2.dp))
                     Text(
                         text = item.label,
-                        style = SkeuoTypography.navLabel.copy(fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium),
+                        style = labelStyle,
                         color = fg,
                         maxLines = 1,
                         softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }

@@ -1,0 +1,128 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="barista_tab_brew">Brew</string>
+    <string name="barista_tab_recipes">Recipes</string>
+    <string name="barista_tab_history">History</string>
+    <string name="barista_tab_coach">Coach</string>
+
+    <string name="barista_mode_manual">Manual</string>
+    <string name="barista_mode_pour_over">Pour-Over</string>
+    <string name="barista_mode_espresso">Espresso</string>
+
+    <string name="barista_state_idle">Ready</string>
+    <string name="barista_state_dosing">Dosing</string>
+    <string name="barista_state_armed">Armed</string>
+    <string name="barista_state_tare_settling">Taring</string>
+    <string name="barista_state_brewing">Brewing</string>
+    <string name="barista_state_paused">Paused (%1$ds)</string>
+    <string name="barista_state_frozen">Frozen</string>
+    <string name="barista_state_completed">Saved</string>
+
+    <string name="barista_temp_no_probe">No Probe</string>
+    <string name="barista_temp_cool">Cool</string>
+    <string name="barista_temp_optimal">Optimal</string>
+    <string name="barista_temp_hot">Hot</string>
+
+    <string name="barista_label_dose">Dose</string>
+    <string name="barista_label_time">Time</string>
+    <string name="barista_label_flow">Flow</string>
+    <string name="barista_label_live_ratio">Ratio</string>
+    <string name="barista_label_target_ratio">Target</string>
+    <string name="barista_label_stage_gauge">Gauge</string>
+    <string name="barista_label_stage_curve">Curve</string>
+    <string name="barista_label_more">More</string>
+    <string name="barista_label_less">Less</string>
+
+    <string name="barista_btn_tare">Tare</string>
+    <string name="barista_btn_start">Start</string>
+    <string name="barista_btn_pause">Pause</string>
+    <string name="barista_btn_resume">Resume</string>
+    <string name="barista_btn_reset">Reset</string>
+    <string name="barista_btn_finish">Finish</string>
+    <string name="barista_btn_lock_arm">Lock Dose</string>
+    <string name="barista_btn_clear_ghost">Clear Ghost</string>
+    <string name="barista_btn_ask_ai_dialin">Ask AI Dial-In</string>
+    <string name="barista_btn_ask_ai_review">Ask AI Review</string>
+    <string name="barista_btn_clear_recipe">Clear Recipe</string>
+
+    <string name="barista_ghost_badge">Ghost: %1$s</string>
+    <string name="barista_coach_step_format">%1$s | %2$.0fg (%3$ds)</string>
+    <string name="barista_coach_in_zone">IN ZONE</string>
+
+    <string name="barista_unit_g">g</string>
+    <string name="barista_unit_oz">oz</string>
+
+    <string name="barista_recipes_title">Brewing Recipes</string>
+    <string name="barista_recipes_new">New Recipe</string>
+    <string name="barista_recipes_filter_all">All</string>
+    <string name="barista_recipes_filter_fav">Saved</string>
+    <string name="barista_recipes_steps_count">%1$d steps</string>
+    <string name="barista_recipes_load">Load Recipe</string>
+    <string name="barista_recipes_loaded">Loaded</string>
+    <string name="barista_recipes_delete">Delete</string>
+    <string name="barista_recipes_empty">No matching recipes found.</string>
+
+    <string name="barista_builder_title">Create Custom Recipe</string>
+    <string name="barista_builder_name">Recipe Name</string>
+    <string name="barista_builder_dose">Dose (g)</string>
+    <string name="barista_builder_water">Target Water (g)</string>
+    <string name="barista_builder_stage">Stage %1$d</string>
+    <string name="barista_builder_target_g">Target (g)</string>
+    <string name="barista_builder_duration_s">Sec</string>
+    <string name="barista_builder_add_step">Add Stage</string>
+    <string name="barista_builder_save">Save Recipe</string>
+    <string name="barista_builder_cancel">Cancel</string>
+
+    <string name="barista_history_title">Brew History</string>
+    <string name="barista_history_empty">No brew sessions logged yet. Finish a brew to record its curve and tasting notes.</string>
+    <string name="barista_history_scrub_hint">Drag or tap curve to inspect weight, flow, and temperature.</string>
+    <string name="barista_history_use_ghost">Use as Ghost Curve</string>
+    <string name="barista_history_delete">Delete</string>
+    <string name="barista_history_delete_confirm">Sure?</string>
+    <string name="barista_history_export_csv">CSV</string>
+    <string name="barista_history_export_json">JSON</string>
+    <string name="barista_history_export_png">PNG Card</string>
+    <string name="barista_export_failed">Export failed: %1$s</string>
+
+    <string name="barista_sensory_title">Tasting &amp; SCA Score</string>
+    <string name="barista_sensory_bean">Bean / Origin</string>
+    <string name="barista_sensory_roast">Roast Level</string>
+    <string name="barista_sensory_grinder">Grinder Clicks</string>
+    <string name="barista_sensory_overall">Overall Rating: %1$.1f / 5.0</string>
+    <string name="barista_sensory_acidity">Acidity</string>
+    <string name="barista_sensory_sweetness">Sweetness</string>
+    <string name="barista_sensory_body">Body</string>
+    <string name="barista_sensory_bitterness">Bitterness</string>
+    <string name="barista_sensory_clarity">Clarity</string>
+    <string name="barista_sensory_notes">Tasting Notes</string>
+    <string name="barista_sensory_save">Save Session</string>
+    <string name="barista_sensory_discard">Discard</string>
+
+    <string name="barista_flavor_fruity">Fruity</string>
+    <string name="barista_flavor_floral">Floral</string>
+    <string name="barista_flavor_nutty">Nutty</string>
+    <string name="barista_flavor_chocolate">Chocolate</string>
+    <string name="barista_flavor_caramel">Caramel</string>
+    <string name="barista_flavor_spicy">Spicy</string>
+
+    <string name="barista_coach_title">Barista Coach &amp; Audio</string>
+    <string name="barista_coach_audio_title">Stage Beep &amp; Haptics</string>
+    <string name="barista_coach_audio_desc">Short tone and vibration 3s before each stage and when target weight is reached.</string>
+    <string name="barista_coach_tts_title">AI Voice Coach (TTS)</string>
+    <string name="barista_coach_tts_desc">Optional spoken stage callouts in your active app language.</string>
+    <string name="barista_coach_modes_title">Brewing Modes</string>
+    <string name="barista_coach_mode_manual_desc">Direct weight, live flow rate, and manual timer control.</string>
+    <string name="barista_coach_mode_pour_desc">Stabilizes dose (1.5s), auto-starts on sustained pour, auto-pauses when server is lifted (40s timeout).</string>
+    <string name="barista_coach_mode_esp_desc">Auto-tares cup after 1.0s stable, starts on first drip, freezes yield when cup is removed.</string>
+    <string name="barista_coach_hw_title">Scale Connection</string>
+    <string name="barista_coach_connected">Connected</string>
+    <string name="barista_coach_disconnected">Disconnected</string>
+    <string name="barista_coach_open_bt">Manage BT</string>
+    <string name="barista_coach_prompts_title">Quick AI Barista Prompts</string>
+    <string name="barista_coach_prompt_recipe">Suggest a V60 recipe for light roast</string>
+    <string name="barista_coach_prompt_dialin">How do I fix sour espresso extraction?</string>
+    <string name="barista_coach_prompt_review">Analyze my latest brew session</string>
+
+    <string name="barista_cd_toggle_audio">Toggle audio cue</string>
+    <string name="barista_cd_toggle_favorite">Toggle favorite</string>
+</resources>

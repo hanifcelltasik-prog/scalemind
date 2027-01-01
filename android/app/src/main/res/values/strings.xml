@@ -288,6 +288,7 @@
     <string name="mic_perm_denied">Microphone permission denied. You can still command ScaleMind via text.</string>
     <string name="nav_assistant">Assistant</string>
     <string name="nav_cockpit">Cockpit</string>
+    <string name="nav_barista">Barista</string>
     <string name="nav_commerce">Commerce</string>
     <string name="nav_library">Library</string>
     <string name="set_tab_general">General</string>

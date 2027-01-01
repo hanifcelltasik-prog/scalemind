@@ -146,6 +146,7 @@ import com.scalemind.feature.assistant.AssistantScreen
 import com.scalemind.feature.assistant.FloatingAgentMiniDock
 import com.scalemind.feature.assistant.PttHudPhase
 import com.scalemind.core.ui.haptics.HapticClickEngine
+import com.scalemind.feature.barista.ui.BaristaScreen
 import com.scalemind.feature.cockpit.CockpitScreen
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -154,11 +155,12 @@ import kotlinx.coroutines.launch
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicReference
 
-private enum class MainTab { ASSISTANT, COCKPIT, COMMERCE, LIBRARY }
+private enum class MainTab { ASSISTANT, COCKPIT, BARISTA, COMMERCE, LIBRARY }
 
 private fun MainTab.toCluster(): AppCluster = when (this) {
     MainTab.ASSISTANT -> AppCluster.ASSISTANT
     MainTab.COCKPIT -> AppCluster.COCKPIT
+    MainTab.BARISTA -> AppCluster.BARISTA
     MainTab.COMMERCE -> AppCluster.COMMERCE
     MainTab.LIBRARY -> AppCluster.LIBRARY
 }
@@ -1034,6 +1036,7 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
                     app.proactiveEngine.activeItemHint = hint
                 },
                 recipeRunner = app.recipeRunner,
+                baristaController = app.baristaController,
                 onRecipeChanged = {
                     scope.launch(Dispatchers.IO) { app.persistActiveRecipeSession() }
                 },
@@ -1083,6 +1086,7 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
                     val target = when (rawTab.trim().uppercase(Locale.US)) {
                         "ASSISTANT", "ASISTEN", "CHAT" -> MainTab.ASSISTANT
                         "COCKPIT", "KOKPIT", "SCALE", "TIMBANGAN" -> MainTab.COCKPIT
+                        "BARISTA", "BREW", "KOPI", "COFFEE", "TIMEMORE", "V60", "ESPRESSO", "SEDUH" -> MainTab.BARISTA
                         "COMMERCE", "NIAGA", "POS", "HARGA" -> MainTab.COMMERCE
                         "LIBRARY", "PUSTAKA", "NOTES", "CATATAN" -> MainTab.LIBRARY
                         else -> null
@@ -1140,9 +1144,12 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
                     ),
                 )
                 val now = System.currentTimeMillis()
+                // Always feed live 20 Hz frames into BaristaBrewController so brewing persists across tabs.
+                app.baristaController.onTelemetry(frame)
+                val brewActive = app.baristaController.state.value.isBrewActive
                 val cluster = currentActiveTab.toCluster()
-                // Smart laboratory audio beep state machine (isolated from calm Library reading tab)
-                if (ClusterEventPolicy.shouldPlayTelemetryBeep(cluster)) {
+                // Smart laboratory audio beep state machine (isolated from calm Library/Barista tabs & active brews)
+                if (!brewActive && ClusterEventPolicy.shouldPlayTelemetryBeep(cluster)) {
                     app.beepEngine.onFrame(
                         weightGrams = frame.weightGrams,
                         isStable = frame.isStable,
@@ -1417,6 +1424,7 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
         val navItems = listOf(
             BottomNavItem("assistant", stringResource(R.string.nav_assistant), SkeuoIcons.Assistant),
             BottomNavItem("cockpit", stringResource(R.string.nav_cockpit), SkeuoIcons.Gauge),
+            BottomNavItem("barista", stringResource(R.string.nav_barista), SkeuoIcons.CoffeeCup),
             BottomNavItem("commerce", stringResource(R.string.nav_commerce), SkeuoIcons.Store),
             BottomNavItem("library", stringResource(R.string.nav_library), SkeuoIcons.Library),
         )
@@ -2064,6 +2072,18 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
                             )
                         }
                     }
+
+                    MainTab.BARISTA -> BaristaScreen(
+                        controller = app.baristaController,
+                        database = app.database,
+                        isConnected = isConnected,
+                        onOpenBluetoothManager = { showBt = true },
+                        onAskAiPrompt = { prompt ->
+                            activeTab = MainTab.ASSISTANT
+                            app.agentController.sendText(prompt)
+                        },
+                        modifier = Modifier.fillMaxSize(),
+                    )
 
                     MainTab.COMMERCE -> CommerceScreen(
                         isScaleConnected = isConnected,

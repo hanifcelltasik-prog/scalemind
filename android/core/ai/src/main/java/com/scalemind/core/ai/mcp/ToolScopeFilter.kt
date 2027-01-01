@@ -58,6 +58,19 @@ object ToolScopeFilter {
         "measurement_log_save",
     )
 
+    private val BARISTA_TOOLS = setOf(
+        "barista_get_brew_metrics",
+        "barista_set_mode",
+        "barista_configure_brew",
+        "barista_brew_control",
+        "barista_list_recipes",
+        "barista_load_recipe",
+        "barista_save_recipe",
+        "barista_get_recent_sessions",
+        "barista_save_session_note",
+        "barista_delete_session",
+    )
+
     private val FORMULA_TOOLS = setOf(
         "maker_get_thermal_risk",
         "maker_calc_resin_ratio",
@@ -116,6 +129,11 @@ object ToolScopeFilter {
         "history", "simpan", "save", "memo", "rekap", "rangkum", "arsip", "pustaka", "edit",
     )
     private val MEMORY_KEYWORDS = listOf("ingat", "memori", "memory", "remember", "lupa", "forget", "pola", "pattern", "kebiasaan", "habit")
+    private val BARISTA_KEYWORDS = listOf(
+        "barista", "kopi", "coffee", "v60", "espresso", "pour over", "pourover", "seduh",
+        "bloom", "brew", "timemore", "kalita", "aeropress", "origami", "kasuya", "hoffmann",
+        "grinder", "dial in", "ekstraksi", "extraction", "tasting", "roast", "sca",
+    )
     private val FORMULA_KEYWORDS = listOf(
         "resin", "epoxy", "rasio", "ratio", "roti", "tepung", "flour", "baker", "resep adonan",
         "suhu", "temp", "panas", "thermal", "exotherm", "°c", "kopi", "coffee", "barista",
@@ -157,6 +175,11 @@ object ToolScopeFilter {
                         allowed.addAll(FORMULA_TOOLS)
                         allowed.add("measurement_log_save")
                     }
+                    "BARISTA" -> {
+                        allowed.addAll(BARISTA_TOOLS)
+                        allowed.add("maker_get_thermal_risk")
+                        allowed.add("app_navigate")
+                    }
                     else -> {
                         allowed.addAll(ASSISTANT_CORE_TOOLS)
                     }
@@ -181,6 +204,7 @@ object ToolScopeFilter {
                         allowed.addAll(listOf("memory_save", "memory_list", "memory_delete", "pattern_get_summary"))
                     }
                     if (FORMULA_KEYWORDS.any { q.contains(it) }) allowed.addAll(FORMULA_TOOLS)
+                    if (BARISTA_KEYWORDS.any { q.contains(it) }) allowed.addAll(BARISTA_TOOLS)
                     if (RECIPE_KEYWORDS.any { q.contains(it) }) {
                         allowed.addAll(RECIPE_TOOLS)
                         allowed.addAll(listOf("note_save", "note_get", "note_list"))

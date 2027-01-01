@@ -9,6 +9,8 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 import com.scalemind.core.data.dao.AgentMemoryDao
 import com.scalemind.core.data.dao.AgentMessageDao
 import com.scalemind.core.data.dao.AgentNoteDao
+import com.scalemind.core.data.dao.BaristaRecipeDao
+import com.scalemind.core.data.dao.BaristaSessionDao
 import com.scalemind.core.data.dao.ContainerProfileDao
 import com.scalemind.core.data.dao.ItemPriceDao
 import com.scalemind.core.data.dao.MeasurementLogDao
@@ -19,6 +21,10 @@ import com.scalemind.core.data.dao.ScalePatternDao
 import com.scalemind.core.data.entity.AgentMemoryEntity
 import com.scalemind.core.data.entity.AgentMessageEntity
 import com.scalemind.core.data.entity.AgentNoteEntity
+import com.scalemind.core.data.entity.BaristaRecipeEntity
+import com.scalemind.core.data.entity.BaristaRecipeStepEntity
+import com.scalemind.core.data.entity.BaristaSessionEntity
+import com.scalemind.core.data.entity.BaristaTelemetryPointEntity
 import com.scalemind.core.data.entity.ContainerProfileEntity
 import com.scalemind.core.data.entity.ItemPriceEntity
 import com.scalemind.core.data.entity.MeasurementLogEntity
@@ -26,6 +32,7 @@ import com.scalemind.core.data.entity.OfflineTrainingExampleEntity
 import com.scalemind.core.data.entity.PresetSkillEntity
 import com.scalemind.core.data.entity.RecipeSessionStateEntity
 import com.scalemind.core.data.entity.ScalePatternEntity
+import com.scalemind.core.data.seed.BaristaRecipeSeeder
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -43,8 +50,12 @@ import kotlinx.coroutines.launch
         ContainerProfileEntity::class,
         OfflineTrainingExampleEntity::class,
         RecipeSessionStateEntity::class,
+        BaristaRecipeEntity::class,
+        BaristaRecipeStepEntity::class,
+        BaristaSessionEntity::class,
+        BaristaTelemetryPointEntity::class,
     ],
-    version = 4,
+    version = 5,
     exportSchema = true,
 )
 abstract class ScaleMindDatabase : RoomDatabase() {
@@ -58,6 +69,8 @@ abstract class ScaleMindDatabase : RoomDatabase() {
     abstract fun containerProfileDao(): ContainerProfileDao
     abstract fun offlineTrainingDao(): OfflineTrainingDao
     abstract fun recipeSessionDao(): RecipeSessionDao
+    abstract fun baristaRecipeDao(): BaristaRecipeDao
+    abstract fun baristaSessionDao(): BaristaSessionDao
 
     companion object {
         @Volatile
@@ -209,6 +222,99 @@ abstract class ScaleMindDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_4_5: Migration = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `barista_recipes` (
+                        `id` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `author` TEXT NOT NULL,
+                        `method` TEXT NOT NULL,
+                        `coffeeWeightGrams` REAL NOT NULL,
+                        `targetWaterGrams` REAL NOT NULL,
+                        `targetRatio` REAL NOT NULL,
+                        `targetTimeSeconds` INTEGER NOT NULL,
+                        `grinderModel` TEXT,
+                        `grinderClicks` REAL,
+                        `waterTempCelsius` REAL,
+                        `isFavorite` INTEGER NOT NULL,
+                        `isBuiltIn` INTEGER NOT NULL,
+                        `createdAtMs` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent(),
+                )
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `barista_recipe_steps` (
+                        `id` TEXT NOT NULL,
+                        `recipeId` TEXT NOT NULL,
+                        `stepOrder` INTEGER NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `targetCumulativeGrams` REAL NOT NULL,
+                        `startTimeSeconds` INTEGER NOT NULL,
+                        `durationSeconds` INTEGER NOT NULL,
+                        `instruction` TEXT NOT NULL,
+                        PRIMARY KEY(`id`),
+                        FOREIGN KEY(`recipeId`) REFERENCES `barista_recipes`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_barista_recipe_steps_recipeId` ON `barista_recipe_steps` (`recipeId`)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `barista_brew_sessions` (
+                        `id` TEXT NOT NULL,
+                        `recipeId` TEXT,
+                        `brewMode` TEXT NOT NULL,
+                        `beanName` TEXT NOT NULL,
+                        `beanOrigin` TEXT,
+                        `beanRoastLevel` TEXT,
+                        `grinderModel` TEXT,
+                        `grinderClicks` REAL,
+                        `waterTempCelsius` REAL,
+                        `actualCoffeeGrams` REAL NOT NULL,
+                        `actualWaterGrams` REAL NOT NULL,
+                        `durationSeconds` INTEGER NOT NULL,
+                        `peakFlowGs` REAL NOT NULL,
+                        `finalRatio` REAL NOT NULL,
+                        `overallRating` REAL NOT NULL,
+                        `ratingAcidity` REAL NOT NULL,
+                        `ratingSweetness` REAL NOT NULL,
+                        `ratingBody` REAL NOT NULL,
+                        `ratingBitterness` REAL NOT NULL,
+                        `ratingClarity` REAL NOT NULL,
+                        `flavorTagsJson` TEXT NOT NULL,
+                        `tastingNotes` TEXT NOT NULL,
+                        `brewedAtMs` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`),
+                        FOREIGN KEY(`recipeId`) REFERENCES `barista_recipes`(`id`) ON UPDATE NO ACTION ON DELETE SET NULL
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_barista_brew_sessions_brewedAtMs` ON `barista_brew_sessions` (`brewedAtMs`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_barista_brew_sessions_recipeId` ON `barista_brew_sessions` (`recipeId`)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `barista_telemetry_points` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `sessionId` TEXT NOT NULL,
+                        `timestampMs` INTEGER NOT NULL,
+                        `weightGrams` REAL NOT NULL,
+                        `flowRateGs` REAL NOT NULL,
+                        `temperatureCelsius` REAL,
+                        FOREIGN KEY(`sessionId`) REFERENCES `barista_brew_sessions`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_barista_telemetry_points_sessionId_timestampMs` ON `barista_telemetry_points` (`sessionId`, `timestampMs`)")
+            }
+        }
+
         fun getInstance(context: Context): ScaleMindDatabase =
             INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -216,7 +322,7 @@ abstract class ScaleMindDatabase : RoomDatabase() {
                     ScaleMindDatabase::class.java,
                     "scalemind_ai.db",
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                     .build()
                     .also { db ->
                         INSTANCE = db
@@ -258,6 +364,7 @@ abstract class ScaleMindDatabase : RoomDatabase() {
                         ),
                     )
                 }
+                BaristaRecipeSeeder.ensureSeeded(db.baristaRecipeDao())
             }
         }
     }

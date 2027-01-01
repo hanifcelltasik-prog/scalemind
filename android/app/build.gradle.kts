@@ -97,6 +97,7 @@ dependencies {
     implementation(project(":core:data"))
     implementation(project(":feature:assistant"))
     implementation(project(":feature:cockpit"))
+    implementation(project(":feature:barista"))
 
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.appcompat)

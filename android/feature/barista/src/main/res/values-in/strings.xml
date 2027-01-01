@@ -1,0 +1,128 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="barista_tab_brew">Seduh</string>
+    <string name="barista_tab_recipes">Resep</string>
+    <string name="barista_tab_history">Riwayat</string>
+    <string name="barista_tab_coach">Pelatih</string>
+
+    <string name="barista_mode_manual">Manual</string>
+    <string name="barista_mode_pour_over">Pour-Over</string>
+    <string name="barista_mode_espresso">Espresso</string>
+
+    <string name="barista_state_idle">Siap</string>
+    <string name="barista_state_dosing">Takar</string>
+    <string name="barista_state_armed">Siaga</string>
+    <string name="barista_state_tare_settling">Tare</string>
+    <string name="barista_state_brewing">Seduh</string>
+    <string name="barista_state_paused">Jeda (%1$dd)</string>
+    <string name="barista_state_frozen">Beku</string>
+    <string name="barista_state_completed">Tersimpan</string>
+
+    <string name="barista_temp_no_probe">Tanpa Probe</string>
+    <string name="barista_temp_cool">Kurang Panas</string>
+    <string name="barista_temp_optimal">Optimal</string>
+    <string name="barista_temp_hot">Terlalu Panas</string>
+
+    <string name="barista_label_dose">Dosis</string>
+    <string name="barista_label_time">Waktu</string>
+    <string name="barista_label_flow">Laju</string>
+    <string name="barista_label_live_ratio">Rasio</string>
+    <string name="barista_label_target_ratio">Target</string>
+    <string name="barista_label_stage_gauge">Gauge</string>
+    <string name="barista_label_stage_curve">Kurva</string>
+    <string name="barista_label_more">Opsi</string>
+    <string name="barista_label_less">Tutup</string>
+
+    <string name="barista_btn_tare">Tare</string>
+    <string name="barista_btn_start">Mulai</string>
+    <string name="barista_btn_pause">Jeda</string>
+    <string name="barista_btn_resume">Lanjut</string>
+    <string name="barista_btn_reset">Reset</string>
+    <string name="barista_btn_finish">Selesai</string>
+    <string name="barista_btn_lock_arm">Kunci Dosis</string>
+    <string name="barista_btn_clear_ghost">Hapus Ghost</string>
+    <string name="barista_btn_ask_ai_dialin">Tanya AI Dial-In</string>
+    <string name="barista_btn_ask_ai_review">Evaluasi AI</string>
+    <string name="barista_btn_clear_recipe">Lepas Resep</string>
+
+    <string name="barista_ghost_badge">Ghost: %1$s</string>
+    <string name="barista_coach_step_format">%1$s | %2$.0fg (%3$dd)</string>
+    <string name="barista_coach_in_zone">PAS</string>
+
+    <string name="barista_unit_g">g</string>
+    <string name="barista_unit_oz">oz</string>
+
+    <string name="barista_recipes_title">Resep Seduh</string>
+    <string name="barista_recipes_new">Resep Baru</string>
+    <string name="barista_recipes_filter_all">Semua</string>
+    <string name="barista_recipes_filter_fav">Favorit</string>
+    <string name="barista_recipes_steps_count">%1$d tahap</string>
+    <string name="barista_recipes_load">Muat Resep</string>
+    <string name="barista_recipes_loaded">Aktif</string>
+    <string name="barista_recipes_delete">Hapus</string>
+    <string name="barista_recipes_empty">Belum ada resep yang cocok.</string>
+
+    <string name="barista_builder_title">Buat Resep Kustom</string>
+    <string name="barista_builder_name">Nama Resep</string>
+    <string name="barista_builder_dose">Dosis (g)</string>
+    <string name="barista_builder_water">Target Air (g)</string>
+    <string name="barista_builder_stage">Tahap %1$d</string>
+    <string name="barista_builder_target_g">Target (g)</string>
+    <string name="barista_builder_duration_s">Detik</string>
+    <string name="barista_builder_add_step">Tambah Tahap</string>
+    <string name="barista_builder_save">Simpan Resep</string>
+    <string name="barista_builder_cancel">Batal</string>
+
+    <string name="barista_history_title">Riwayat Seduh</string>
+    <string name="barista_history_empty">Belum ada sesi seduh tersimpan. Selesaikan seduhan untuk merekam kurva dan catatan rasa.</string>
+    <string name="barista_history_scrub_hint">Geser atau ketuk kurva untuk memeriksa berat, laju alir, dan suhu.</string>
+    <string name="barista_history_use_ghost">Pakai sbg Ghost</string>
+    <string name="barista_history_delete">Hapus</string>
+    <string name="barista_history_delete_confirm">Yakin?</string>
+    <string name="barista_history_export_csv">CSV</string>
+    <string name="barista_history_export_json">JSON</string>
+    <string name="barista_history_export_png">Kartu PNG</string>
+    <string name="barista_export_failed">Gagal ekspor: %1$s</string>
+
+    <string name="barista_sensory_title">Catatan Rasa &amp; Skor SCA</string>
+    <string name="barista_sensory_bean">Biji / Origin</string>
+    <string name="barista_sensory_roast">Level Sangrai</string>
+    <string name="barista_sensory_grinder">Klik Grinder</string>
+    <string name="barista_sensory_overall">Skor Total: %1$.1f / 5.0</string>
+    <string name="barista_sensory_acidity">Acidity</string>
+    <string name="barista_sensory_sweetness">Sweetness</string>
+    <string name="barista_sensory_body">Body</string>
+    <string name="barista_sensory_bitterness">Bitterness</string>
+    <string name="barista_sensory_clarity">Clarity</string>
+    <string name="barista_sensory_notes">Catatan Rasa</string>
+    <string name="barista_sensory_save">Simpan Sesi</string>
+    <string name="barista_sensory_discard">Buang</string>
+
+    <string name="barista_flavor_fruity">Fruity</string>
+    <string name="barista_flavor_floral">Floral</string>
+    <string name="barista_flavor_nutty">Nutty</string>
+    <string name="barista_flavor_chocolate">Chocolate</string>
+    <string name="barista_flavor_caramel">Caramel</string>
+    <string name="barista_flavor_spicy">Spicy</string>
+
+    <string name="barista_coach_title">Pelatih Barista &amp; Audio</string>
+    <string name="barista_coach_audio_title">Beep Tahap &amp; Haptik</string>
+    <string name="barista_coach_audio_desc">Nada pendek dan getar 3 detik sebelum pergantian tahap dan saat target berat tercapai.</string>
+    <string name="barista_coach_tts_title">Suara Pelatih AI (TTS)</string>
+    <string name="barista_coach_tts_desc">Pengumuman tahap seduh secara opsional sesuai bahasa aplikasi.</string>
+    <string name="barista_coach_modes_title">Mode Seduh</string>
+    <string name="barista_coach_mode_manual_desc">Kontrol bobot langsung, laju alir real-time, dan timer manual.</string>
+    <string name="barista_coach_mode_pour_desc">Menstabilkan dosis (1.5d), mulai otomatis saat tuangan konsisten, jeda otomatis saat server diangkat (batas 40d).</string>
+    <string name="barista_coach_mode_esp_desc">Auto-tare cangkir setelah stabil 1.0d, mulai saat tetes pertama, bekukan hasil saat cangkir diangkat.</string>
+    <string name="barista_coach_hw_title">Koneksi Timbangan</string>
+    <string name="barista_coach_connected">Terhubung</string>
+    <string name="barista_coach_disconnected">Terputus</string>
+    <string name="barista_coach_open_bt">Kelola BT</string>
+    <string name="barista_coach_prompts_title">Pintasan AI Barista</string>
+    <string name="barista_coach_prompt_recipe">Sarankan resep V60 untuk light roast</string>
+    <string name="barista_coach_prompt_dialin">Bagaimana memperbaiki espresso yang terlalu asam?</string>
+    <string name="barista_coach_prompt_review">Analisis sesi seduhan kopi terakhir saya</string>
+
+    <string name="barista_cd_toggle_audio">Ubah audio cue</string>
+    <string name="barista_cd_toggle_favorite">Ubah favorit</string>
+</resources>
