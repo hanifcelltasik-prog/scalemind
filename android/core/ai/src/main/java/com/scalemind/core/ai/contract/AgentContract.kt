@@ -146,6 +146,18 @@ data class ConnectionTestResult(
     val selectedModelFound: Boolean? = null,
 )
 
+enum class LiveVisionStreamMode {
+    ON_DEMAND,
+    AUTO_WEIGHT,
+    CONTINUOUS_1FPS,
+    ;
+
+    companion object {
+        fun fromName(raw: String?): LiveVisionStreamMode =
+            entries.firstOrNull { it.name.equals(raw?.trim(), ignoreCase = true) } ?: ON_DEMAND
+    }
+}
+
 data class LiveSessionDiagnostics(
     val isConnected: Boolean = false,
     val backendType: AgentBackendType = AgentBackendType.OFFLINE_LOCAL,
@@ -163,6 +175,11 @@ data class LiveSessionDiagnostics(
     val goAwayTimeLeft: String? = null,
     val lastErrorKind: AgentErrorKind = AgentErrorKind.NONE,
     val lastErrorHint: String? = null,
+    val liveVisionMode: String = LiveVisionStreamMode.ON_DEMAND.name,
+    val videoFramesSent: Int = 0,
+    val lastVideoFrameBytes: Int = 0,
+    val lastVideoFrameAtMs: Long = 0L,
+    val videoFramesSkipped: Int = 0,
 )
 
 enum class ListenMode(val wireName: String) {
@@ -255,6 +272,7 @@ data class AgentConfig(
     val systemPrompt: String = "",
     val memoryContext: String = "",
     val visionEnabled: Boolean = false,
+    val liveVisionMode: LiveVisionStreamMode = LiveVisionStreamMode.ON_DEMAND,
     val bargeInEnabled: Boolean = true,
     val voiceInteractionMode: VoiceInteractionMode = VoiceInteractionMode.LIVE_DUPLEX,
     val bargeInSensitivity: BargeInSensitivity = BargeInSensitivity.MEDIUM,
@@ -310,6 +328,14 @@ interface AgentBackend {
         attachments: List<ImageAttachment> = emptyList(),
     ) = sendTextMessage(text)
     suspend fun sendImageJpegFrame(jpegBytes: ByteArray, mimeType: String = "image/jpeg") {}
+    suspend fun sendImageJpegFrameChecked(
+        jpegBytes: ByteArray,
+        mimeType: String = "image/jpeg",
+        forceImmediate: Boolean = false,
+    ): Boolean {
+        sendImageJpegFrame(jpegBytes, mimeType)
+        return false
+    }
     suspend fun injectSystemContext(contextNote: String)
     suspend fun sendToolResult(callId: String, toolName: String, resultJson: String)
     suspend fun abort(reason: String)

@@ -19,7 +19,10 @@ import com.scalemind.core.scalelink.protocol.ScaleProtocolCodec
 import com.scalemind.core.scalelink.transport.ScaleTransportManager
 import com.scalemind.core.ui.i18n.MassUnit
 import com.scalemind.core.ui.i18n.ScaleFormatting
+import com.scalemind.core.vision.SnapshotProfile
 import com.scalemind.core.vision.VisionRuntimeCoordinator
+import com.scalemind.core.vision.contract.NormalizedBox
+import com.scalemind.core.vision.training.FrameQualityIssue
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -75,6 +78,7 @@ object SmartScaleToolAdapters {
         onCommerceCartCheckout: (suspend () -> Int)? = null,
         onNavigateTab: ((String) -> Boolean)? = null,
         visionCoordinatorProvider: (() -> VisionRuntimeCoordinator?) = { null },
+        onSendLiveFrame: (suspend (jpegBytes: ByteArray, mimeType: String) -> Boolean)? = null,
     ): List<AgentTool> = listOf(
         object : AgentTool {
             override val name = "scale_get_status"
@@ -1265,8 +1269,8 @@ object SmartScaleToolAdapters {
         },
         object : AgentTool {
             override val name = "vision_capture_snapshot"
-            override val description = "Capture a fresh compressed camera snapshot when Vision is enabled (optionally cropped to the top detected object)."
-            override val parametersJsonSchema = "{\"type\":\"OBJECT\",\"properties\":{\"crop_top_object\":{\"type\":\"BOOLEAN\",\"description\":\"Crop tightly around top detected object.\"}}}"
+            override val description = "Capture a fresh camera frame and deliver it directly to the live vision stream (use detail_level='high' for small text, labels, or detailed inspection)."
+            override val parametersJsonSchema = "{\"type\":\"OBJECT\",\"properties\":{\"crop_top_object\":{\"type\":\"BOOLEAN\",\"description\":\"Crop tightly around top detected object when local detector is active.\"},\"detail_level\":{\"type\":\"STRING\",\"description\":\"'standard' (512px fast) or 'high' (960px sharp for labels/text).\"},\"region\":{\"type\":\"STRING\",\"description\":\"'full' (default) or 'center' (focused center crop for small items).\"}}}"
             override val safetyLevel = ToolSafetyLevel.READ
             override suspend fun execute(argsJson: String): String {
                 val coord = visionCoordinatorProvider()
@@ -1277,24 +1281,85 @@ object SmartScaleToolAdapters {
                         .toString()
                 val args = runCatching { JSONObject(argsJson) }.getOrNull() ?: JSONObject()
                 val cropTop = args.optBoolean("crop_top_object", false)
-                val snap = coord.captureFreshSnapshot(cropTopObject = cropTop)
+                val detailLevel = args.optString("detail_level", "high").trim().lowercase()
+                val region = args.optString("region", "full").trim().lowercase()
+                val profile = if (detailLevel == "standard") {
+                    SnapshotProfile.LIVE_STREAM
+                } else {
+                    SnapshotProfile.INSPECT_HD
+                }
+                val customBox = if (region == "center") {
+                    NormalizedBox(0.22f, 0.22f, 0.78f, 0.78f)
+                } else {
+                    null
+                }
+                val captured = coord.captureFreshSnapshotWithEmbedding(
+                    cropTopObject = cropTop && customBox == null,
+                    extractEmbedding = false,
+                    customBox = customBox,
+                    profile = profile,
+                    includeQualityCheck = true,
+                    timeoutMs = 2_500L,
+                )
+                val snap = captured.snapshot
                     ?: return JSONObject()
                         .put("ok", false)
                         .put("captured", false)
+                        .put("frame_delivered_to_live", false)
                         .put("error", "NO_FRAME_AVAILABLE")
                         .toString()
-                val det = coord.latestDetection.value
-                val labels = JSONArray()
-                det?.objects?.take(5)?.forEach { labels.put("${it.label}(${round2(it.confidence)})") }
-                return JSONObject()
+
+                val delivered = if (onSendLiveFrame != null) {
+                    runCatching { onSendLiveFrame(snap.jpegBytes, snap.mimeType) }.getOrDefault(false)
+                } else {
+                    false
+                }
+                val scaleSnap = snapshotProvider()
+                val res = JSONObject()
                     .put("ok", true)
                     .put("captured", true)
+                    .put("frame_delivered_to_live", delivered)
+                    .put("detail_level", if (detailLevel == "standard") "standard" else "high")
+                    .put("region", if (region == "center") "center" else "full")
                     .put("width", snap.width)
                     .put("height", snap.height)
                     .put("byte_size", snap.jpegBytes.size)
                     .put("cropped", snap.croppedToTopObject)
-                    .put("local_objects", labels)
-                    .toString()
+                    .put("scale_connected", scaleSnap.connected)
+                    .put("scale_weight_g", round2(scaleSnap.weightGrams))
+                    .put("scale_stable", scaleSnap.isStable)
+                if (scaleSnap.tempCelsius != null) {
+                    res.put("scale_temp_c", round1(scaleSnap.tempCelsius))
+                }
+                captured.quality?.let { q ->
+                    val dark = q.issue == FrameQualityIssue.TOO_DARK
+                    val over = q.issue == FrameQualityIssue.OVEREXPOSED
+                    val blurry = q.issue == FrameQualityIssue.BLURRY
+                    res.put("lighting_ok", !dark && !over)
+                    res.put("sharp_ok", !blurry)
+                    res.put("quality_issue", q.issue.name)
+                    when (q.issue) {
+                        FrameQualityIssue.TOO_DARK -> res.put("quality_warning", "Image is dark; ask user for more light.")
+                        FrameQualityIssue.OVEREXPOSED -> res.put("quality_warning", "Image is overexposed; ask user to reduce glare.")
+                        FrameQualityIssue.BLURRY -> res.put("quality_warning", "Image is blurry; ask user to hold steady.")
+                        FrameQualityIssue.NONE -> Unit
+                    }
+                }
+                if (!coord.isBypassingLocalInference) {
+                    val det = coord.latestDetection.value
+                    val labels = JSONArray()
+                    det?.objects?.take(5)?.forEach { labels.put("${it.label}(${round2(it.confidence)})") }
+                    res.put("local_objects", labels)
+                }
+                res.put(
+                    "hint",
+                    if (delivered) {
+                        "Fresh JPEG frame was delivered directly to the Gemini Live video stream. Inspect the visual frame directly and combine with scale_weight_g."
+                    } else {
+                        "Snapshot captured locally; no active Gemini Live stream accepted the frame."
+                    },
+                )
+                return res.toString()
             }
         },
     )

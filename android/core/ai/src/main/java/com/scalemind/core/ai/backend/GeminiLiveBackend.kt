@@ -75,6 +75,8 @@ class GeminiLiveBackend(
     @Volatile
     private var pendingTextAfterSetup: String? = null
     @Volatile
+    private var pendingImageAfterSetup: Pair<ByteArray, String>? = null
+    @Volatile
     private var isDisconnecting = false
 
     private val isSetupComplete = AtomicBoolean(false)
@@ -89,6 +91,11 @@ class GeminiLiveBackend(
     @Volatile private var activeToolCount = 0
     @Volatile private var goAwayTimeLeft: String? = null
     @Volatile private var credentialMode = "AI_STUDIO_KEY"
+    @Volatile private var videoFramesSent = 0
+    @Volatile private var lastVideoFrameBytes = 0
+    @Volatile private var lastVideoFrameAtMs = 0L
+    @Volatile private var videoFramesSkipped = 0
+    @Volatile private var liveVisionModeName = com.scalemind.core.ai.contract.LiveVisionStreamMode.ON_DEMAND.name
 
     override suspend fun connect(config: AgentConfig, tools: List<AgentTool>) {
         disconnect()
@@ -103,12 +110,18 @@ class GeminiLiveBackend(
         isSetupComplete.set(false)
         hasSentTurnAudio = false
         pendingTextAfterSetup = null
+        pendingImageAfterSetup = null
         connectedAtMs = 0L
         lastActivityAtMs = 0L
         pendingTurnStartMs = 0L
         lastLatencyMs = 0L
         turnCount = 0
         toolCallCount = 0
+        videoFramesSent = 0
+        lastVideoFrameBytes = 0
+        lastVideoFrameAtMs = 0L
+        videoFramesSkipped = 0
+        liveVisionModeName = config.liveVisionMode.name
         goAwayTimeLeft = null
         credentialMode = if (useEphemeral) "EPHEMERAL" else "AI_STUDIO_KEY"
         activeConfig = config
@@ -274,6 +287,11 @@ class GeminiLiveBackend(
             emitDiagnostics(connected = true)
             _events.tryEmit(AgentEvent.StateChanged(AgentState.IDLE))
             _events.tryEmit(AgentEvent.EmotionChanged(AgentEmotion.HAPPY))
+            val queuedImg = pendingImageAfterSetup
+            pendingImageAfterSetup = null
+            if (queuedImg != null) {
+                sendVideoFrameInternal(queuedImg.first, queuedImg.second, forceImmediate = true)
+            }
             val queued = pendingTextAfterSetup
             pendingTextAfterSetup = null
             if (!queued.isNullOrBlank()) {
@@ -446,10 +464,43 @@ class GeminiLiveBackend(
     }
 
     override suspend fun sendImageJpegFrame(jpegBytes: ByteArray, mimeType: String) {
-        val cfg = activeConfig ?: return
-        if (!cfg.visionEnabled) return
-        val ws = webSocket ?: return
-        if (!isSetupComplete.get() || jpegBytes.isEmpty()) return
+        sendImageJpegFrameChecked(jpegBytes, mimeType, forceImmediate = false)
+    }
+
+    override suspend fun sendImageJpegFrameChecked(
+        jpegBytes: ByteArray,
+        mimeType: String,
+        forceImmediate: Boolean,
+    ): Boolean {
+        val cfg = activeConfig ?: return false
+        if (!cfg.visionEnabled || jpegBytes.isEmpty()) return false
+        if (jpegBytes.size > MAX_LIVE_JPEG_BYTES) {
+            videoFramesSkipped++
+            logger("Dropped oversized video frame (${jpegBytes.size} bytes > $MAX_LIVE_JPEG_BYTES)")
+            emitDiagnostics(connected = isSetupComplete.get())
+            return false
+        }
+        if (!isSetupComplete.get() || webSocket == null) {
+            // Queue the latest frame so it is sent BEFORE pendingTextAfterSetup on setupComplete.
+            pendingImageAfterSetup = jpegBytes.copyOf() to mimeType
+            logger("Queued video frame (${jpegBytes.size} bytes) until setupComplete")
+            return false
+        }
+        return sendVideoFrameInternal(jpegBytes, mimeType, forceImmediate)
+    }
+
+    private fun sendVideoFrameInternal(
+        jpegBytes: ByteArray,
+        mimeType: String,
+        forceImmediate: Boolean,
+    ): Boolean {
+        val ws = webSocket ?: return false
+        if (!isSetupComplete.get() || jpegBytes.isEmpty()) return false
+        val now = System.currentTimeMillis()
+        if (!forceImmediate && lastVideoFrameAtMs > 0L && (now - lastVideoFrameAtMs) < MIN_VIDEO_INTERVAL_MS) {
+            videoFramesSkipped++
+            return false
+        }
         val b64 = base64Encoder(jpegBytes)
         val payload = JSONObject()
             .put(
@@ -462,7 +513,23 @@ class GeminiLiveBackend(
                 ),
             )
             .toString()
-        ws.send(payload)
+        val sent = ws.send(payload)
+        if (sent) {
+            videoFramesSent++
+            lastVideoFrameBytes = jpegBytes.size
+            lastVideoFrameAtMs = now
+            lastActivityAtMs = now
+            logger("Sent realtimeInput.video frame #$videoFramesSent (${jpegBytes.size} bytes, force=$forceImmediate)")
+            emitDiagnostics(connected = true)
+        } else {
+            videoFramesSkipped++
+        }
+        return sent
+    }
+
+    fun updateLiveVisionModeLabel(modeName: String) {
+        liveVisionModeName = modeName
+        emitDiagnostics(connected = isSetupComplete.get())
     }
 
     override suspend fun sendTextMessage(text: String) {
@@ -562,6 +629,7 @@ class GeminiLiveBackend(
         isSpeaking = false
         hasSentTurnAudio = false
         pendingTextAfterSetup = null
+        pendingImageAfterSetup = null
         val old = webSocket
         webSocket = null
         old?.close(1000, "Client disconnect")
@@ -599,6 +667,11 @@ class GeminiLiveBackend(
                     goAwayTimeLeft = goAwayTimeLeft,
                     lastErrorKind = errorKind,
                     lastErrorHint = hint,
+                    liveVisionMode = liveVisionModeName,
+                    videoFramesSent = videoFramesSent,
+                    lastVideoFrameBytes = lastVideoFrameBytes,
+                    lastVideoFrameAtMs = lastVideoFrameAtMs,
+                    videoFramesSkipped = videoFramesSkipped,
                 ),
             ),
         )
@@ -608,6 +681,8 @@ class GeminiLiveBackend(
         private const val TAG = "GeminiLive"
         private const val SETUP_TIMEOUT_MS = 12_000L
         private const val RESPONSE_TIMEOUT_MS = 25_000L
+        private const val MIN_VIDEO_INTERVAL_MS = 900L
+        private const val MAX_LIVE_JPEG_BYTES = 180_000
     }
 }
 
@@ -696,7 +771,12 @@ object GeminiLiveProtocolCodec {
                     .put(
                         "activityHandling",
                         if (config.bargeInEnabled) "START_OF_ACTIVITY_INTERRUPTS" else "NO_INTERRUPTION",
-                    ),
+                    )
+                    .apply {
+                        if (config.visionEnabled) {
+                            put("turnCoverage", "TURN_INCLUDES_AUDIO_ACTIVITY_AND_ALL_VIDEO")
+                        }
+                    },
             )
             .put(
                 "systemInstruction",
@@ -706,7 +786,7 @@ object GeminiLiveProtocolCodec {
                         JSONObject().put(
                             "text",
                             buildString {
-                                append(config.systemPrompt.ifBlank { defaultPrompt(config.languageTag) })
+                                append(config.systemPrompt.ifBlank { defaultPrompt(config.languageTag, config.visionEnabled) })
                                 if (config.memoryContext.isNotBlank()) {
                                     append("\n\n")
                                     append(config.memoryContext.trim())
@@ -736,10 +816,18 @@ object GeminiLiveProtocolCodec {
         return JSONObject().put("setup", setup).toString()
     }
 
-    private fun defaultPrompt(lang: String): String =
-        if (lang == "id" || lang == "in") {
+    private fun defaultPrompt(lang: String, visionEnabled: Boolean = false): String {
+        val base = if (lang == "id" || lang == "in") {
             "Kamu adalah ScaleMind, asisten suara AI timbangan pintar yang cerdas, serba bisa, ramah, dan responsif dalam Bahasa Indonesia. Jawab pertanyaan umum apa saja dengan leluasa. Kamu punya akses tool penuh: baca/tare/unit/hold/timer timbangan (SELALU panggil scale_get_status terbaru untuk angka berat/suhu/laju alir), simpan/baca/tambah catatan ke Pustaka (note_save, note_get, note_append, note_update), simpan satu atau banyak harga barang langsung ke daftar harga Niaga (price_save, price_save_batch, price_lookup), operasikan keranjang POS Niaga (commerce_select_item, commerce_cart_add, commerce_cart_checkout), kelola wadah (container_*), memori jangka panjang (memory_save), resep (recipe_*), dan rumus barista/roti/resin/pcs. Jika pengguna meminta hasil obrolan ditulis ke catatan atau daftar harga Niaga, langsung panggil tool-nya. Tolak hanya perintah kalibrasi, reset pabrik, atau OTA karena wajib manual."
         } else {
             "You are ScaleMind, an intelligent, versatile, friendly smart-scale AI voice agent in English. Freely answer any general question. You have full tool access: live scale read/tare/unit/hold/timer (ALWAYS call scale_get_status fresh for live readings), Notes management in Library (note_save, note_get, note_append, note_update), single or batch item pricing directly into Commerce (price_save, price_save_batch, price_lookup), Commerce POS cart (commerce_select_item, commerce_cart_add, commerce_cart_checkout), vessel profiles (container_*), persistent memory (memory_save), recipes (recipe_*), and barista/baker/resin/piece formulas. When asked to write chat results to Notes or push prices to the Commerce price list, call the tools directly. Refuse only calibration, factory reset, or OTA because they require manual action."
         }
+        if (!visionEnabled) return base
+        val visionRules = if (lang == "id" || lang == "in") {
+            "\n\n[ATURAN VISION LIVE]: JANGAN PERNAH menebak isi kamera tanpa menerima frame visual terbaru. Saat pengguna bertanya tentang benda di depan kamera, teks kemasan, warna, kondisi, atau meminta inspeksi detail, PANGGIL `vision_capture_snapshot` (gunakan `detail_level=\"high\"` untuk teks kecil/label/objek kecil). Gabungkan hasil visual dengan pembacaan `scale_get_status` (berat/suhu/laju alir) secara jujur. Jika frame gelap/buram, minta pengguna mendekatkan atau menambah cahaya. Jawab ringkas dan tawarkan tindak lanjut praktis (catat ke Pustaka, hitung harga Niaga, atau cek rasio)."
+        } else {
+            "\n\n[LIVE VISION RULES]: NEVER guess what the camera sees without a fresh visual frame. When the user asks about an object, packaging text, color, condition, or wants closer inspection, CALL `vision_capture_snapshot` (use `detail_level=\"high\"` for small text/labels/objects). Combine visual evidence honestly with `scale_get_status` (weight/temp/flow rate). If the frame is dark or blurry, ask the user to move closer or improve lighting. Keep replies concise and offer a practical next step (save to Library, price in Commerce, or check ratios)."
+        }
+        return base + visionRules
+    }
 }

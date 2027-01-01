@@ -45,6 +45,18 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
+data class SnapshotProfile(
+    val maxDimensionPx: Int,
+    val jpegQuality: Int,
+    val name: String,
+) {
+    companion object {
+        val LIVE_STREAM = SnapshotProfile(maxDimensionPx = 512, jpegQuality = 65, name = "LIVE_STREAM")
+        val INSPECT_HD = SnapshotProfile(maxDimensionPx = 960, jpegQuality = 80, name = "INSPECT_HD")
+        val ROI_CROP = SnapshotProfile(maxDimensionPx = 768, jpegQuality = 82, name = "ROI_CROP")
+    }
+}
+
 data class TrainingCaptureResult(
     val embedding: FloatArray,
     val embeddingType: String,
@@ -56,12 +68,16 @@ data class TrainingCaptureResult(
 data class SnapshotWithEmbedding(
     val snapshot: ImageSnapshot?,
     val embedding: Pair<FloatArray, String>?,
+    val quality: FrameQualityReport? = null,
 )
 
 private class PendingCaptureRequest(
     val cropTopObject: Boolean,
     val extractEmbedding: Boolean = false,
     val embeddingRoi: NormalizedBox? = null,
+    val customBox: NormalizedBox? = null,
+    val profile: SnapshotProfile? = null,
+    val includeQualityCheck: Boolean = false,
     val deferred: CompletableDeferred<SnapshotWithEmbedding>,
 )
 
@@ -290,6 +306,27 @@ class VisionRuntimeCoordinator(
         triggerController.onScaleReading(weightGrams, isStable, nowMs)
     }
 
+    internal fun shouldAnalyzeFrameInternal(nowMs: Long): Boolean {
+        val hasPending = pendingTrainingRef.get() != null || pendingCaptureRef.get() != null
+        val triggerReason = if (!bypassLocalInference && !hasPending && isActiveFlag.get()) {
+            triggerController.evaluateFrameGate(nowMs)
+        } else {
+            null
+        }
+        val allow = shouldAnalyzeGate(
+            isActive = isActiveFlag.get(),
+            hasPendingRequest = hasPending,
+            bypassLocalInference = bypassLocalInference,
+            triggerReason = triggerReason,
+        )
+        lastAnalyzedReason = when {
+            !allow -> null
+            hasPending -> TriggerReason.MANUAL_CAPTURE
+            else -> triggerReason
+        }
+        return allow
+    }
+
     @Synchronized
     fun attachUiSurface(lifecycleOwner: LifecycleOwner, previewView: PreviewView?) {
         if (!isActiveFlag.get()) {
@@ -305,18 +342,7 @@ class VisionRuntimeCoordinator(
             lifecycleOwner = lifecycleOwner,
             previewView = previewView,
             executor = exec,
-            shouldAnalyze = { nowMs ->
-                if (!isActiveFlag.get()) {
-                    false
-                } else if (pendingTrainingRef.get() != null || pendingCaptureRef.get() != null) {
-                    lastAnalyzedReason = TriggerReason.MANUAL_CAPTURE
-                    true
-                } else {
-                    val reason = triggerController.evaluateFrameGate(nowMs)
-                    lastAnalyzedReason = reason
-                    reason != null
-                }
-            },
+            shouldAnalyze = { nowMs -> shouldAnalyzeFrameInternal(nowMs) },
             onFrame = { bmp, rotDeg, nowMs ->
                 val reason = lastAnalyzedReason ?: TriggerReason.LIVE_THROTTLED
                 lastAnalyzedReason = null
@@ -352,20 +378,28 @@ class VisionRuntimeCoordinator(
     suspend fun captureFreshSnapshot(
         cropTopObject: Boolean = false,
         timeoutMs: Long = 2_500L,
+        customBox: NormalizedBox? = null,
+        profile: SnapshotProfile? = null,
     ): ImageSnapshot? = captureFreshSnapshotWithEmbedding(
         cropTopObject = cropTopObject,
         extractEmbedding = false,
+        customBox = customBox,
+        profile = profile,
+        includeQualityCheck = false,
         timeoutMs = timeoutMs,
     ).snapshot
 
     /**
      * Captures a fresh upright JPEG snapshot AND optionally extracts its semantic MobileNetV3
-     * embedding from the exact same frame so "Scan & Ask AI" matches Vision Studio samples.
+     * embedding and lightweight frame quality report from the exact same frame.
      */
     suspend fun captureFreshSnapshotWithEmbedding(
         cropTopObject: Boolean = false,
         extractEmbedding: Boolean = true,
         embeddingRoi: NormalizedBox = DEFAULT_CENTER_RETICLE,
+        customBox: NormalizedBox? = null,
+        profile: SnapshotProfile? = null,
+        includeQualityCheck: Boolean = false,
         timeoutMs: Long = 2_500L,
     ): SnapshotWithEmbedding {
         if (!isActiveFlag.get()) return SnapshotWithEmbedding(null, null)
@@ -373,6 +407,9 @@ class VisionRuntimeCoordinator(
             cropTopObject = cropTopObject,
             extractEmbedding = extractEmbedding,
             embeddingRoi = embeddingRoi.clamped(),
+            customBox = customBox?.clamped(),
+            profile = profile,
+            includeQualityCheck = includeQualityCheck,
             deferred = CompletableDeferred(),
         )
         pendingCaptureRef.getAndSet(req)?.deferred?.cancel()
@@ -529,8 +566,14 @@ class VisionRuntimeCoordinator(
                 reason == TriggerReason.MANUAL_CAPTURE ||
                 reason == TriggerReason.AI_TOOL_REQUEST
             if (wantsJpeg && isActiveFlag.get()) {
-                val cropBox = if (!skipLocal && capReq?.cropTopObject == true) {
-                    finalSnapshot?.objects?.maxByOrNull { it.confidence }?.box
+                val cropBox = when {
+                    capReq?.customBox != null -> capReq.customBox
+                    !skipLocal && capReq?.cropTopObject == true ->
+                        finalSnapshot?.objects?.maxByOrNull { it.confidence }?.box
+                    else -> null
+                }
+                val captureQuality = if (capReq?.includeQualityCheck == true) {
+                    quality ?: FrameQualityAnalyzer.analyzeBitmap(frame)
                 } else {
                     null
                 }
@@ -544,11 +587,13 @@ class VisionRuntimeCoordinator(
                 } else {
                     null
                 }
+                val maxDim = capReq?.profile?.maxDimensionPx ?: cfg.maxSnapshotDimensionPx
+                val jpgQuality = capReq?.profile?.jpegQuality ?: cfg.jpegQuality
                 val compressed = FrameCompressor.compressBitmapToJpeg(
                     source = frame,
                     rotationDegrees = 0,
-                    maxDimensionPx = cfg.maxSnapshotDimensionPx,
-                    jpegQuality = cfg.jpegQuality,
+                    maxDimensionPx = maxDim,
+                    jpegQuality = jpgQuality,
                     cropBox = cropBox,
                 )
                 if (compressed != null && isActiveFlag.get()) {
@@ -561,9 +606,9 @@ class VisionRuntimeCoordinator(
                         croppedToTopObject = cropBox != null,
                     )
                     _latestSnapshot.value = img
-                    capReq?.deferred?.complete(SnapshotWithEmbedding(img, extractedEmb))
+                    capReq?.deferred?.complete(SnapshotWithEmbedding(img, extractedEmb, captureQuality))
                 } else {
-                    capReq?.deferred?.complete(SnapshotWithEmbedding(null, extractedEmb))
+                    capReq?.deferred?.complete(SnapshotWithEmbedding(null, extractedEmb, captureQuality))
                 }
             }
         } catch (_: OutOfMemoryError) {
@@ -853,5 +898,21 @@ class VisionRuntimeCoordinator(
 
     companion object {
         val DEFAULT_CENTER_RETICLE = NormalizedBox(0.18f, 0.14f, 0.82f, 0.86f)
+
+        /**
+         * Pure-JVM frame gate enforcing Total Disable and zero-alloc frame dropping when local
+         * inference is bypassed (CLOUD_LIVE_DIRECT / CLOUD_MULTIMODAL_DIRECT).
+         */
+        internal fun shouldAnalyzeGate(
+            isActive: Boolean,
+            hasPendingRequest: Boolean,
+            bypassLocalInference: Boolean,
+            triggerReason: TriggerReason?,
+        ): Boolean {
+            if (!isActive) return false
+            if (hasPendingRequest) return true
+            if (bypassLocalInference) return false
+            return triggerReason != null
+        }
     }
 }

@@ -508,12 +508,37 @@ class AgentSessionController(
     /**
      * Streams a clean JPEG frame directly to Gemini Live without creating a chat transcript turn.
      */
-    fun sendLiveVideoFrame(jpegBytes: ByteArray, mimeType: String = "image/jpeg") {
+    fun sendLiveVideoFrame(
+        jpegBytes: ByteArray,
+        mimeType: String = "image/jpeg",
+        forceImmediate: Boolean = false,
+    ) {
         val backend = activeBackend ?: return
-        if (!backend.isReady || backend.backendType != AgentBackendType.GEMINI_LIVE) return
+        if (backend.backendType != AgentBackendType.GEMINI_LIVE) return
         scope.launch {
-            backend.sendImageJpegFrame(jpegBytes, mimeType)
+            backend.sendImageJpegFrameChecked(jpegBytes, mimeType, forceImmediate = forceImmediate)
         }
+    }
+
+    /**
+     * Suspending version used by tools (e.g. `vision_capture_snapshot`) so the tool response
+     * honestly reports whether the JPEG frame was actually delivered to the live session.
+     */
+    suspend fun sendLiveVideoFrameAndReport(
+        jpegBytes: ByteArray,
+        mimeType: String = "image/jpeg",
+        forceImmediate: Boolean = true,
+    ): Boolean {
+        val backend = activeBackend ?: return false
+        if (backend.backendType != AgentBackendType.GEMINI_LIVE) return false
+        return backend.sendImageJpegFrameChecked(jpegBytes, mimeType, forceImmediate = forceImmediate)
+    }
+
+    fun isGeminiLiveActive(): Boolean =
+        activeBackend?.backendType == AgentBackendType.GEMINI_LIVE && activeBackend?.isReady == true
+
+    fun updateLiveVisionMode(modeName: String) {
+        (activeBackend as? GeminiLiveBackend)?.updateLiveVisionModeLabel(modeName)
     }
 
     fun sendMultimodal(
@@ -566,7 +591,7 @@ class AgentSessionController(
             }
             if (current.backendType == AgentBackendType.GEMINI_LIVE) {
                 val first = attachments.first()
-                current.sendImageJpegFrame(first.jpegBytes, first.mimeType)
+                current.sendImageJpegFrameChecked(first.jpegBytes, first.mimeType, forceImmediate = true)
                 current.sendTextMessage(cleaned)
             } else {
                 current.sendMultimodalMessage(cleaned, attachments)

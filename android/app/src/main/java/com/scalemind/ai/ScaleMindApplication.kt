@@ -346,7 +346,10 @@ class ScaleMindApplication : Application() {
                 ms = System.currentTimeMillis(),
                 locale = if (lang == "id" || lang == "in") java.util.Locale("id", "ID") else java.util.Locale.US,
             ),
-            activeVisionSummary = if (settingsStore.settings.value.visionEnabled) {
+            activeVisionSummary = if (
+                settingsStore.settings.value.visionEnabled &&
+                visionCoordinatorInstance?.isBypassingLocalInference != true
+            ) {
                 visionCoordinatorInstance?.latestContextSummary()
             } else {
                 null
