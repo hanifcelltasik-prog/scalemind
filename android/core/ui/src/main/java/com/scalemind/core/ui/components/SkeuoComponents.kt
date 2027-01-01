@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
@@ -603,6 +604,94 @@ fun SkeuoBottomNavBar(
                         softWrap = false,
                     )
                 }
+            }
+        }
+    }
+}
+
+/**
+ * Vertical 4-cluster navigation rail for landscape phones, foldables, and tablets.
+ * Frees ~52-64dp of critical vertical height while sharing the exact Skeuomorphic Modern tokens.
+ */
+@Composable
+fun SkeuoNavigationRail(
+    items: List<BottomNavItem>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+    railWidth: Dp = 68.dp,
+) {
+    val colors = LocalSkeuoColors.current
+    val context = LocalContext.current
+    val haptic = remember(context) { HapticClickEngine(context) }
+
+    Column(
+        modifier = modifier
+            .fillMaxHeight()
+            .width(railWidth)
+            .background(colors.surfaceElevated)
+            .drawBehind {
+                drawLine(
+                    color = colors.dividerHairline,
+                    start = Offset(size.width, 0f),
+                    end = Offset(size.width, size.height),
+                    strokeWidth = 1.dp.toPx(),
+                )
+            }
+            .padding(vertical = 8.dp, horizontal = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        items.forEachIndexed { idx, item ->
+            val selected = idx == selectedIndex
+            val fg = if (selected) colors.cyanText else colors.labelEngraved
+            val indicatorColor = colors.accentCyan
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(54.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .drawBehind {
+                        if (selected) {
+                            drawRoundRect(
+                                color = indicatorColor.copy(alpha = if (colors.isDark) 0.16f else 0.11f),
+                                cornerRadius = CornerRadius(12.dp.toPx(), 12.dp.toPx()),
+                            )
+                            drawLine(
+                                color = indicatorColor,
+                                start = Offset(2.dp.toPx(), size.height * 0.25f),
+                                end = Offset(2.dp.toPx(), size.height * 0.75f),
+                                strokeWidth = 2.5.dp.toPx(),
+                                cap = StrokeCap.Round,
+                            )
+                        }
+                    }
+                    .clickable {
+                        if (!selected) {
+                            haptic.tick(10L)
+                            onSelect(idx)
+                        }
+                    },
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                Icon(
+                    imageVector = item.icon,
+                    contentDescription = item.label,
+                    tint = fg,
+                    modifier = Modifier.size(20.dp),
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = item.label,
+                    style = SkeuoTypography.navLabel.copy(
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                    ),
+                    color = fg,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    softWrap = false,
+                )
             }
         }
     }

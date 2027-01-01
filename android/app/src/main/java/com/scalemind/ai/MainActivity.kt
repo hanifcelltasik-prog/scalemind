@@ -22,6 +22,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.clickable
@@ -70,6 +71,9 @@ import com.scalemind.core.ui.components.BottomNavItem
 import com.scalemind.core.ui.components.SkeuoBottomNavBar
 import com.scalemind.core.ui.components.SkeuoIconButton
 import com.scalemind.core.ui.components.SkeuoLedDot
+import com.scalemind.core.ui.components.SkeuoNavigationRail
+import com.scalemind.core.ui.layout.WindowLayoutMode
+import com.scalemind.core.ui.layout.computeAdaptiveLayoutSpec
 import com.scalemind.core.ui.icons.SkeuoIcons
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -1097,6 +1101,13 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
                         null
                     }
                 },
+                onSendLiveFrame = { jpegBytes, mimeType ->
+                    app.agentController.sendLiveVideoFrameAndReport(
+                        jpegBytes = jpegBytes,
+                        mimeType = mimeType,
+                        forceImmediate = true,
+                    )
+                },
             ),
         )
         // Hydrate last 50 persisted messages so chat & context continue cleanly across restarts.
@@ -1394,13 +1405,21 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
     val timerSec = timerElapsedMs / 1000L
     val timerFormatted = String.format(Locale.US, "%02d:%02d.%d", timerSec / 60, timerSec % 60, (timerElapsedMs % 1000L) / 100L)
 
-    Box(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .background(colors.chassisBackground)
             .safeDrawingPadding(),
     ) {
-        val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+        val layoutSpec = computeAdaptiveLayoutSpec(maxWidth, maxHeight)
+        val isLandscape = layoutSpec.mode == WindowLayoutMode.COMPACT_LANDSCAPE ||
+            LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+        val navItems = listOf(
+            BottomNavItem("assistant", stringResource(R.string.nav_assistant), SkeuoIcons.Assistant),
+            BottomNavItem("cockpit", stringResource(R.string.nav_cockpit), SkeuoIcons.Gauge),
+            BottomNavItem("commerce", stringResource(R.string.nav_commerce), SkeuoIcons.Store),
+            BottomNavItem("library", stringResource(R.string.nav_library), SkeuoIcons.Library),
+        )
         val headerClockMode = HeaderClockMode.fromName(settings.headerClockMode)
         val activeTimeConfig = AppTimeConfig(
             timeZoneMode = TimeZoneMode.fromName(settings.timeZoneMode),
@@ -1435,13 +1454,14 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
             is ScaleConnectionState.Error -> colors.ledCrimsonAlert
             ScaleConnectionState.Disconnected -> colors.ledAmberThermal
         }
-        Column(modifier = Modifier.fillMaxSize()) {
+        val mainContentColumn: @Composable (Modifier) -> Unit = { colMod ->
+        Column(modifier = colMod) {
             // Minimal Top Instrument Bar (compact height in landscape, proportional clock near ScaleMind)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(if (isLandscape) 44.dp else 54.dp)
-                    .padding(horizontal = 12.dp),
+                    .height(layoutSpec.topBarHeight)
+                    .padding(horizontal = layoutSpec.contentPaddingH),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -1642,6 +1662,8 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
                                     isScaleStable = isStable,
                                     pausedForStudio = showVisionStudio,
                                     onOpenStudio = { showVisionStudio = true },
+                                    compactLandscape = layoutSpec.mode == WindowLayoutMode.COMPACT_LANDSCAPE,
+                                    previewHeight = layoutSpec.visionPreviewHeight,
                                 )
                             }
                         } else {
@@ -2514,18 +2536,30 @@ private fun ScaleMindShell(app: ScaleMindApplication) {
                 )
             }
 
-            // 4-Cluster Bottom Navigation Bar
-            SkeuoBottomNavBar(
-                items = listOf(
-                    BottomNavItem("assistant", stringResource(R.string.nav_assistant), SkeuoIcons.Assistant),
-                    BottomNavItem("cockpit", stringResource(R.string.nav_cockpit), SkeuoIcons.Gauge),
-                    BottomNavItem("commerce", stringResource(R.string.nav_commerce), SkeuoIcons.Store),
-                    BottomNavItem("library", stringResource(R.string.nav_library), SkeuoIcons.Library),
-                ),
-                selectedIndex = activeTab.ordinal,
-                onSelect = { idx -> activeTab = MainTab.entries[idx] },
-                compact = isLandscape,
-            )
+            // 4-Cluster Bottom Navigation Bar (portrait / narrow split-screen only; landscape/tablet uses SkeuoNavigationRail)
+            if (!layoutSpec.useNavRail) {
+                SkeuoBottomNavBar(
+                    items = navItems,
+                    selectedIndex = activeTab.ordinal,
+                    onSelect = { idx -> activeTab = MainTab.entries[idx] },
+                    compact = layoutSpec.compactVertical,
+                )
+            }
+        }
+        }
+
+        if (layoutSpec.useNavRail) {
+            Row(modifier = Modifier.fillMaxSize()) {
+                SkeuoNavigationRail(
+                    items = navItems,
+                    selectedIndex = activeTab.ordinal,
+                    onSelect = { idx -> activeTab = MainTab.entries[idx] },
+                    railWidth = layoutSpec.navRailWidth,
+                )
+                mainContentColumn(Modifier.weight(1f).fillMaxSize())
+            }
+        } else {
+            mainContentColumn(Modifier.fillMaxSize())
         }
 
         if (showBt) {

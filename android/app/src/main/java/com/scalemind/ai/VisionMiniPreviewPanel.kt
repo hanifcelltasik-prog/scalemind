@@ -3,7 +3,9 @@ package com.scalemind.ai
 import android.Manifest
 import android.content.pm.PackageManager
 import androidx.camera.view.PreviewView
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,17 +31,23 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import com.scalemind.core.ai.contract.AgentBackendType
 import com.scalemind.core.ai.contract.AgentState
 import com.scalemind.core.ai.contract.ImageAttachment
+import com.scalemind.core.ai.contract.LiveVisionStreamMode
 import com.scalemind.core.ai.contract.OpenAiProviderPreset
 import com.scalemind.core.ui.components.SkeuoSectionCard
 import com.scalemind.core.ui.components.SkeuoTactileButton
@@ -49,8 +57,10 @@ import com.scalemind.core.ui.theme.SkeuoTypography
 import com.scalemind.core.ui.vision.OverlayBoxRole
 import com.scalemind.core.ui.vision.VisionBoundingBoxOverlay
 import com.scalemind.core.ui.vision.VisionOverlayBox
+import com.scalemind.core.vision.SnapshotProfile
 import com.scalemind.core.vision.contract.DetectionSource
 import com.scalemind.core.vision.contract.LocalVisionEngineMode
+import com.scalemind.core.vision.contract.NormalizedBox
 import com.scalemind.core.vision.contract.VisionBackendStatus
 import com.scalemind.core.vision.contract.VisionExecutionRoute
 import com.scalemind.core.vision.contract.VisionRoutingPolicy
@@ -60,9 +70,9 @@ import com.scalemind.core.vision.training.VisionMatchSensitivity
 import com.scalemind.core.vision.training.VisionPrototypeMatcher
 import com.scalemind.core.vision.training.VisionPrototypeStore
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.util.Locale
 
 /**
  * Compact, lifecycle-bound camera preview panel rendered inside the Assistant tab ONLY
@@ -80,6 +90,8 @@ fun VisionMiniPreviewPanel(
     isScaleStable: Boolean,
     pausedForStudio: Boolean = false,
     onOpenStudio: () -> Unit = {},
+    compactLandscape: Boolean = false,
+    previewHeight: Dp = 156.dp,
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -94,6 +106,7 @@ fun VisionMiniPreviewPanel(
     val latestDetection by coordinator.latestDetection.collectAsState()
     val agentState by app.agentController.state.collectAsState()
     val agentBackend by app.agentController.backendType.collectAsState()
+    val liveDiagnostics by app.agentController.diagnostics.collectAsState()
 
     val isBackendConnected = agentState != AgentState.DISCONNECTED && agentState != AgentState.ERROR
     val activePreset = OpenAiProviderPreset.fromId(settings.openAiPresetId)
@@ -109,8 +122,11 @@ fun VisionMiniPreviewPanel(
 
     var expanded by rememberSaveable { mutableStateOf(true) }
     var isScanning by remember { mutableStateOf(false) }
-    var autoFrameLive by rememberSaveable { mutableStateOf(false) }
+    var liveStreamModeName by rememberSaveable { mutableStateOf(LiveVisionStreamMode.ON_DEMAND.name) }
+    val liveStreamMode = LiveVisionStreamMode.fromName(liveStreamModeName)
     var lastAutoFrameWeight by remember { mutableFloatStateOf(rawWeightGrams) }
+    var tapFocusPoint by remember { mutableStateOf<Offset?>(null) }
+    var previewBoxSize by remember { mutableStateOf(IntSize.Zero) }
 
     LaunchedEffect(activeRoute, pausedForStudio) {
         if (!pausedForStudio) {
@@ -118,16 +134,60 @@ fun VisionMiniPreviewPanel(
         }
     }
 
-    // Optional clean Auto-Frame push to Gemini Live when weight settles after a real change (default OFF)
-    LaunchedEffect(autoFrameLive, activeRoute, isScaleStable, rawWeightGrams) {
-        if (autoFrameLive && activeRoute == VisionExecutionRoute.CLOUD_LIVE_DIRECT && isScaleStable && !pausedForStudio) {
+    LaunchedEffect(liveStreamMode, activeRoute) {
+        if (activeRoute == VisionExecutionRoute.CLOUD_LIVE_DIRECT) {
+            app.agentController.updateLiveVisionMode(liveStreamMode.name)
+        }
+    }
+
+    // Clear temporary tap-to-focus reticle after 1.6s
+    LaunchedEffect(tapFocusPoint) {
+        if (tapFocusPoint != null) {
+            delay(1_600L)
+            tapFocusPoint = null
+        }
+    }
+
+    // AUTO_WEIGHT: send clean frame when scale weight settles after a real delta
+    LaunchedEffect(liveStreamMode, activeRoute, isScaleStable, rawWeightGrams, expanded, pausedForStudio) {
+        if (liveStreamMode == LiveVisionStreamMode.AUTO_WEIGHT &&
+            activeRoute == VisionExecutionRoute.CLOUD_LIVE_DIRECT &&
+            isScaleStable &&
+            expanded &&
+            !pausedForStudio
+        ) {
             val delta = kotlin.math.abs(rawWeightGrams - lastAutoFrameWeight)
             if (delta >= settings.visionDeltaGrams) {
                 lastAutoFrameWeight = rawWeightGrams
-                val snap = coordinator.captureFreshSnapshot(cropTopObject = false, timeoutMs = 1_800L)
+                val snap = coordinator.captureFreshSnapshot(
+                    cropTopObject = false,
+                    timeoutMs = 1_800L,
+                    profile = SnapshotProfile.LIVE_STREAM,
+                )
                 if (snap != null) {
-                    app.agentController.sendLiveVideoFrame(snap.jpegBytes, snap.mimeType)
+                    app.agentController.sendLiveVideoFrame(snap.jpegBytes, snap.mimeType, forceImmediate = false)
                 }
+            }
+        }
+    }
+
+    // CONTINUOUS_1FPS: adaptive <= 1 FPS clean frame stream while preview is visible & connected
+    LaunchedEffect(liveStreamMode, activeRoute, expanded, pausedForStudio) {
+        if (liveStreamMode == LiveVisionStreamMode.CONTINUOUS_1FPS &&
+            activeRoute == VisionExecutionRoute.CLOUD_LIVE_DIRECT &&
+            expanded &&
+            !pausedForStudio
+        ) {
+            while (true) {
+                val snap = coordinator.captureFreshSnapshot(
+                    cropTopObject = false,
+                    timeoutMs = 1_200L,
+                    profile = SnapshotProfile.LIVE_STREAM,
+                )
+                if (snap != null) {
+                    app.agentController.sendLiveVideoFrame(snap.jpegBytes, snap.mimeType, forceImmediate = false)
+                }
+                delay(1_050L)
             }
         }
     }
@@ -206,8 +266,19 @@ fun VisionMiniPreviewPanel(
                 )
                 val metaLine = buildString {
                     append(statusText)
-                    if (!activeRoute.runsLocalInference) {
-                        append(" • Bypass lokal aktif")
+                    if (activeRoute == VisionExecutionRoute.CLOUD_LIVE_DIRECT) {
+                        val modeTag = when (liveStreamMode) {
+                            LiveVisionStreamMode.ON_DEMAND -> "Manual"
+                            LiveVisionStreamMode.AUTO_WEIGHT -> "Auto-Berat"
+                            LiveVisionStreamMode.CONTINUOUS_1FPS -> "TX 1 FPS"
+                        }
+                        append(" • $modeTag")
+                        if (liveDiagnostics.videoFramesSent > 0) {
+                            val kb = (liveDiagnostics.lastVideoFrameBytes / 1024).coerceAtLeast(1)
+                            append(" • #${liveDiagnostics.videoFramesSent} (${kb}KB)")
+                        }
+                    } else if (!activeRoute.runsLocalInference) {
+                        append(" • Bypass lokal")
                     } else {
                         latestDetection?.let { d ->
                             append(" • ${d.inferenceMs}ms • ${d.objects.size} obj")
@@ -222,37 +293,97 @@ fun VisionMiniPreviewPanel(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(if (compactLandscape) 4.dp else 6.dp)) {
                 SkeuoTactileButton(
                     label = stringResource(R.string.vision_studio_short_btn),
                     onClick = onOpenStudio,
                     accentColor = colors.ledEmeraldActive,
-                    height = 32.dp,
+                    height = if (compactLandscape) 28.dp else 32.dp,
                 )
                 SkeuoTactileButton(
                     label = if (expanded) stringResource(R.string.vision_panel_hide) else stringResource(R.string.vision_panel_show),
                     onClick = { expanded = !expanded },
                     selected = expanded,
                     accentColor = colors.accentCyan,
-                    height = 32.dp,
+                    height = if (compactLandscape) 28.dp else 32.dp,
                 )
             }
         }
 
         if (expanded) {
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(if (compactLandscape) 4.dp else 6.dp))
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(156.dp)
+                    .height(previewHeight)
                     .clip(RoundedCornerShape(10.dp))
-                    .background(colors.lcdScreenBackground),
+                    .background(colors.lcdScreenBackground)
+                    .onSizeChanged { previewBoxSize = it }
+                    .pointerInput(activeRoute, hasCameraPermission, isScanning, previewBoxSize) {
+                        if (activeRoute == VisionExecutionRoute.CLOUD_LIVE_DIRECT && hasCameraPermission) {
+                            detectTapGestures { tapOffset ->
+                                if (isScanning || previewBoxSize.width <= 0 || previewBoxSize.height <= 0) return@detectTapGestures
+                                tapFocusPoint = tapOffset
+                                val nx = (tapOffset.x / previewBoxSize.width.toFloat()).coerceIn(0f, 1f)
+                                val ny = (tapOffset.y / previewBoxSize.height.toFloat()).coerceIn(0f, 1f)
+                                val half = 0.24f
+                                val roi = NormalizedBox(nx - half, ny - half, nx + half, ny + half).clamped()
+                                isScanning = true
+                                scope.launch {
+                                    try {
+                                        val isId = DynamicLocaleManager.isIndonesian()
+                                        val scaleCtx = if (isScaleConnected) {
+                                            "weight=$formattedWeight$unitSymbol temp=${formattedTemp ?: "N/A"}"
+                                        } else {
+                                            "scale=disconnected"
+                                        }
+                                        val snap = coordinator.captureFreshSnapshot(
+                                            cropTopObject = false,
+                                            timeoutMs = 2_200L,
+                                            customBox = roi,
+                                            profile = SnapshotProfile.ROI_CROP,
+                                        )
+                                        if (snap != null) {
+                                            val prompt = if (isId) {
+                                                "[ScaleContext $scaleCtx]\nFokuskan analisa pada area yang baru saja saya ketuk pada gambar ini."
+                                            } else {
+                                                "[ScaleContext $scaleCtx]\nFocus your analysis on the region I just tapped in this image."
+                                            }
+                                            app.agentController.sendMultimodal(
+                                                prompt,
+                                                listOf(
+                                                    ImageAttachment(
+                                                        jpegBytes = snap.jpegBytes,
+                                                        mimeType = snap.mimeType,
+                                                        width = snap.width,
+                                                        height = snap.height,
+                                                    ),
+                                                ),
+                                            )
+                                        }
+                                    } finally {
+                                        isScanning = false
+                                    }
+                                }
+                            }
+                        }
+                    },
             ) {
                 if (hasCameraPermission) {
                     AndroidView(
                         factory = { previewView },
                         modifier = Modifier.fillMaxSize(),
                     )
+                    tapFocusPoint?.let { pt ->
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            drawCircle(
+                                color = colors.accentCyan,
+                                radius = 26.dp.toPx(),
+                                center = pt,
+                                style = Stroke(width = 2.dp.toPx()),
+                            )
+                        }
+                    }
                     val boxes = latestDetection?.objects?.map {
                         val role = when (it.source) {
                             DetectionSource.PROTOTYPE_MATCHED -> OverlayBoxRole.MATCHED
@@ -290,8 +421,14 @@ fun VisionMiniPreviewPanel(
             Spacer(Modifier.height(6.dp))
             val summaryText = if (!activeRoute.runsLocalInference) {
                 if (activeRoute == VisionExecutionRoute.CLOUD_LIVE_DIRECT) {
-                    if (autoFrameLive) "Mode Live Langsung: auto-kirim frame bersih saat berat stabil."
-                    else "Mode Live Langsung: ketuk Scan untuk kirim gambar bersih tanpa tebakan lokal."
+                    when (liveStreamMode) {
+                        LiveVisionStreamMode.ON_DEMAND ->
+                            "Mode Manual: ketuk Scan atau ketuk titik objek pada preview."
+                        LiveVisionStreamMode.AUTO_WEIGHT ->
+                            "Mode Auto-Berat: kirim frame bersih tiap berat stabil berubah."
+                        LiveVisionStreamMode.CONTINUOUS_1FPS ->
+                            "LIVE TX 1 FPS aktif: kamera mengalir langsung ke Gemini Live."
+                    }
                 } else {
                     "Mode Cloud Langsung: gambar bersih dikirim langsung ke AI multimodal."
                 }
@@ -315,20 +452,43 @@ fun VisionMiniPreviewPanel(
                 overflow = TextOverflow.Ellipsis,
             )
 
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(if (compactLandscape) 4.dp else 6.dp))
+            if (activeRoute == VisionExecutionRoute.CLOUD_LIVE_DIRECT) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(if (compactLandscape) 4.dp else 6.dp),
+                ) {
+                    SkeuoTactileButton(
+                        label = "Manual",
+                        onClick = { liveStreamModeName = LiveVisionStreamMode.ON_DEMAND.name },
+                        selected = liveStreamMode == LiveVisionStreamMode.ON_DEMAND,
+                        accentColor = colors.accentCyan,
+                        modifier = Modifier.weight(1f),
+                        height = if (compactLandscape) 28.dp else 32.dp,
+                    )
+                    SkeuoTactileButton(
+                        label = "Berat",
+                        onClick = { liveStreamModeName = LiveVisionStreamMode.AUTO_WEIGHT.name },
+                        selected = liveStreamMode == LiveVisionStreamMode.AUTO_WEIGHT,
+                        accentColor = colors.accentCyan,
+                        modifier = Modifier.weight(1f),
+                        height = if (compactLandscape) 28.dp else 32.dp,
+                    )
+                    SkeuoTactileButton(
+                        label = "1 FPS",
+                        onClick = { liveStreamModeName = LiveVisionStreamMode.CONTINUOUS_1FPS.name },
+                        selected = liveStreamMode == LiveVisionStreamMode.CONTINUOUS_1FPS,
+                        accentColor = colors.ledEmeraldActive,
+                        modifier = Modifier.weight(1f),
+                        height = if (compactLandscape) 28.dp else 32.dp,
+                    )
+                }
+                Spacer(Modifier.height(if (compactLandscape) 4.dp else 6.dp))
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                if (activeRoute == VisionExecutionRoute.CLOUD_LIVE_DIRECT) {
-                    SkeuoTactileButton(
-                        label = if (autoFrameLive) "Auto-Frame: ON" else "Auto-Frame",
-                        onClick = { autoFrameLive = !autoFrameLive },
-                        selected = autoFrameLive,
-                        accentColor = colors.accentCyan,
-                        height = 38.dp,
-                    )
-                }
                 SkeuoTactileButton(
                     label = if (isScanning) {
                         stringResource(R.string.vision_panel_scanning)
@@ -347,9 +507,13 @@ fun VisionMiniPreviewPanel(
                                     "scale=disconnected"
                                 }
 
-                                // 1. CLOUD DIRECT (Gemini Live / Multimodal Cloud): send CLEAN JPEG only, zero local prompt poisoning!
+                                // 1. CLOUD DIRECT (Gemini Live / Multimodal Cloud): send CLEAN HD JPEG only, zero local prompt poisoning!
                                 if (activeRoute.sendsCleanImageToCloud) {
-                                    val snap = coordinator.captureFreshSnapshot(cropTopObject = false, timeoutMs = 2_500L)
+                                    val snap = coordinator.captureFreshSnapshot(
+                                        cropTopObject = false,
+                                        timeoutMs = 2_500L,
+                                        profile = SnapshotProfile.INSPECT_HD,
+                                    )
                                     val prompt = if (isId) {
                                         "[ScaleContext $scaleCtx]\nAnalisa langsung benda pada gambar ini (tanpa asumsi sebelumnya) dan kaitkan dengan pembacaan timbangan."
                                     } else {
@@ -492,7 +656,7 @@ fun VisionMiniPreviewPanel(
                     selected = isScanning,
                     accentColor = colors.ledEmeraldActive,
                     modifier = Modifier.weight(1f),
-                    height = 38.dp,
+                    height = if (compactLandscape) 32.dp else 38.dp,
                 )
             }
         }

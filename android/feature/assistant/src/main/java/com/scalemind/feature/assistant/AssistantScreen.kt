@@ -28,7 +28,9 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
@@ -216,10 +218,41 @@ fun AssistantScreen(
         val chatRightPane: @Composable (Modifier) -> Unit = { paneMod ->
             Column(
                 modifier = paneMod,
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(if (isLandscapeSplit) 6.dp else 8.dp),
             ) {
-                // Optional Hybrid Vision mini preview panel (null when Total Disable is active)
-                visionPanelSlot?.invoke()
+                // Portrait keeps Vision panel above chat; Landscape moves it to the LEFT scrollable pane
+                // so the transcript and composer bar NEVER get clipped or pushed off-screen.
+                if (!isLandscapeSplit) {
+                    visionPanelSlot?.invoke()
+                } else if (!liveSessionInfo.isNullOrBlank()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(
+                                if (liveSessionWarning) colors.ledAmberThermal.copy(alpha = if (colors.isDark) 0.16f else 0.12f)
+                                else colors.surfaceElevated,
+                            )
+                            .border(
+                                width = 1.dp,
+                                color = if (liveSessionWarning) colors.ledAmberThermal else colors.dividerHairline,
+                                shape = RoundedCornerShape(10.dp),
+                            )
+                            .clickable(enabled = onOpenLiveInfo != null) { onOpenLiveInfo?.invoke() }
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = liveSessionInfo,
+                            style = SkeuoTypography.microLabel.copy(fontWeight = FontWeight.Medium),
+                            color = if (liveSessionWarning) colors.amberText else colors.cyanText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
 
                 // Error Banner
                 if (lastError != null) {
@@ -539,17 +572,34 @@ fun AssistantScreen(
         }
 
         if (isLandscapeSplit) {
-            // Dual-pane Landscape / Tablet Layout
-            val leftWidth = (maxWidth * 0.36f).coerceIn(220.dp, 300.dp)
+            // Dual-pane Landscape / Tablet Layout:
+            // Left pane (scrollable) holds Avatar + optional Vision + active Recipe HUD.
+            // Right pane is 100% dedicated to Transcript + always-visible Composer & Mic.
+            val hasVision = visionPanelSlot != null
+            val leftWidth = if (hasVision) {
+                (maxWidth * 0.43f).coerceIn(250.dp, 360.dp)
+            } else {
+                (maxWidth * 0.34f).coerceIn(210.dp, 290.dp)
+            }
+            val avatarH = when {
+                hasVision && maxHeight < 360.dp -> 64.dp
+                hasVision && maxHeight < 420.dp -> 74.dp
+                maxHeight < 380.dp -> 84.dp
+                else -> 112.dp
+            }
             Row(
                 modifier = Modifier.fillMaxSize(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Column(
-                    modifier = Modifier.width(leftWidth),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .width(leftWidth)
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    avatarBlock(true, 114.dp)
+                    avatarBlock(true, avatarH)
+                    visionPanelSlot?.invoke()
                     if (recipeState.status != RecipeSessionStatus.IDLE && recipeState.steps.isNotEmpty()) {
                         RecipeHudCard(recipeState = recipeState, onRecipeControl = onRecipeControl)
                     }
