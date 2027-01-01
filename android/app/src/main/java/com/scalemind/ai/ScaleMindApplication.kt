@@ -31,7 +31,9 @@ import com.scalemind.core.data.entity.ScalePatternEntity
 import com.scalemind.core.scalelink.protocol.ScaleCommand
 import com.scalemind.core.scalelink.transport.ScaleTransportManager
 import com.scalemind.feature.barista.audio.BrewCoachCuePlayer
+import com.scalemind.feature.barista.data.BaristaDraftPrefs
 import com.scalemind.feature.barista.engine.BaristaBrewController
+import com.scalemind.feature.barista.engine.BaristaVoiceCue
 import com.scalemind.feature.barista.engine.BrewSideEffect
 import com.scalemind.feature.barista.engine.CoachCueEvent
 import com.scalemind.core.ui.audio.ScaleAudioBeepPlayer
@@ -71,15 +73,20 @@ class ScaleMindApplication : Application() {
     val proactiveEngine: ScaleProactiveEngine by lazy { ScaleProactiveEngine() }
     val recipeRunner: RecipeRunnerEngine by lazy { RecipeRunnerEngine() }
     val offlineTrainer: OfflineIntentTrainer by lazy { OfflineIntentTrainer() }
+    val baristaDraftPrefs: BaristaDraftPrefs by lazy { BaristaDraftPrefs(applicationContext) }
     val baristaCuePlayer: BrewCoachCuePlayer by lazy { BrewCoachCuePlayer(applicationContext) }
     val baristaController: BaristaBrewController by lazy {
         BaristaBrewController(
+            draftPrefs = baristaDraftPrefs,
             onTareRequest = { appScope.launch { transport.sendCommand(ScaleCommand.Tare) } },
             onSideEffectCue = { eff ->
                 val audioOn = baristaController.state.value.audioCueEnabled
                 when (eff) {
                     BrewSideEffect.BrewStarted -> baristaCuePlayer.playBrewStartCue(audioOn)
                     BrewSideEffect.BrewAutoFrozen -> baristaCuePlayer.playTargetReachedCue(audioOn)
+                    is BrewSideEffect.CountdownTick -> baristaCuePlayer.playCountdownTick(audioOn)
+                    BrewSideEffect.CountdownComplete -> baristaCuePlayer.playBrewStartCue(audioOn)
+                    BrewSideEffect.SaturationSlow -> baristaCuePlayer.playWarningCue(audioOn)
                     else -> Unit
                 }
             },
@@ -88,6 +95,23 @@ class ScaleMindApplication : Application() {
                 when (cue) {
                     is CoachCueEvent.PreStageTransition -> baristaCuePlayer.playPreStageCue(audioOn)
                     is CoachCueEvent.TargetMassReached -> baristaCuePlayer.playTargetReachedCue(audioOn)
+                }
+            },
+            onAdvisorCue = { cue ->
+                val audioOn = baristaController.state.value.audioCueEnabled
+                when (cue) {
+                    BaristaVoiceCue.ESPRESSO_SATURATION_SLOW,
+                    BaristaVoiceCue.HAND_EXCEEDED,
+                    BaristaVoiceCue.ESPRESSO_EXCEEDED,
+                    BaristaVoiceCue.HAND_FAST_FINISH,
+                    -> baristaCuePlayer.playWarningCue(audioOn)
+                    BaristaVoiceCue.HAND_NEAR,
+                    BaristaVoiceCue.ESPRESSO_NEAR,
+                    -> baristaCuePlayer.playPreStageCue(audioOn)
+                    BaristaVoiceCue.HAND_REACHED,
+                    BaristaVoiceCue.ESPRESSO_REACHED,
+                    -> baristaCuePlayer.playTargetReachedCue(audioOn)
+                    else -> Unit
                 }
             },
             onCoachAnnouncement = { msg ->

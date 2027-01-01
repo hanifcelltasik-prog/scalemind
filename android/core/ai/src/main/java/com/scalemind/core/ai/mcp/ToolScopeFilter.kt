@@ -69,6 +69,9 @@ object ToolScopeFilter {
         "barista_get_recent_sessions",
         "barista_save_session_note",
         "barista_delete_session",
+        "barista_list_beans",
+        "barista_save_bean",
+        "barista_select_bean",
     )
 
     private val FORMULA_TOOLS = setOf(
@@ -133,6 +136,7 @@ object ToolScopeFilter {
         "barista", "kopi", "coffee", "v60", "espresso", "pour over", "pourover", "seduh",
         "bloom", "brew", "timemore", "kalita", "aeropress", "origami", "kasuya", "hoffmann",
         "grinder", "dial in", "ekstraksi", "extraction", "tasting", "roast", "sca",
+        "biji", "bean", "beans", "resting", "degas", "stok kopi", "saturasi", "pre-infusion", "replay",
     )
     private val FORMULA_KEYWORDS = listOf(
         "resin", "epoxy", "rasio", "ratio", "roti", "tepung", "flour", "baker", "resep adonan",

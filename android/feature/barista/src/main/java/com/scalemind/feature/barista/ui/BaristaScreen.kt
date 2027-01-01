@@ -1,7 +1,13 @@
 package com.scalemind.feature.barista.ui
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -14,7 +20,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -28,8 +38,12 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -38,7 +52,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.scalemind.core.data.ScaleMindDatabase
-import com.scalemind.core.data.entity.BaristaSessionEntity
 import com.scalemind.core.data.entity.BaristaTelemetryPointEntity
 import com.scalemind.core.ui.components.SkeuoIconButton
 import com.scalemind.core.ui.components.SkeuoLedDot
@@ -51,19 +64,24 @@ import com.scalemind.core.ui.icons.SkeuoIcons
 import com.scalemind.core.ui.theme.LocalSkeuoColors
 import com.scalemind.core.ui.theme.SkeuoTypography
 import com.scalemind.feature.barista.R
+import com.scalemind.feature.barista.components.BaristaGuideCard
+import com.scalemind.feature.barista.components.BrewModeWheel
 import com.scalemind.feature.barista.components.CircularArcRatioGauge
 import com.scalemind.feature.barista.components.DualAxisBrewCurveCanvas
+import com.scalemind.feature.barista.components.FlowBarMeter
+import com.scalemind.feature.barista.components.RatioProgressBar
 import com.scalemind.feature.barista.engine.BaristaBrewController
 import com.scalemind.feature.barista.engine.BaristaBrewMode
 import com.scalemind.feature.barista.engine.BaristaBrewState
 import com.scalemind.feature.barista.engine.BaristaUiState
 import com.scalemind.feature.barista.engine.BrewThermalZone
+import com.scalemind.feature.barista.engine.SaturationPhase
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Locale
 
-private enum class BaristaSubTab { BREW, RECIPES, HISTORY, COACH }
+private enum class BaristaSubTab { BREW, RECIPES, BEANS, HISTORY, COACH }
 
 @Composable
 fun BaristaScreen(
@@ -81,16 +99,23 @@ fun BaristaScreen(
     val uiState by controller.state.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
     val recipes by database.baristaRecipeDao().observeAllRecipesWithSteps()
         .collectAsStateWithLifecycle(initialValue = emptyList(), context = Dispatchers.Main.immediate)
+    val beans by database.baristaBeanDao().observeAll()
+        .collectAsStateWithLifecycle(initialValue = emptyList(), context = Dispatchers.Main.immediate)
     val sessions by database.baristaSessionDao().observeRecentSessions(50)
         .collectAsStateWithLifecycle(initialValue = emptyList(), context = Dispatchers.Main.immediate)
 
     var activeSubTab by rememberSaveable { mutableStateOf(BaristaSubTab.BREW) }
 
-    // Refresh displayed timer smoothly between telemetry packets
-    LaunchedEffect(uiState.snapshot.state) {
-        if (uiState.snapshot.state == BaristaBrewState.BREWING || uiState.snapshot.state == BaristaBrewState.PAUSED) {
+    // Smooth timer, countdown 3-2-1, espresso saturation-slow warning & replay tick loop
+    LaunchedEffect(uiState.snapshot.state, uiState.isReplaying, uiState.isReplayPaused) {
+        if (uiState.isReplaying ||
+            uiState.snapshot.state == BaristaBrewState.BREWING ||
+            uiState.snapshot.state == BaristaBrewState.SATURATING ||
+            uiState.snapshot.state == BaristaBrewState.PAUSED ||
+            uiState.snapshot.state == BaristaBrewState.ARMED_COUNTDOWN
+        ) {
             while (true) {
-                delay(200L)
+                delay(if (uiState.isReplaying) 80L else 150L)
                 controller.refreshTimerTick()
             }
         }
@@ -101,16 +126,17 @@ fun BaristaScreen(
             .fillMaxSize()
             .background(colors.chassisBackground),
     ) {
-        // 4-sub-tab compact bar (Brew | Recipes | History | Coach)
+        // 5-sub-tab compact bar (Brew | Recipes | Beans | History | Coach)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                .padding(horizontal = 8.dp, vertical = 5.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             val tabs = listOf(
                 Triple(BaristaSubTab.BREW, R.string.barista_tab_brew, SkeuoIcons.PourOver),
                 Triple(BaristaSubTab.RECIPES, R.string.barista_tab_recipes, SkeuoIcons.Receipt),
+                Triple(BaristaSubTab.BEANS, R.string.barista_tab_beans, SkeuoIcons.CoffeeCup),
                 Triple(BaristaSubTab.HISTORY, R.string.barista_tab_history, SkeuoIcons.History),
                 Triple(BaristaSubTab.COACH, R.string.barista_tab_coach, SkeuoIcons.Sliders),
             )
@@ -120,8 +146,8 @@ fun BaristaScreen(
                     label = stringResource(labelRes),
                     icon = icon,
                     selected = selected,
-                    height = 38.dp,
-                    horizontalPadding = 6.dp,
+                    height = 36.dp,
+                    horizontalPadding = 4.dp,
                     accentColor = if (selected) accents.peelAmber else null,
                     onClick = { activeSubTab = tab },
                     modifier = Modifier.weight(1f),
@@ -139,21 +165,37 @@ fun BaristaScreen(
                         onToggleUnit = { controller.toggleUnit() },
                         onToggleAudio = { controller.setAudioCueEnabled(!uiState.audioCueEnabled) },
                         onToggleTtsCoach = { controller.setTtsCoachEnabled(!uiState.ttsCoachEnabled) },
+                        onToggleCountdown = { controller.setCountdownEnabled(!uiState.countdownEnabled) },
                         onClearGhost = { controller.clearGhostCurve() },
                         onClearRecipe = { controller.clearActiveRecipe() },
                         onModeSelect = { controller.setMode(it) },
+                        onConfigureDoseRatio = { d, r -> controller.configureDoseAndRatio(d, r) },
                         onLockDose = { controller.lockDoseAndArm() },
                         onTimingClick = { controller.toggleTiming() },
                         onFinishClick = { controller.stopAndFreeze() },
                         onResetClick = { controller.reset() },
                         onTareClick = { controller.requestTare() },
+                        onCycleReplaySpeed = {
+                            val next = when (uiState.replaySpeed) {
+                                1 -> 2
+                                2 -> 4
+                                else -> 1
+                            }
+                            controller.setReplaySpeed(next)
+                        },
+                        onStopReplay = { controller.stopReplay() },
                         onAskAiDialIn = {
                             val snap = uiState.snapshot
                             val recipeName = uiState.activeRecipe?.recipe?.title
-                            val prompt = if (recipeName != null) {
-                                "Analyze my live $recipeName brew (${snap.mode.name}, ${String.format(Locale.US, "%.1fg", snap.doseGrams)} dose, ${String.format(Locale.US, "%.1fg", snap.currentWeightGrams)} yield, ratio 1:${String.format(Locale.US, "%.1f", snap.liveRatio)}, flow ${String.format(Locale.US, "%.1f", snap.flowRateGs)} g/s) and give concise dial-in tips."
+                            val satInfo = if (snap.saturationElapsedMillis > 0L) {
+                                ", saturation ${snap.saturationElapsedMillis / 1000L}s"
                             } else {
-                                "Give concise dial-in tips for my live ${snap.mode.name} brew (${String.format(Locale.US, "%.1fg", snap.doseGrams)} dose, ratio 1:${String.format(Locale.US, "%.1f", snap.liveRatio)}, flow ${String.format(Locale.US, "%.1f", snap.flowRateGs)} g/s)."
+                                ""
+                            }
+                            val prompt = if (recipeName != null) {
+                                "Analyze my live $recipeName brew (${snap.mode.name}, ${String.format(Locale.US, "%.1fg", snap.doseGrams)} dose, ${String.format(Locale.US, "%.1fg", snap.currentWeightGrams)} yield, ratio 1:${String.format(Locale.US, "%.1f", snap.liveRatio)}, flow ${String.format(Locale.US, "%.1f", snap.flowRateGs)} g/s$satInfo) and give concise dial-in tips."
+                            } else {
+                                "Give concise dial-in tips for my live ${snap.mode.name} brew (${String.format(Locale.US, "%.1fg", snap.doseGrams)} dose, ratio 1:${String.format(Locale.US, "%.1f", snap.liveRatio)}, flow ${String.format(Locale.US, "%.1f", snap.flowRateGs)} g/s$satInfo)."
                             }
                             onAskAiPrompt(prompt)
                         },
@@ -186,6 +228,24 @@ fun BaristaScreen(
                     )
                 }
 
+                BaristaSubTab.BEANS -> {
+                    BaristaBeansTab(
+                        beans = beans,
+                        activeBeanId = uiState.activeBeanId,
+                        onSelectBean = { bean -> controller.selectActiveBean(bean) },
+                        onSaveBean = { entity ->
+                            scope.launch(Dispatchers.IO) {
+                                database.baristaBeanDao().upsert(entity)
+                            }
+                        },
+                        onDeleteBean = { id ->
+                            scope.launch(Dispatchers.IO) {
+                                database.baristaBeanDao().deleteById(id)
+                            }
+                        },
+                    )
+                }
+
                 BaristaSubTab.HISTORY -> {
                     BaristaHistoryTab(
                         sessions = sessions,
@@ -194,6 +254,11 @@ fun BaristaScreen(
                         },
                         onUseAsGhostCurve = { session, pts ->
                             controller.setGhostCurve(session.beanName, pts)
+                            activeSubTab = BaristaSubTab.BREW
+                        },
+                        onReplaySession = { session, pts ->
+                            controller.setGhostCurve(session.beanName, pts)
+                            controller.startReplay(session.beanName, pts, speed = 2)
                             activeSubTab = BaristaSubTab.BREW
                         },
                         onAskAiReview = { session ->
@@ -231,6 +296,7 @@ fun BaristaScreen(
                         isConnected = isConnected,
                         onToggleAudio = { controller.setAudioCueEnabled(it) },
                         onToggleTtsCoach = { controller.setTtsCoachEnabled(it) },
+                        onToggleCountdown = { controller.setCountdownEnabled(it) },
                         onOpenBluetoothManager = onOpenBluetoothManager,
                         onAskAiPrompt = onAskAiPrompt,
                     )
@@ -242,7 +308,7 @@ fun BaristaScreen(
     uiState.frozenDraft?.let { draft ->
         BaristaSensorySheet(
             draft = draft,
-            onSave = { entity ->
+            onSave = { entity, deductBeanGrams ->
                 val ptsToSave = draft.recordedPoints.map {
                     BaristaTelemetryPointEntity(
                         sessionId = entity.id,
@@ -252,8 +318,16 @@ fun BaristaScreen(
                         temperatureCelsius = it.temperatureCelsius,
                     )
                 }
+                val beanId = draft.activeBeanId
                 scope.launch(Dispatchers.IO) {
                     database.baristaSessionDao().saveSessionWithTelemetry(entity, ptsToSave)
+                    if (beanId != null && deductBeanGrams != null && deductBeanGrams > 0f) {
+                        database.baristaBeanDao().deductWeight(
+                            beanId = beanId,
+                            usedGrams = deductBeanGrams,
+                            updatedAtMs = System.currentTimeMillis(),
+                        )
+                    }
                 }
                 controller.markSensoryCompleted()
             },
@@ -270,14 +344,18 @@ private fun BaristaBrewBody(
     onToggleUnit: () -> Unit,
     onToggleAudio: () -> Unit,
     onToggleTtsCoach: () -> Unit,
+    onToggleCountdown: () -> Unit,
     onClearGhost: () -> Unit,
     onClearRecipe: () -> Unit,
     onModeSelect: (BaristaBrewMode) -> Unit,
+    onConfigureDoseRatio: (Float, Float) -> Unit,
     onLockDose: () -> Unit,
     onTimingClick: () -> Unit,
     onFinishClick: () -> Unit,
     onResetClick: () -> Unit,
     onTareClick: () -> Unit,
+    onCycleReplaySpeed: () -> Unit,
+    onStopReplay: () -> Unit,
     onAskAiDialIn: () -> Unit,
 ) {
     val colors = LocalSkeuoColors.current
@@ -286,11 +364,32 @@ private fun BaristaBrewBody(
     val pagerState = rememberPagerState(pageCount = { 2 })
     val scope = rememberCoroutineScope()
     var moreExpanded by rememberSaveable { mutableStateOf(false) }
+    var showSetupDialog by remember { mutableStateOf(false) }
+
+    // Timemore-style subtle 2000ms alpha pulse during WAIT_POUR / PAUSED / AUTO_FREEZE
+    val shouldFlash = snapshot.state == BaristaBrewState.PAUSED ||
+        snapshot.state == BaristaBrewState.AUTO_FREEZE ||
+        snapshot.state == BaristaBrewState.ARMED
+    val infiniteTransition = rememberInfiniteTransition(label = "metricFlash")
+    val flashAlpha by infiniteTransition.animateFloat(
+        initialValue = 1f,
+        targetValue = 0.42f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1_000),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "metricFlashAlpha",
+    )
+    val metricAlpha = if (shouldFlash) flashAlpha else 1f
 
     val totalSec = (snapshot.elapsedMillis / 1000L).toInt()
     val timerText = String.format(Locale.US, "%02d:%02d", totalSec / 60, totalSec % 60)
-    val ratioText = String.format(Locale.US, "1:%.1f", snapshot.liveRatio)
-    val weightStr = if (isConnected || snapshot.currentWeightGrams > 0f) {
+    val ratioText = if (snapshot.isSetupComplete) {
+        String.format(Locale.US, "1:%.1f", snapshot.liveRatio)
+    } else {
+        "-:-"
+    }
+    val weightStr = if (isConnected || snapshot.currentWeightGrams > 0f || uiState.isReplaying) {
         ScaleFormatting.formatWeight(snapshot.currentWeightGrams, uiState.displayUnit)
     } else {
         "--.--"
@@ -312,7 +411,9 @@ private fun BaristaBrewBody(
         BaristaBrewState.IDLE -> stringResource(R.string.barista_state_idle)
         BaristaBrewState.DOSING -> stringResource(R.string.barista_state_dosing)
         BaristaBrewState.ARMED -> stringResource(R.string.barista_state_armed)
+        BaristaBrewState.ARMED_COUNTDOWN -> stringResource(R.string.barista_state_countdown, snapshot.countdownRemainingSeconds ?: 3)
         BaristaBrewState.TARE_SETTLING -> stringResource(R.string.barista_state_tare_settling)
+        BaristaBrewState.SATURATING -> stringResource(R.string.barista_state_saturating)
         BaristaBrewState.BREWING -> stringResource(R.string.barista_state_brewing)
         BaristaBrewState.PAUSED -> stringResource(R.string.barista_state_paused, snapshot.pauseRemainingSeconds ?: 0)
         BaristaBrewState.AUTO_FREEZE -> stringResource(R.string.barista_state_frozen)
@@ -320,6 +421,7 @@ private fun BaristaBrewBody(
     }
     val stateLed = when (snapshot.state) {
         BaristaBrewState.BREWING -> colors.ledEmeraldActive
+        BaristaBrewState.SATURATING, BaristaBrewState.ARMED_COUNTDOWN -> accents.peelAmber
         BaristaBrewState.PAUSED, BaristaBrewState.ARMED -> colors.ledAmberThermal
         BaristaBrewState.AUTO_FREEZE -> accents.peelAmber
         else -> colors.labelEngraved
@@ -328,14 +430,59 @@ private fun BaristaBrewBody(
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 12.dp, vertical = 4.dp),
+            .padding(horizontal = 10.dp, vertical = 2.dp),
     ) {
         val isLandscape = maxWidth >= 560.dp && maxWidth > maxHeight
         Column(
             modifier = Modifier.fillMaxSize(),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            // Primary Hero Telemetry Strip (one thing leads: weight readout)
+            // Always-visible tactile Mode Wheel (Manual | Pour-Over | Espresso)
+            BrewModeWheel(
+                selectedMode = snapshot.mode,
+                enabled = !uiState.isBrewActive || uiState.isReplaying,
+                onSelectMode = onModeSelect,
+            )
+
+            // Active Replay Banner
+            if (uiState.isReplaying) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .drawBehind {
+                            drawRoundRect(color = accents.peelAmber.copy(alpha = 0.16f), cornerRadius = CornerRadius(10.dp.toPx()))
+                        }
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = stringResource(R.string.barista_replay_badge, uiState.replaySpeed, uiState.replaySourceTitle.orEmpty()),
+                        style = SkeuoTypography.microLabel.copy(fontWeight = FontWeight.Bold),
+                        color = accents.peelAmberText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        SkeuoTactileButton(
+                            label = "${uiState.replaySpeed}x",
+                            height = 28.dp,
+                            horizontalPadding = 8.dp,
+                            onClick = onCycleReplaySpeed,
+                        )
+                        SkeuoTactileButton(
+                            label = stringResource(R.string.barista_replay_stop),
+                            height = 28.dp,
+                            horizontalPadding = 8.dp,
+                            isDestructive = true,
+                            onClick = onStopReplay,
+                        )
+                    }
+                }
+            }
+
+            // Primary Hero Telemetry Strip
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -344,12 +491,12 @@ private fun BaristaBrewBody(
                         drawRoundRect(color = colors.bezelRecessed, cornerRadius = CornerRadius(r, r))
                         drawRoundRect(
                             color = colors.lcdScreenBackground,
-                            topLeft = androidx.compose.ui.geometry.Offset(3.dp.toPx(), 3.dp.toPx()),
-                            size = androidx.compose.ui.geometry.Size(size.width - 6.dp.toPx(), size.height - 6.dp.toPx()),
+                            topLeft = Offset(3.dp.toPx(), 3.dp.toPx()),
+                            size = Size(size.width - 6.dp.toPx(), size.height - 6.dp.toPx()),
                             cornerRadius = CornerRadius(r - 2.dp.toPx(), r - 2.dp.toPx()),
                         )
                     }
-                    .padding(horizontal = 14.dp, vertical = if (isLandscape) 6.dp else 10.dp),
+                    .padding(horizontal = 12.dp, vertical = if (isLandscape) 6.dp else 8.dp),
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -360,31 +507,47 @@ private fun BaristaBrewBody(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        SkeuoLedDot(color = stateLed, active = snapshot.state == BaristaBrewState.BREWING, size = 8.dp)
+                        SkeuoLedDot(
+                            color = stateLed,
+                            active = snapshot.state == BaristaBrewState.BREWING || snapshot.state == BaristaBrewState.SATURATING,
+                            size = 8.dp,
+                        )
                         Text(
-                            text = "${snapshot.mode.name.replace('_', ' ')} | $stateText",
-                            style = SkeuoTypography.microLabel,
-                            color = colors.labelEngraved,
+                            text = stateText,
+                            style = SkeuoTypography.microLabel.copy(fontWeight = FontWeight.Bold),
+                            color = if (snapshot.state == BaristaBrewState.BREWING) colors.emeraldText else colors.lcdDigitPrimary,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                        )
+                        // 1-tap quick Dose & Ratio setup chip
+                        Text(
+                            text = String.format(Locale.US, "%.1fg | 1:%.1f", snapshot.doseGrams, snapshot.targetRatio),
+                            style = SkeuoTypography.microLabel.copy(fontSize = 9.5.sp),
+                            color = colors.cyanText,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable { showSetupDialog = true }
+                                .drawBehind {
+                                    drawRoundRect(color = colors.accentCyan.copy(alpha = 0.14f), cornerRadius = CornerRadius(6.dp.toPx()))
+                                }
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
                         )
                     }
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            text = tempText?.let { "$it ($thermalLabel)" } ?: thermalLabel,
+                            text = tempText?.let { "$it" } ?: thermalLabel,
                             style = SkeuoTypography.microLabel,
                             color = if (uiState.thermalZone == BrewThermalZone.OPTIMAL) colors.emeraldText else thermalColor,
                             maxLines = 1,
                         )
-                        if (!isConnected) {
+                        if (!isConnected && !uiState.isReplaying) {
                             SkeuoTactileButton(
                                 label = "BT",
                                 icon = SkeuoIcons.Bluetooth,
-                                height = 28.dp,
-                                horizontalPadding = 8.dp,
+                                height = 26.dp,
+                                horizontalPadding = 6.dp,
                                 onClick = onOpenBluetoothManager,
                                 accentColor = colors.ledCrimsonAlert,
                             )
@@ -397,25 +560,38 @@ private fun BaristaBrewBody(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.Bottom,
                 ) {
-                    Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.Bottom,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier.alpha(if (snapshot.state == BaristaBrewState.AUTO_FREEZE) metricAlpha else 1f),
+                    ) {
                         Text(
                             text = weightStr,
-                            style = SkeuoTypography.weightPrimary.copy(fontSize = if (isLandscape) 40.sp else 48.sp),
+                            style = SkeuoTypography.weightPrimary.copy(fontSize = if (isLandscape) 38.sp else 46.sp),
                             color = colors.lcdDigitPrimary,
                             maxLines = 1,
                         )
                         Text(
                             text = uiState.displayUnit.symbol,
-                            style = SkeuoTypography.readoutSecondary.copy(fontSize = 16.sp),
+                            style = SkeuoTypography.readoutSecondary.copy(fontSize = 15.sp),
                             color = colors.labelEngraved,
-                            modifier = Modifier.padding(bottom = 8.dp),
+                            modifier = Modifier.padding(bottom = 7.dp),
                         )
                     }
                     Column(horizontalAlignment = Alignment.End) {
                         Text(
-                            text = timerText,
+                            text = if (snapshot.state == BaristaBrewState.ARMED_COUNTDOWN) {
+                                "00:0${snapshot.countdownRemainingSeconds ?: 3}"
+                            } else {
+                                timerText
+                            },
                             style = SkeuoTypography.readoutSecondary.copy(fontSize = if (isLandscape) 20.sp else 24.sp),
-                            color = if (snapshot.state == BaristaBrewState.BREWING) colors.emeraldText else colors.lcdDigitPrimary,
+                            color = when (snapshot.state) {
+                                BaristaBrewState.BREWING -> colors.emeraldText
+                                BaristaBrewState.ARMED_COUNTDOWN, BaristaBrewState.SATURATING -> accents.peelAmberText
+                                else -> colors.lcdDigitPrimary
+                            },
+                            modifier = Modifier.alpha(metricAlpha),
                         )
                         Text(
                             text = String.format(Locale.US, "%.1f g/s | %s", snapshot.flowRateGs, ratioText),
@@ -426,7 +602,37 @@ private fun BaristaBrewBody(
                 }
             }
 
-            // Active Coach Step Banner
+            // Espresso Saturation / Pre-Infusion Badge (Black Mirror v2.8.1 parity)
+            if (snapshot.mode == BaristaBrewMode.ESPRESSO &&
+                (snapshot.saturationPhase == SaturationPhase.TIMING || snapshot.saturationElapsedMillis > 0L)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .drawBehind {
+                            val bg = if (snapshot.saturationSlowWarning) colors.ledAmberThermal else colors.accentCyan
+                            drawRoundRect(color = bg.copy(alpha = 0.16f), cornerRadius = CornerRadius(8.dp.toPx()))
+                        }
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = stringResource(R.string.barista_saturation_label, (snapshot.saturationElapsedMillis / 1000L).toInt()),
+                        style = SkeuoTypography.microLabel.copy(fontWeight = FontWeight.Bold),
+                        color = if (snapshot.saturationSlowWarning) colors.amberText else colors.cyanText,
+                    )
+                    if (snapshot.saturationSlowWarning) {
+                        Text(
+                            text = stringResource(R.string.barista_saturation_slow),
+                            style = SkeuoTypography.microLabel,
+                            color = colors.amberText,
+                        )
+                    }
+                }
+            }
+
+            // Active Recipe Coach Step Banner
             uiState.coachStatus?.activeStage?.let { stage ->
                 Row(
                     modifier = Modifier
@@ -450,7 +656,7 @@ private fun BaristaBrewBody(
                                 style = Stroke(width = 1.dp.toPx()),
                             )
                         }
-                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -477,7 +683,7 @@ private fun BaristaBrewBody(
                 }
             }
 
-            // Active Visualization (Landscape: side-by-side; Portrait: swipeable Gauge/Curve + metrics strip)
+            // Main Visualization Stage
             if (isLandscape) {
                 Row(
                     modifier = Modifier
@@ -490,18 +696,25 @@ private fun BaristaBrewBody(
                         targetWaterGrams = snapshot.targetWaterGrams,
                         liveRatio = snapshot.liveRatio,
                         targetRatio = snapshot.targetRatio,
+                        ratioKind = snapshot.ratioKind,
+                        setupComplete = snapshot.isSetupComplete,
                         isEspressoMode = snapshot.mode == BaristaBrewMode.ESPRESSO,
                         isInTargetZone = uiState.coachStatus?.isWithinTargetWindow == true,
                         modifier = Modifier
-                            .weight(0.42f)
+                            .weight(0.38f)
                             .fillMaxHeight(),
+                    )
+                    FlowBarMeter(
+                        flowRateGs = snapshot.flowRateGs,
+                        isEspressoMode = snapshot.mode == BaristaBrewMode.ESPRESSO,
+                        modifier = Modifier.fillMaxHeight(),
                     )
                     DualAxisBrewCurveCanvas(
                         points = uiState.recordedPoints,
                         ghostPoints = uiState.ghostPoints,
                         targetMaxMassGrams = snapshot.targetWaterGrams,
                         modifier = Modifier
-                            .weight(0.58f)
+                            .weight(0.52f)
                             .fillMaxHeight(),
                     )
                 }
@@ -514,7 +727,7 @@ private fun BaristaBrewBody(
                         label = stringResource(R.string.barista_label_stage_gauge),
                         icon = SkeuoIcons.Gauge,
                         selected = pagerState.currentPage == 0,
-                        height = 34.dp,
+                        height = 32.dp,
                         onClick = { scope.launch { pagerState.animateScrollToPage(0) } },
                         accentColor = if (pagerState.currentPage == 0) accents.peelAmber else null,
                         modifier = Modifier.weight(1f),
@@ -523,7 +736,7 @@ private fun BaristaBrewBody(
                         label = stringResource(R.string.barista_label_stage_curve),
                         icon = SkeuoIcons.LineChart,
                         selected = pagerState.currentPage == 1,
-                        height = 34.dp,
+                        height = 32.dp,
                         onClick = { scope.launch { pagerState.animateScrollToPage(1) } },
                         accentColor = if (pagerState.currentPage == 1) accents.massCurveCyan else null,
                         modifier = Modifier.weight(1f),
@@ -537,15 +750,29 @@ private fun BaristaBrewBody(
                         .weight(1f),
                 ) { page ->
                     if (page == 0) {
-                        CircularArcRatioGauge(
-                            currentWeightGrams = snapshot.currentWeightGrams,
-                            targetWaterGrams = snapshot.targetWaterGrams,
-                            liveRatio = snapshot.liveRatio,
-                            targetRatio = snapshot.targetRatio,
-                            isEspressoMode = snapshot.mode == BaristaBrewMode.ESPRESSO,
-                            isInTargetZone = uiState.coachStatus?.isWithinTargetWindow == true,
+                        Row(
                             modifier = Modifier.fillMaxSize(),
-                        )
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            CircularArcRatioGauge(
+                                currentWeightGrams = snapshot.currentWeightGrams,
+                                targetWaterGrams = snapshot.targetWaterGrams,
+                                liveRatio = snapshot.liveRatio,
+                                targetRatio = snapshot.targetRatio,
+                                ratioKind = snapshot.ratioKind,
+                                setupComplete = snapshot.isSetupComplete,
+                                isEspressoMode = snapshot.mode == BaristaBrewMode.ESPRESSO,
+                                isInTargetZone = uiState.coachStatus?.isWithinTargetWindow == true,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight(),
+                            )
+                            FlowBarMeter(
+                                flowRateGs = snapshot.flowRateGs,
+                                isEspressoMode = snapshot.mode == BaristaBrewMode.ESPRESSO,
+                                modifier = Modifier.fillMaxHeight(),
+                            )
+                        }
                     } else {
                         DualAxisBrewCurveCanvas(
                             points = uiState.recordedPoints,
@@ -555,55 +782,19 @@ private fun BaristaBrewBody(
                         )
                     }
                 }
-
-                // Compact Dose / Peak Flow / Target Water readout strip
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    MetricMiniTile(
-                        label = stringResource(R.string.barista_label_dose),
-                        value = "${ScaleFormatting.formatWeight(snapshot.doseGrams, uiState.displayUnit)}${uiState.displayUnit.symbol}",
-                        modifier = Modifier.weight(1f),
-                    )
-                    MetricMiniTile(
-                        label = stringResource(R.string.barista_label_target_ratio),
-                        value = "${snapshot.targetWaterGrams.toInt()}g ($ratioText)",
-                        modifier = Modifier.weight(1.2f),
-                    )
-                    MetricMiniTile(
-                        label = stringResource(R.string.barista_label_flow),
-                        value = String.format(Locale.US, "%.1f g/s", uiState.peakFlowGs),
-                        modifier = Modifier.weight(1f),
-                    )
-                }
             }
 
-            // Expandable Options Tray (Mode Switcher, Lock Dose, Unit, Audio, TTS Coach, Ghost/Recipe, Ask AI)
+            // Fixed 80% target marker horizontal ratio progress bar
+            RatioProgressBar(
+                currentWeightGrams = snapshot.currentWeightGrams,
+                targetWaterGrams = snapshot.targetWaterGrams,
+                ratioKind = snapshot.ratioKind,
+            )
+
+            // Expandable Options Tray (Lock Dose, Unit, Audio, TTS Coach, Countdown, Ask AI, Clear Ghost/Recipe)
             AnimatedVisibility(visible = moreExpanded) {
                 SkeuoSectionCard {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            listOf(
-                                BaristaBrewMode.MANUAL to R.string.barista_mode_manual,
-                                BaristaBrewMode.POUR_OVER to R.string.barista_mode_pour_over,
-                                BaristaBrewMode.ESPRESSO to R.string.barista_mode_espresso,
-                            ).forEach { (mode, resId) ->
-                                SkeuoTactileButton(
-                                    label = stringResource(resId),
-                                    selected = snapshot.mode == mode,
-                                    height = 36.dp,
-                                    horizontalPadding = 6.dp,
-                                    accentColor = if (snapshot.mode == mode) accents.peelAmber else null,
-                                    onClick = { onModeSelect(mode) },
-                                    modifier = Modifier.weight(1f),
-                                )
-                            }
-                        }
-
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -621,22 +812,6 @@ private fun BaristaBrewBody(
                                     modifier = Modifier.weight(1f),
                                 )
                             }
-                            if (snapshot.state == BaristaBrewState.BREWING ||
-                                snapshot.state == BaristaBrewState.PAUSED ||
-                                snapshot.state == BaristaBrewState.AUTO_FREEZE
-                            ) {
-                                SkeuoTactileButton(
-                                    label = stringResource(R.string.barista_btn_finish),
-                                    icon = SkeuoIcons.Check,
-                                    height = 36.dp,
-                                    onClick = {
-                                        onFinishClick()
-                                        moreExpanded = false
-                                    },
-                                    accentColor = colors.ledEmeraldActive,
-                                    modifier = Modifier.weight(1f),
-                                )
-                            }
                             SkeuoTactileButton(
                                 label = stringResource(R.string.barista_btn_reset),
                                 icon = SkeuoIcons.Reset,
@@ -645,7 +820,7 @@ private fun BaristaBrewBody(
                                     onResetClick()
                                     moreExpanded = false
                                 },
-                                modifier = Modifier.weight(0.85f),
+                                modifier = Modifier.weight(0.9f),
                             )
                             SkeuoTactileButton(
                                 label = if (uiState.displayUnit == MassUnit.GRAMS) {
@@ -710,22 +885,36 @@ private fun BaristaBrewBody(
                             Switch(
                                 checked = uiState.ttsCoachEnabled,
                                 onCheckedChange = { onToggleTtsCoach() },
-                                colors = SwitchDefaults.colors(
-                                    checkedTrackColor = colors.ledEmeraldActive,
-                                    checkedThumbColor = colors.surfaceElevated,
-                                ),
+                                colors = SwitchDefaults.colors(checkedTrackColor = colors.ledEmeraldActive),
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = stringResource(R.string.barista_coach_countdown_title),
+                                style = SkeuoTypography.microLabel,
+                                color = colors.lcdDigitPrimary,
+                            )
+                            Switch(
+                                checked = uiState.countdownEnabled,
+                                onCheckedChange = { onToggleCountdown() },
+                                colors = SwitchDefaults.colors(checkedTrackColor = accents.peelAmber),
                             )
                         }
                     }
                 }
             }
 
-            // Primary Action Dock (always visible, thumb-friendly 46dp)
+            // 3-Slot Tactile BrewControlButtonView Dock: Tare | Start/Pause/Resume | Finish/More
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(bottom = 2.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 SkeuoTactileButton(
@@ -733,82 +922,150 @@ private fun BaristaBrewBody(
                     icon = SkeuoIcons.Tare,
                     height = 46.dp,
                     onClick = onTareClick,
-                    modifier = Modifier.weight(0.9f),
+                    modifier = Modifier.weight(0.85f),
                 )
-                val primaryLabel = when (snapshot.state) {
-                    BaristaBrewState.BREWING -> stringResource(R.string.barista_btn_pause)
-                    BaristaBrewState.PAUSED -> stringResource(R.string.barista_btn_resume)
-                    BaristaBrewState.AUTO_FREEZE, BaristaBrewState.COMPLETED -> stringResource(R.string.barista_btn_reset)
+                val primaryLabel = when {
+                    uiState.isReplaying && uiState.isReplayPaused -> stringResource(R.string.barista_btn_resume)
+                    uiState.isReplaying -> stringResource(R.string.barista_btn_pause)
+                    snapshot.state == BaristaBrewState.BREWING || snapshot.state == BaristaBrewState.SATURATING -> stringResource(R.string.barista_btn_pause)
+                    snapshot.state == BaristaBrewState.PAUSED -> stringResource(R.string.barista_btn_resume)
+                    snapshot.state == BaristaBrewState.AUTO_FREEZE || snapshot.state == BaristaBrewState.COMPLETED -> stringResource(R.string.barista_btn_reset)
                     else -> stringResource(R.string.barista_btn_start)
                 }
-                val primaryIcon = when (snapshot.state) {
-                    BaristaBrewState.BREWING -> SkeuoIcons.Pause
-                    BaristaBrewState.AUTO_FREEZE, BaristaBrewState.COMPLETED -> SkeuoIcons.Reset
+                val primaryIcon = when {
+                    (uiState.isReplaying && !uiState.isReplayPaused) ||
+                        snapshot.state == BaristaBrewState.BREWING ||
+                        snapshot.state == BaristaBrewState.SATURATING -> SkeuoIcons.Pause
+                    snapshot.state == BaristaBrewState.AUTO_FREEZE || snapshot.state == BaristaBrewState.COMPLETED -> SkeuoIcons.Reset
                     else -> SkeuoIcons.Play
                 }
-                val primaryAccent = when (snapshot.state) {
-                    BaristaBrewState.BREWING -> colors.ledAmberThermal
-                    BaristaBrewState.AUTO_FREEZE, BaristaBrewState.COMPLETED -> accents.peelAmber
+                val primaryAccent = when {
+                    snapshot.state == BaristaBrewState.BREWING || snapshot.state == BaristaBrewState.SATURATING -> colors.ledAmberThermal
+                    snapshot.state == BaristaBrewState.AUTO_FREEZE || snapshot.state == BaristaBrewState.COMPLETED -> accents.peelAmber
                     else -> colors.ledEmeraldActive
                 }
                 SkeuoTactileButton(
                     label = primaryLabel,
                     icon = primaryIcon,
-                    selected = snapshot.state == BaristaBrewState.BREWING,
+                    selected = snapshot.state == BaristaBrewState.BREWING || snapshot.state == BaristaBrewState.SATURATING,
                     height = 46.dp,
                     accentColor = primaryAccent,
                     onClick = onTimingClick,
-                    modifier = Modifier.weight(1.3f),
+                    modifier = Modifier.weight(1.25f),
                 )
-                SkeuoTactileButton(
-                    label = stringResource(if (moreExpanded) R.string.barista_label_less else R.string.barista_label_more),
-                    icon = if (moreExpanded) SkeuoIcons.ChevronDown else SkeuoIcons.ChevronUp,
-                    selected = moreExpanded,
-                    height = 46.dp,
-                    horizontalPadding = 8.dp,
-                    onClick = { moreExpanded = !moreExpanded },
-                    modifier = Modifier.weight(0.7f),
-                )
+                if (snapshot.state == BaristaBrewState.BREWING ||
+                    snapshot.state == BaristaBrewState.PAUSED ||
+                    snapshot.state == BaristaBrewState.SATURATING
+                ) {
+                    SkeuoTactileButton(
+                        label = stringResource(R.string.barista_btn_finish),
+                        icon = SkeuoIcons.Check,
+                        height = 46.dp,
+                        horizontalPadding = 8.dp,
+                        accentColor = colors.ledEmeraldActive,
+                        onClick = onFinishClick,
+                        modifier = Modifier.weight(0.85f),
+                    )
+                } else {
+                    SkeuoTactileButton(
+                        label = stringResource(if (moreExpanded) R.string.barista_label_less else R.string.barista_label_more),
+                        icon = if (moreExpanded) SkeuoIcons.ChevronDown else SkeuoIcons.ChevronUp,
+                        selected = moreExpanded,
+                        height = 46.dp,
+                        horizontalPadding = 6.dp,
+                        onClick = { moreExpanded = !moreExpanded },
+                        modifier = Modifier.weight(0.75f),
+                    )
+                }
             }
         }
+    }
+
+    if (showSetupDialog) {
+        DoseRatioSetupDialog(
+            initialDose = snapshot.doseGrams,
+            initialRatio = snapshot.targetRatio,
+            onDismiss = { showSetupDialog = false },
+            onApply = { d, r ->
+                onConfigureDoseRatio(d, r)
+                showSetupDialog = false
+            },
+        )
     }
 }
 
 @Composable
-private fun MetricMiniTile(
-    label: String,
-    value: String,
-    modifier: Modifier = Modifier,
+private fun DoseRatioSetupDialog(
+    initialDose: Float,
+    initialRatio: Float,
+    onDismiss: () -> Unit,
+    onApply: (Float, Float) -> Unit,
 ) {
     val colors = LocalSkeuoColors.current
-    Column(
-        modifier = modifier
-            .drawBehind {
-                val r = 10.dp.toPx()
-                drawRoundRect(color = colors.surfaceElevated, cornerRadius = CornerRadius(r, r))
-                drawRoundRect(
-                    color = colors.dividerHairline,
-                    cornerRadius = CornerRadius(r, r),
-                    style = Stroke(width = 1.dp.toPx()),
+    var doseStr by remember { mutableStateOf(String.format(Locale.US, "%.1f", initialDose)) }
+    var ratioStr by remember { mutableStateOf(String.format(Locale.US, "%.1f", initialRatio)) }
+
+    val fieldColors = OutlinedTextFieldDefaults.colors(
+        focusedBorderColor = colors.accentCyan,
+        unfocusedBorderColor = colors.dividerHairline,
+        focusedTextColor = colors.lcdDigitPrimary,
+        unfocusedTextColor = colors.lcdDigitPrimary,
+        focusedLabelColor = colors.cyanText,
+        unfocusedLabelColor = colors.labelEngraved,
+        cursorColor = colors.accentCyan,
+    )
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = colors.chassisBackground,
+        title = {
+            Text(
+                text = stringResource(R.string.barista_setup_dialog_title),
+                style = SkeuoTypography.cardTitle,
+                color = colors.lcdDigitPrimary,
+            )
+        },
+        text = {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = doseStr,
+                    onValueChange = { if (it.all { c -> c.isDigit() || c == '.' }) doseStr = it },
+                    label = { Text(stringResource(R.string.barista_builder_dose)) },
+                    singleLine = true,
+                    colors = fieldColors,
+                    modifier = Modifier.weight(1f),
+                )
+                OutlinedTextField(
+                    value = ratioStr,
+                    onValueChange = { if (it.all { c -> c.isDigit() || c == '.' }) ratioStr = it },
+                    label = { Text(stringResource(R.string.barista_setup_ratio_label)) },
+                    singleLine = true,
+                    colors = fieldColors,
+                    modifier = Modifier.weight(1f),
                 )
             }
-            .padding(horizontal = 8.dp, vertical = 6.dp),
-    ) {
-        Text(
-            text = label,
-            style = SkeuoTypography.microLabel.copy(fontSize = 9.5.sp),
-            color = colors.labelEngraved,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Text(
-            text = value,
-            style = SkeuoTypography.chipLabel.copy(fontWeight = FontWeight.SemiBold),
-            color = colors.lcdDigitPrimary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-    }
+        },
+        confirmButton = {
+            SkeuoTactileButton(
+                label = stringResource(R.string.barista_setup_apply),
+                icon = SkeuoIcons.Check,
+                height = 42.dp,
+                accentColor = colors.ledEmeraldActive,
+                onClick = {
+                    val d = (doseStr.toFloatOrNull() ?: initialDose).coerceIn(1f, 500f)
+                    val r = (ratioStr.toFloatOrNull() ?: initialRatio).coerceIn(0.5f, 40f)
+                    onApply(d, r)
+                },
+            )
+        },
+        dismissButton = {
+            SkeuoTactileButton(
+                label = stringResource(R.string.barista_builder_cancel),
+                height = 42.dp,
+                onClick = onDismiss,
+            )
+        },
+    )
 }
 
 @Composable
@@ -817,6 +1074,7 @@ private fun BaristaCoachTab(
     isConnected: Boolean,
     onToggleAudio: (Boolean) -> Unit,
     onToggleTtsCoach: (Boolean) -> Unit,
+    onToggleCountdown: (Boolean) -> Unit,
     onOpenBluetoothManager: () -> Unit,
     onAskAiPrompt: (String) -> Unit,
 ) {
@@ -834,55 +1092,32 @@ private fun BaristaCoachTab(
 
         SkeuoSectionCard {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = stringResource(R.string.barista_coach_audio_title),
-                            style = SkeuoTypography.body.copy(fontWeight = FontWeight.SemiBold),
-                            color = colors.lcdDigitPrimary,
-                        )
-                        Text(
-                            text = stringResource(R.string.barista_coach_audio_desc),
-                            style = SkeuoTypography.microLabel.copy(fontWeight = FontWeight.Normal),
-                            color = colors.labelEngraved,
-                        )
-                    }
-                    Switch(
-                        checked = uiState.audioCueEnabled,
-                        onCheckedChange = onToggleAudio,
-                        colors = SwitchDefaults.colors(checkedTrackColor = colors.ledEmeraldActive),
-                    )
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = stringResource(R.string.barista_coach_tts_title),
-                            style = SkeuoTypography.body.copy(fontWeight = FontWeight.SemiBold),
-                            color = colors.lcdDigitPrimary,
-                        )
-                        Text(
-                            text = stringResource(R.string.barista_coach_tts_desc),
-                            style = SkeuoTypography.microLabel.copy(fontWeight = FontWeight.Normal),
-                            color = colors.labelEngraved,
-                        )
-                    }
-                    Switch(
-                        checked = uiState.ttsCoachEnabled,
-                        onCheckedChange = onToggleTtsCoach,
-                        colors = SwitchDefaults.colors(checkedTrackColor = accents.peelAmber),
-                    )
-                }
+                ToggleRow(
+                    title = stringResource(R.string.barista_coach_audio_title),
+                    desc = stringResource(R.string.barista_coach_audio_desc),
+                    checked = uiState.audioCueEnabled,
+                    onCheckedChange = onToggleAudio,
+                    accent = colors.ledEmeraldActive,
+                )
+                ToggleRow(
+                    title = stringResource(R.string.barista_coach_tts_title),
+                    desc = stringResource(R.string.barista_coach_tts_desc),
+                    checked = uiState.ttsCoachEnabled,
+                    onCheckedChange = onToggleTtsCoach,
+                    accent = accents.peelAmber,
+                )
+                ToggleRow(
+                    title = stringResource(R.string.barista_coach_countdown_title),
+                    desc = stringResource(R.string.barista_coach_countdown_desc),
+                    checked = uiState.countdownEnabled,
+                    onCheckedChange = onToggleCountdown,
+                    accent = colors.accentCyan,
+                )
             }
         }
+
+        // Interactive 6-step lightweight Canvas Brew Guide
+        BaristaGuideCard()
 
         SkeuoSectionCard {
             Row(
@@ -923,22 +1158,12 @@ private fun BaristaCoachTab(
             }
         }
 
-        SkeuoSectionHeader(title = stringResource(R.string.barista_coach_modes_title))
-        SkeuoSectionCard {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                ModeExplainRow(stringResource(R.string.barista_mode_manual), stringResource(R.string.barista_coach_mode_manual_desc))
-                ModeExplainRow(stringResource(R.string.barista_mode_pour_over), stringResource(R.string.barista_coach_mode_pour_desc))
-                ModeExplainRow(stringResource(R.string.barista_mode_espresso), stringResource(R.string.barista_coach_mode_esp_desc))
-            }
-        }
-
         SkeuoSectionHeader(title = stringResource(R.string.barista_coach_prompts_title))
-        val prompts = listOf(
+        listOf(
             stringResource(R.string.barista_coach_prompt_recipe),
             stringResource(R.string.barista_coach_prompt_dialin),
             stringResource(R.string.barista_coach_prompt_review),
-        )
-        prompts.forEach { prompt ->
+        ).forEach { prompt ->
             SkeuoTactileButton(
                 label = prompt,
                 icon = SkeuoIcons.Assistant,
@@ -952,18 +1177,35 @@ private fun BaristaCoachTab(
 }
 
 @Composable
-private fun ModeExplainRow(title: String, desc: String) {
+private fun ToggleRow(
+    title: String,
+    desc: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    accent: androidx.compose.ui.graphics.Color,
+) {
     val colors = LocalSkeuoColors.current
-    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Text(
-            text = title,
-            style = SkeuoTypography.chipLabel.copy(fontWeight = FontWeight.SemiBold),
-            color = colors.cyanText,
-        )
-        Text(
-            text = desc,
-            style = SkeuoTypography.microLabel.copy(fontWeight = FontWeight.Normal),
-            color = colors.labelEngraved,
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = SkeuoTypography.body.copy(fontWeight = FontWeight.SemiBold),
+                color = colors.lcdDigitPrimary,
+            )
+            Text(
+                text = desc,
+                style = SkeuoTypography.microLabel.copy(fontWeight = FontWeight.Normal),
+                color = colors.labelEngraved,
+            )
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(checkedTrackColor = accent),
         )
     }
 }

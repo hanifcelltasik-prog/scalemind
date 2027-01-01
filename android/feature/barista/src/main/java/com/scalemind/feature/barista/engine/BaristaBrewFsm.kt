@@ -8,11 +8,31 @@ enum class BaristaBrewMode {
     ESPRESSO,
 }
 
+enum class RatioKind {
+    POWDER_WATER,
+    POWDER_LIQUID,
+}
+
+enum class SaturationPhase {
+    HIDDEN,
+    WAITING,
+    TIMING,
+    COMPLETED,
+}
+
+enum class MissingSetupField {
+    POWDER_WEIGHT,
+    POWDER_WATER_RATIO,
+    POWDER_LIQUID_RATIO,
+}
+
 enum class BaristaBrewState {
     IDLE,
     DOSING,
     ARMED,
+    ARMED_COUNTDOWN,
     TARE_SETTLING,
+    SATURATING,
     BREWING,
     PAUSED,
     AUTO_FREEZE,
@@ -25,11 +45,16 @@ sealed interface BrewSideEffect {
     data object BrewAutoPaused : BrewSideEffect
     data object BrewAutoResumed : BrewSideEffect
     data object BrewAutoFrozen : BrewSideEffect
+    data class CountdownTick(val secondsRemaining: Int) : BrewSideEffect
+    data object CountdownComplete : BrewSideEffect
+    data object SaturationStarted : BrewSideEffect
+    data object SaturationSlow : BrewSideEffect
 }
 
 data class BrewFsmSnapshot(
     val mode: BaristaBrewMode,
     val state: BaristaBrewState,
+    val ratioKind: RatioKind,
     val doseGrams: Float,
     val currentWeightGrams: Float,
     val flowRateGs: Float,
@@ -40,7 +65,15 @@ data class BrewFsmSnapshot(
     val frozenWeightGrams: Float?,
     val frozenElapsedMillis: Long?,
     val pauseRemainingSeconds: Int?,
-)
+    val countdownRemainingSeconds: Int?,
+    val saturationPhase: SaturationPhase,
+    val saturationElapsedMillis: Long,
+    val saturationSlowWarning: Boolean,
+    val missingSetupFields: List<MissingSetupField>,
+) {
+    val isSetupComplete: Boolean
+        get() = missingSetupFields.isEmpty()
+}
 
 data class BrewFsmStepResult(
     val snapshot: BrewFsmSnapshot,
@@ -48,24 +81,24 @@ data class BrewFsmStepResult(
 )
 
 /**
- * Deterministic, hardened brew state machine supporting MANUAL, POUR_OVER, and ESPRESSO modes.
- * Driven purely by injected timestamps and telemetry samples so it is 100% deterministic in tests.
- *
- * Hardening fixes over SmartScale TimemoreBrewFsm:
- * - Anti-false-start guard: POUR_OVER ARMED->BREWING requires sustained rise (>=0.8g in 200ms)
- *   OR 2 consecutive frames >= 0.6g (eliminates single-spike table-bump triggers).
- * - Post-tare cooldown (350ms) so hardware tare transients do not trigger auto-start.
- * - Explicit pause()/resume() helpers for clean bidirectional AI tool control.
+ * Deterministic, hardened brew state machine inspired by Timemore Black Mirror v2.8.1:
+ * - Modes: MANUAL, POUR_OVER (POWDER_WATER), ESPRESSO (POWDER_LIQUID).
+ * - Optional 3-2-1 Pour-Over countdown (default OFF for instant pour readiness).
+ * - Espresso Saturation / Pre-Infusion sub-phase with 8s slow-drip warning.
+ * - Anti-false-start sustained pour guard (>=0.8g burst or 2x >=0.6g) + 350ms post-tare cooldown.
+ * - Setup completeness guard (MissingSetupField) without breaking default usability.
  */
 class BaristaBrewFsm(
     initialMode: BaristaBrewMode = BaristaBrewMode.POUR_OVER,
     initialDoseGrams: Float = 15.0f,
     initialTargetRatio: Float = 15.0f,
+    initialCountdownEnabled: Boolean = false,
 ) {
     private var mode: BaristaBrewMode = initialMode
     private var state: BaristaBrewState = BaristaBrewState.IDLE
-    private var doseGrams: Float = initialDoseGrams.coerceAtLeast(0.1f)
-    private var targetRatio: Float = initialTargetRatio.coerceAtLeast(0.5f)
+    private var doseGrams: Float = initialDoseGrams.coerceAtLeast(0.0f)
+    private var targetRatio: Float = initialTargetRatio.coerceAtLeast(0.0f)
+    private var countdownEnabled: Boolean = initialCountdownEnabled
 
     private var baselineOffsetGrams: Float = 0f
     private var currentBrewedWeightGrams: Float = 0f
@@ -85,9 +118,17 @@ class BaristaBrewFsm(
     private var stabilityAnchorGrams: Float = 0f
     private var stabilityStartMs: Long = -1L
 
-    // Espresso tare-settling guard
+    // Optional 3-2-1 Pour-Over countdown
+    private var countdownStartMs: Long = 0L
+    private var lastCountdownTickSec: Int = -1
+
+    // Espresso tare-settling & saturation (pre-infusion) tracking
     private var tareSettlingStartMs: Long = 0L
     private var sawPostTareZero: Boolean = false
+    private var saturationPhase: SaturationPhase = SaturationPhase.HIDDEN
+    private var saturationStartMs: Long = 0L
+    private var saturationElapsedMs: Long = 0L
+    private var saturationSlowEmitted: Boolean = false
 
     // Post-tare transient cooldown (ms)
     private var tareCooldownUntilMs: Long = 0L
@@ -100,6 +141,12 @@ class BaristaBrewFsm(
     private val recentWindowGrams = FloatArray(8)
     private var recentCount = 0
     private var recentWriteIdx = 0
+
+    fun setCountdownEnabled(enabled: Boolean) {
+        countdownEnabled = enabled
+    }
+
+    fun isCountdownEnabled(): Boolean = countdownEnabled
 
     fun setMode(newMode: BaristaBrewMode, nowMs: Long = 0L): BrewFsmSnapshot {
         if (mode == newMode) return snapshot(nowMs)
@@ -116,17 +163,23 @@ class BaristaBrewFsm(
     }
 
     fun configureDoseAndRatio(dose: Float, ratio: Float, nowMs: Long = 0L): BrewFsmSnapshot {
-        if (dose.isFinite()) doseGrams = dose.coerceIn(0.5f, 500f)
-        if (ratio.isFinite()) targetRatio = ratio.coerceIn(0.5f, 40f)
+        if (dose.isFinite()) doseGrams = dose.coerceIn(0f, 500f)
+        if (ratio.isFinite()) targetRatio = ratio.coerceIn(0f, 40f)
         return snapshot(nowMs)
     }
 
     fun lockDoseAndArm(nowMs: Long, currentScaleGrams: Float = 0f): BrewFsmSnapshot {
         if (state == BaristaBrewState.IDLE || state == BaristaBrewState.DOSING) {
             baselineOffsetGrams = if (currentScaleGrams.isFinite()) currentScaleGrams.coerceAtLeast(0f) else 0f
-            state = BaristaBrewState.ARMED
             consecutiveRiseSamples = 0
             clearRecentWindow()
+            if (mode == BaristaBrewMode.POUR_OVER && countdownEnabled) {
+                state = BaristaBrewState.ARMED_COUNTDOWN
+                countdownStartMs = nowMs
+                lastCountdownTickSec = -1
+            } else {
+                state = BaristaBrewState.ARMED
+            }
         }
         return snapshot(nowMs)
     }
@@ -146,8 +199,14 @@ class BaristaBrewFsm(
         frozenElapsedMillis = null
         stabilityAnchorGrams = 0f
         stabilityStartMs = -1L
+        countdownStartMs = 0L
+        lastCountdownTickSec = -1
         tareSettlingStartMs = 0L
         sawPostTareZero = false
+        saturationPhase = if (mode == BaristaBrewMode.ESPRESSO) SaturationPhase.WAITING else SaturationPhase.HIDDEN
+        saturationStartMs = 0L
+        saturationElapsedMs = 0L
+        saturationSlowEmitted = false
         tareCooldownUntilMs = 0L
         consecutiveRiseSamples = 0
         clearRecentWindow()
@@ -171,11 +230,36 @@ class BaristaBrewFsm(
         return snapshot(nowMs)
     }
 
+    /** Advances countdown timer even when telemetry packets are quiet. */
+    fun tick(nowMs: Long): BrewFsmStepResult {
+        val effects = mutableListOf<BrewSideEffect>()
+        if (state == BaristaBrewState.ARMED_COUNTDOWN) {
+            advanceCountdown(nowMs, effects)
+        } else if (state == BaristaBrewState.SATURATING) {
+            saturationElapsedMs = (nowMs - saturationStartMs).coerceAtLeast(0L)
+            if (!saturationSlowEmitted && saturationElapsedMs >= ESPRESSO_SATURATION_SLOW_MS) {
+                saturationSlowEmitted = true
+                effects += BrewSideEffect.SaturationSlow
+            }
+        }
+        return BrewFsmStepResult(snapshot(nowMs), effects)
+    }
+
     fun startBrewing(nowMs: Long): BrewFsmStepResult {
         val effects = mutableListOf<BrewSideEffect>()
         when (state) {
-            BaristaBrewState.IDLE, BaristaBrewState.DOSING, BaristaBrewState.ARMED -> {
-                activeBrewedMs = 0L
+            BaristaBrewState.IDLE,
+            BaristaBrewState.DOSING,
+            BaristaBrewState.ARMED,
+            BaristaBrewState.ARMED_COUNTDOWN,
+            BaristaBrewState.SATURATING,
+            -> {
+                if (state == BaristaBrewState.SATURATING) {
+                    saturationElapsedMs = (nowMs - saturationStartMs).coerceAtLeast(0L)
+                    saturationPhase = SaturationPhase.COMPLETED
+                } else {
+                    activeBrewedMs = 0L
+                }
                 segmentStartMs = nowMs
                 frozenWeightGrams = null
                 frozenElapsedMillis = null
@@ -220,7 +304,12 @@ class BaristaBrewFsm(
     }
 
     fun toggleTiming(nowMs: Long): BrewFsmStepResult = when (state) {
-        BaristaBrewState.IDLE, BaristaBrewState.DOSING, BaristaBrewState.ARMED -> startBrewing(nowMs)
+        BaristaBrewState.IDLE,
+        BaristaBrewState.DOSING,
+        BaristaBrewState.ARMED,
+        BaristaBrewState.ARMED_COUNTDOWN,
+        BaristaBrewState.SATURATING,
+        -> startBrewing(nowMs)
         BaristaBrewState.BREWING -> pauseBrewing(nowMs)
         BaristaBrewState.PAUSED -> resumeBrewing(nowMs)
         BaristaBrewState.AUTO_FREEZE, BaristaBrewState.COMPLETED -> BrewFsmStepResult(reset(nowMs), emptyList())
@@ -229,7 +318,14 @@ class BaristaBrewFsm(
 
     fun stopAndFreeze(nowMs: Long): BrewFsmStepResult {
         val effects = mutableListOf<BrewSideEffect>()
-        if (state == BaristaBrewState.BREWING || state == BaristaBrewState.PAUSED) {
+        if (state == BaristaBrewState.BREWING ||
+            state == BaristaBrewState.PAUSED ||
+            state == BaristaBrewState.SATURATING
+        ) {
+            if (state == BaristaBrewState.SATURATING) {
+                saturationElapsedMs = (nowMs - saturationStartMs).coerceAtLeast(0L)
+                saturationPhase = SaturationPhase.COMPLETED
+            }
             val totalMs = currentElapsedMillis(nowMs)
             activeBrewedMs = totalMs
             frozenElapsedMillis = totalMs
@@ -275,7 +371,7 @@ class BaristaBrewFsm(
                 handlePourOver(safeWeight, deltaFromPrev, nowMs, effects)
             }
             BaristaBrewMode.ESPRESSO -> {
-                handleEspresso(safeWeight, deltaFromPrev, nowMs, effects)
+                handleEspresso(safeWeight, safeFlow, deltaFromPrev, nowMs, effects)
             }
         }
 
@@ -302,15 +398,26 @@ class BaristaBrewFsm(
                     } else if (nowMs - stabilityStartMs >= POUR_OVER_DOSE_STABLE_MS) {
                         doseGrams = scaleWeightGrams
                         baselineOffsetGrams = scaleWeightGrams
-                        state = BaristaBrewState.ARMED
                         consecutiveRiseSamples = 0
                         clearRecentWindow()
                         recordRecentSample(nowMs, 0f)
+                        if (countdownEnabled) {
+                            state = BaristaBrewState.ARMED_COUNTDOWN
+                            countdownStartMs = nowMs
+                            lastCountdownTickSec = -1
+                            advanceCountdown(nowMs, effects)
+                        } else {
+                            state = BaristaBrewState.ARMED
+                        }
                     }
                 } else {
                     state = BaristaBrewState.IDLE
                     stabilityStartMs = -1L
                 }
+            }
+            BaristaBrewState.ARMED_COUNTDOWN -> {
+                currentBrewedWeightGrams = (scaleWeightGrams - baselineOffsetGrams).coerceAtLeast(0f)
+                advanceCountdown(nowMs, effects)
             }
             BaristaBrewState.ARMED -> {
                 val brewed = (scaleWeightGrams - baselineOffsetGrams).coerceAtLeast(0f)
@@ -334,7 +441,6 @@ class BaristaBrewFsm(
             }
             BaristaBrewState.BREWING -> {
                 val brewed = (scaleWeightGrams - baselineOffsetGrams).coerceAtLeast(0f)
-                // Detect server lift: sudden negative drop > 50g while brewed mass > 50g
                 if (currentBrewedWeightGrams > 50.0f &&
                     (deltaFromPrev < -50.0f || brewed < currentBrewedWeightGrams - 50.0f)
                 ) {
@@ -363,12 +469,17 @@ class BaristaBrewFsm(
                     effects += BrewSideEffect.BrewAutoResumed
                 }
             }
-            BaristaBrewState.AUTO_FREEZE, BaristaBrewState.COMPLETED, BaristaBrewState.TARE_SETTLING -> Unit
+            BaristaBrewState.AUTO_FREEZE,
+            BaristaBrewState.COMPLETED,
+            BaristaBrewState.TARE_SETTLING,
+            BaristaBrewState.SATURATING,
+            -> Unit
         }
     }
 
     private fun handleEspresso(
         scaleWeightGrams: Float,
+        flowRateGs: Float,
         deltaFromPrev: Float,
         nowMs: Long,
         effects: MutableList<BrewSideEffect>,
@@ -376,6 +487,7 @@ class BaristaBrewFsm(
         when (state) {
             BaristaBrewState.IDLE -> {
                 currentBrewedWeightGrams = 0f
+                saturationPhase = SaturationPhase.WAITING
                 if (nowMs < tareCooldownUntilMs) return
                 if (scaleWeightGrams > 10.0f) {
                     if (stabilityStartMs < 0L || abs(scaleWeightGrams - stabilityAnchorGrams) > 0.15f) {
@@ -400,19 +512,52 @@ class BaristaBrewFsm(
                 if (sawPostTareZero && elapsed >= ESPRESSO_TARE_SETTLE_MS) {
                     baselineOffsetGrams = 0f
                     consecutiveRiseSamples = 0
+                    saturationPhase = SaturationPhase.WAITING
                     state = BaristaBrewState.ARMED
                 } else if (elapsed >= ESPRESSO_TARE_FALLBACK_MS) {
-                    // Fallback if tare command was delayed/offline: re-anchor relative to cup mass
                     baselineOffsetGrams = scaleWeightGrams.coerceAtLeast(0f)
                     consecutiveRiseSamples = 0
+                    saturationPhase = SaturationPhase.WAITING
                     state = BaristaBrewState.ARMED
                 }
             }
             BaristaBrewState.ARMED -> {
                 val yieldG = (scaleWeightGrams - baselineOffsetGrams).coerceAtLeast(0f)
                 currentBrewedWeightGrams = yieldG
-                if (yieldG > 0.25f) {
+                if (yieldG >= ESPRESSO_FIRST_DRIP_G) {
+                    saturationStartMs = nowMs
+                    saturationElapsedMs = 0L
+                    saturationSlowEmitted = false
+                    saturationPhase = SaturationPhase.TIMING
                     activeBrewedMs = 0L
+                    segmentStartMs = nowMs
+                    state = BaristaBrewState.SATURATING
+                    effects += BrewSideEffect.SaturationStarted
+                }
+            }
+            BaristaBrewState.SATURATING -> {
+                val rawYield = scaleWeightGrams - baselineOffsetGrams
+                if (deltaFromPrev < -10.0f || rawYield < -10.0f) {
+                    saturationElapsedMs = (nowMs - saturationStartMs).coerceAtLeast(0L)
+                    saturationPhase = SaturationPhase.COMPLETED
+                    val finalElapsed = currentElapsedMillis(nowMs)
+                    activeBrewedMs = finalElapsed
+                    frozenWeightGrams = currentBrewedWeightGrams
+                    frozenElapsedMillis = finalElapsed
+                    state = BaristaBrewState.AUTO_FREEZE
+                    effects += BrewSideEffect.BrewAutoFrozen
+                    return
+                }
+                val yieldG = rawYield.coerceAtLeast(0f)
+                currentBrewedWeightGrams = yieldG
+                saturationElapsedMs = (nowMs - saturationStartMs).coerceAtLeast(0L)
+                if (!saturationSlowEmitted && saturationElapsedMs >= ESPRESSO_SATURATION_SLOW_MS) {
+                    saturationSlowEmitted = true
+                    effects += BrewSideEffect.SaturationSlow
+                }
+                if (yieldG >= ESPRESSO_STEADY_EXTRACTION_G || flowRateGs >= ESPRESSO_STEADY_FLOW_GS) {
+                    saturationPhase = SaturationPhase.COMPLETED
+                    activeBrewedMs = saturationElapsedMs
                     segmentStartMs = nowMs
                     state = BaristaBrewState.BREWING
                     effects += BrewSideEffect.BrewStarted
@@ -420,7 +565,6 @@ class BaristaBrewFsm(
             }
             BaristaBrewState.BREWING -> {
                 val rawYield = scaleWeightGrams - baselineOffsetGrams
-                // Detect cup removal (drop > 10g or scale reading below -10g after taring cup)
                 if (deltaFromPrev < -10.0f || rawYield < -10.0f) {
                     val finalElapsed = currentElapsedMillis(nowMs)
                     activeBrewedMs = finalElapsed
@@ -436,7 +580,24 @@ class BaristaBrewFsm(
             BaristaBrewState.AUTO_FREEZE,
             BaristaBrewState.COMPLETED,
             BaristaBrewState.DOSING,
+            BaristaBrewState.ARMED_COUNTDOWN,
             -> Unit
+        }
+    }
+
+    private fun advanceCountdown(nowMs: Long, effects: MutableList<BrewSideEffect>) {
+        val elapsed = (nowMs - countdownStartMs).coerceAtLeast(0L)
+        val remainingMs = (POUR_OVER_COUNTDOWN_MS - elapsed).coerceAtLeast(0L)
+        if (remainingMs <= 0L) {
+            state = BaristaBrewState.ARMED
+            lastCountdownTickSec = -1
+            effects += BrewSideEffect.CountdownComplete
+        } else {
+            val sec = ((remainingMs + 999L) / 1000L).toInt().coerceIn(1, 3)
+            if (sec != lastCountdownTickSec) {
+                lastCountdownTickSec = sec
+                effects += BrewSideEffect.CountdownTick(sec)
+            }
         }
     }
 
@@ -450,9 +611,34 @@ class BaristaBrewFsm(
         } else {
             null
         }
+        val countdownRemaining = if (state == BaristaBrewState.ARMED_COUNTDOWN) {
+            val remMs = (POUR_OVER_COUNTDOWN_MS - (nowMs - countdownStartMs)).coerceAtLeast(0L)
+            ((remMs + 999L) / 1000L).toInt().coerceIn(1, 3)
+        } else {
+            null
+        }
+        val ratioKind = if (mode == BaristaBrewMode.ESPRESSO) RatioKind.POWDER_LIQUID else RatioKind.POWDER_WATER
+        val missing = buildList {
+            if (doseGrams <= 0.1f) add(MissingSetupField.POWDER_WEIGHT)
+            if (targetRatio <= 0.1f) {
+                add(
+                    if (mode == BaristaBrewMode.ESPRESSO) {
+                        MissingSetupField.POWDER_LIQUID_RATIO
+                    } else {
+                        MissingSetupField.POWDER_WATER_RATIO
+                    },
+                )
+            }
+        }
+        val satElapsed = if (state == BaristaBrewState.SATURATING) {
+            (nowMs - saturationStartMs).coerceAtLeast(0L)
+        } else {
+            saturationElapsedMs
+        }
         return BrewFsmSnapshot(
             mode = mode,
             state = state,
+            ratioKind = ratioKind,
             doseGrams = doseGrams,
             currentWeightGrams = displayWeight,
             flowRateGs = lastFlowRateGs,
@@ -463,10 +649,16 @@ class BaristaBrewFsm(
             frozenWeightGrams = frozenWeightGrams,
             frozenElapsedMillis = frozenElapsedMillis,
             pauseRemainingSeconds = pauseRemaining,
+            countdownRemainingSeconds = countdownRemaining,
+            saturationPhase = saturationPhase,
+            saturationElapsedMillis = satElapsed,
+            saturationSlowWarning = saturationSlowEmitted,
+            missingSetupFields = missing,
         )
     }
 
     private fun currentElapsedMillis(nowMs: Long): Long = when (state) {
+        BaristaBrewState.SATURATING -> (nowMs - saturationStartMs).coerceAtLeast(0L)
         BaristaBrewState.BREWING -> activeBrewedMs + (nowMs - segmentStartMs).coerceAtLeast(0L)
         BaristaBrewState.PAUSED -> activeBrewedMs
         BaristaBrewState.AUTO_FREEZE, BaristaBrewState.COMPLETED -> frozenElapsedMillis ?: activeBrewedMs
@@ -500,12 +692,17 @@ class BaristaBrewFsm(
 
     companion object {
         const val POUR_OVER_DOSE_STABLE_MS = 1_500L
+        const val POUR_OVER_COUNTDOWN_MS = 3_000L
         const val POUR_OVER_PAUSE_TIMEOUT_MS = 40_000L
         const val POUR_OVER_START_BURST_G = 0.8f
         const val POUR_OVER_START_CONSECUTIVE_G = 0.6f
         const val ESPRESSO_CUP_STABLE_MS = 1_000L
         const val ESPRESSO_TARE_SETTLE_MS = 400L
         const val ESPRESSO_TARE_FALLBACK_MS = 1_500L
+        const val ESPRESSO_FIRST_DRIP_G = 0.25f
+        const val ESPRESSO_STEADY_EXTRACTION_G = 1.5f
+        const val ESPRESSO_STEADY_FLOW_GS = 0.35f
+        const val ESPRESSO_SATURATION_SLOW_MS = 8_000L
         const val TARE_COOLDOWN_MS = 350L
     }
 }

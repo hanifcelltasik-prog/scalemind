@@ -153,6 +153,7 @@ class ScaleTransportManager(
 
     private val reassembler = LineStreamReassembler()
     private val txMutex = Mutex()
+    private val commandCoalescer = CommandCoalescer()
     private val socketLock = Any()
     private val gattLock = Any()
 
@@ -1172,6 +1173,11 @@ class ScaleTransportManager(
 
     @SuppressLint("MissingPermission")
     override suspend fun sendCommand(command: ScaleCommand): Boolean {
+        val nowMs = System.currentTimeMillis()
+        if (commandCoalescer.evaluate(command, nowMs) == CommandDispatchDecision.COALESCED_DUPLICATE) {
+            Log.d(TAG, "Coalesced duplicate TX CMD: ${command::class.java.simpleName}")
+            return true
+        }
         val payloadStr = ScaleProtocolCodec.encodeCommand(command)
         Log.i(TAG, "TX CMD: ${payloadStr.trim()}")
         val payload = payloadStr.toByteArray(Charsets.UTF_8)

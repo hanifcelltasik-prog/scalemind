@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
@@ -42,7 +43,7 @@ import java.util.UUID
 @Composable
 fun BaristaSensorySheet(
     draft: FrozenBrewDraft,
-    onSave: (BaristaSessionEntity) -> Unit,
+    onSave: (BaristaSessionEntity, deductBeanGrams: Float?) -> Unit,
     onDiscard: () -> Unit,
 ) {
     val colors = LocalSkeuoColors.current
@@ -58,6 +59,7 @@ fun BaristaSensorySheet(
     var bitterness by remember(draft) { mutableFloatStateOf(1.5f) }
     var clarity by remember(draft) { mutableFloatStateOf(4.0f) }
     var notes by remember(draft) { mutableStateOf("") }
+    var deductStock by remember(draft) { mutableStateOf(draft.activeBeanId != null) }
 
     val flavorOptions = listOf(
         stringResource(R.string.barista_flavor_fruity),
@@ -197,6 +199,24 @@ fun BaristaSensorySheet(
                     colors = fieldColors,
                     modifier = Modifier.fillMaxWidth(),
                 )
+
+                if (draft.activeBeanId != null) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                    ) {
+                        Checkbox(
+                            checked = deductStock,
+                            onCheckedChange = { deductStock = it },
+                        )
+                        Text(
+                            text = stringResource(R.string.barista_beans_deduct_label, snapshot.doseGrams, draft.defaultBeanName),
+                            style = SkeuoTypography.microLabel,
+                            color = colors.lcdDigitPrimary,
+                        )
+                    }
+                }
             }
         },
         confirmButton = {
@@ -228,7 +248,7 @@ fun BaristaSensorySheet(
                         tastingNotes = notes.trim(),
                         brewedAtMs = System.currentTimeMillis(),
                     )
-                    onSave(entity)
+                    onSave(entity, if (deductStock && draft.activeBeanId != null) snapshot.doseGrams else null)
                 },
                 accentColor = colors.ledEmeraldActive,
             )

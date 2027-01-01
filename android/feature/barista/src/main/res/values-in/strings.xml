@@ -2,6 +2,7 @@
 <resources>
     <string name="barista_tab_brew">Seduh</string>
     <string name="barista_tab_recipes">Resep</string>
+    <string name="barista_tab_beans">Biji</string>
     <string name="barista_tab_history">Riwayat</string>
     <string name="barista_tab_coach">Pelatih</string>
 
@@ -11,12 +12,61 @@
 
     <string name="barista_state_idle">Siap</string>
     <string name="barista_state_dosing">Takar</string>
-    <string name="barista_state_armed">Siaga</string>
+    <string name="barista_state_armed">Tuang Air</string>
+    <string name="barista_state_countdown">Mulai %1$d</string>
     <string name="barista_state_tare_settling">Tare</string>
+    <string name="barista_state_saturating">Saturasi</string>
     <string name="barista_state_brewing">Seduh</string>
     <string name="barista_state_paused">Jeda (%1$dd)</string>
     <string name="barista_state_frozen">Beku</string>
     <string name="barista_state_completed">Tersimpan</string>
+
+    <string name="barista_saturation_label">Pre-Infusion: %1$dd</string>
+    <string name="barista_saturation_slow">Tetes lambat — cek gilingan</string>
+    <string name="barista_setup_tap_hint">Ketuk ubah dosis / rasio</string>
+    <string name="barista_setup_dialog_title">Dosis &amp; Target Rasio</string>
+    <string name="barista_setup_ratio_label">Target Rasio (1:X)</string>
+    <string name="barista_setup_apply">Terapkan</string>
+    <string name="barista_label_yield_ratio">Yield</string>
+    <string name="barista_replay_badge">REPLAY %1$dx: %2$s</string>
+    <string name="barista_replay_btn">Replay</string>
+    <string name="barista_replay_stop">Stop Replay</string>
+    <string name="barista_coach_countdown_title">Hitung Mundur 3-2-1</string>
+    <string name="barista_coach_countdown_desc">Hitung mundur opsional 3 detik setelah dosis terkunci sebelum tuang air.</string>
+
+    <string name="barista_beans_title">Stok Biji Kopi</string>
+    <string name="barista_beans_add">Tambah Biji</string>
+    <string name="barista_beans_empty">Belum ada biji tersimpan. Tambahkan stok untuk memantau masa resting dan sisa berat.</string>
+    <string name="barista_beans_select">Pakai Seduh</string>
+    <string name="barista_beans_active">Aktif</string>
+    <string name="barista_beans_days_fmt">%1$dh rest</string>
+    <string name="barista_beans_stock_fmt">%1$.0fg / %2$.0fg</string>
+    <string name="barista_beans_status_degassing">RESTING</string>
+    <string name="barista_beans_status_optimal">OPTIMAL</string>
+    <string name="barista_beans_status_stale">LEWAT PUNCAK</string>
+    <string name="barista_beans_name">Nama Biji</string>
+    <string name="barista_beans_origin">Origin</string>
+    <string name="barista_beans_roast">Level Sangrai</string>
+    <string name="barista_beans_weight">Berat Kemasan (g)</string>
+    <string name="barista_beans_storage_room">Suhu Ruang</string>
+    <string name="barista_beans_storage_fridge">Kulkas</string>
+    <string name="barista_beans_deduct_label">Potong %1$.1fg dari %2$s</string>
+
+    <string name="barista_guide_header">Panduan Seduh (%1$d/%2$d)</string>
+    <string name="barista_guide_prev">Kembali</string>
+    <string name="barista_guide_next">Lanjut</string>
+    <string name="barista_guide_s1_title">Panaskan Air Teko</string>
+    <string name="barista_guide_s1_desc">Light roast 92-94 C, Medium 88-91 C, Dark 82-87 C.</string>
+    <string name="barista_guide_s2_title">Atur Gilingan Grinder</string>
+    <string name="barista_guide_s2_desc">Medium-halus untuk V60/Origami, medium untuk Kalita, halus untuk espresso.</string>
+    <string name="barista_guide_s3_title">Timbang Biji Kopi</string>
+    <string name="barista_guide_s3_desc">Standar 15-20g untuk pour-over atau 18g untuk double espresso.</string>
+    <string name="barista_guide_s4_title">Siapkan Dripper &amp; Server</string>
+    <string name="barista_guide_s4_desc">Letakkan dripper dan server tepat di tengah timbangan.</string>
+    <string name="barista_guide_s5_title">Bilas Kertas Filter</string>
+    <string name="barista_guide_s5_desc">Basahi filter agar bau kertas hilang dan wadah hangat.</string>
+    <string name="barista_guide_s6_title">Giling Segar &amp; Tare</string>
+    <string name="barista_guide_s6_desc">Giling tepat sebelum seduh agar aroma terjaga, lalu tare ke 0.0g.</string>
 
     <string name="barista_temp_no_probe">Tanpa Probe</string>
     <string name="barista_temp_cool">Kurang Panas</string>

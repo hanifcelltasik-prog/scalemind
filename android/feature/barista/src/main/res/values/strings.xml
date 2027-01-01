@@ -2,6 +2,7 @@
 <resources>
     <string name="barista_tab_brew">Brew</string>
     <string name="barista_tab_recipes">Recipes</string>
+    <string name="barista_tab_beans">Beans</string>
     <string name="barista_tab_history">History</string>
     <string name="barista_tab_coach">Coach</string>
 
@@ -11,12 +12,61 @@
 
     <string name="barista_state_idle">Ready</string>
     <string name="barista_state_dosing">Dosing</string>
-    <string name="barista_state_armed">Armed</string>
+    <string name="barista_state_armed">Wait Pour</string>
+    <string name="barista_state_countdown">Ready in %1$d</string>
     <string name="barista_state_tare_settling">Taring</string>
+    <string name="barista_state_saturating">Saturation</string>
     <string name="barista_state_brewing">Brewing</string>
     <string name="barista_state_paused">Paused (%1$ds)</string>
     <string name="barista_state_frozen">Frozen</string>
     <string name="barista_state_completed">Saved</string>
+
+    <string name="barista_saturation_label">Pre-Infusion: %1$ds</string>
+    <string name="barista_saturation_slow">Slow drip — check grind</string>
+    <string name="barista_setup_tap_hint">Tap to edit dose / ratio</string>
+    <string name="barista_setup_dialog_title">Dose &amp; Target Ratio</string>
+    <string name="barista_setup_ratio_label">Target Ratio (1:X)</string>
+    <string name="barista_setup_apply">Apply</string>
+    <string name="barista_label_yield_ratio">Yield</string>
+    <string name="barista_replay_badge">REPLAY %1$dx: %2$s</string>
+    <string name="barista_replay_btn">Replay</string>
+    <string name="barista_replay_stop">Stop Replay</string>
+    <string name="barista_coach_countdown_title">3-2-1 Pour Countdown</string>
+    <string name="barista_coach_countdown_desc">Optional 3-second countdown after coffee dose locks before pouring.</string>
+
+    <string name="barista_beans_title">Coffee Beans</string>
+    <string name="barista_beans_add">Add Bean</string>
+    <string name="barista_beans_empty">No beans tracked yet. Add a bag to track resting days and remaining weight.</string>
+    <string name="barista_beans_select">Use for Brew</string>
+    <string name="barista_beans_active">Active</string>
+    <string name="barista_beans_days_fmt">%1$dd rest</string>
+    <string name="barista_beans_stock_fmt">%1$.0fg / %2$.0fg</string>
+    <string name="barista_beans_status_degassing">RESTING</string>
+    <string name="barista_beans_status_optimal">OPTIMAL</string>
+    <string name="barista_beans_status_stale">PAST PEAK</string>
+    <string name="barista_beans_name">Bean Name</string>
+    <string name="barista_beans_origin">Origin</string>
+    <string name="barista_beans_roast">Roast Level</string>
+    <string name="barista_beans_weight">Bag Weight (g)</string>
+    <string name="barista_beans_storage_room">Room Temp</string>
+    <string name="barista_beans_storage_fridge">Refrigerated</string>
+    <string name="barista_beans_deduct_label">Deduct %1$.1fg from %2$s</string>
+
+    <string name="barista_guide_header">Brew Guide (%1$d/%2$d)</string>
+    <string name="barista_guide_prev">Prev</string>
+    <string name="barista_guide_next">Next</string>
+    <string name="barista_guide_s1_title">Heat Kettle Water</string>
+    <string name="barista_guide_s1_desc">Light roast 92-94 C, Medium 88-91 C, Dark 82-87 C.</string>
+    <string name="barista_guide_s2_title">Adjust Grind Setting</string>
+    <string name="barista_guide_s2_desc">Medium-fine for V60/Origami, medium for Kalita, fine for espresso.</string>
+    <string name="barista_guide_s3_title">Weigh Coffee Beans</string>
+    <string name="barista_guide_s3_desc">Target 15-20g for pour-over or 18g for double espresso.</string>
+    <string name="barista_guide_s4_title">Prepare Brewer &amp; Server</string>
+    <string name="barista_guide_s4_desc">Place dripper and carafe centered on the scale platform.</string>
+    <string name="barista_guide_s5_title">Rinse Paper Filter</string>
+    <string name="barista_guide_s5_desc">Pre-wet filter to remove paper taste and preheat vessel.</string>
+    <string name="barista_guide_s6_title">Grind Fresh &amp; Tare</string>
+    <string name="barista_guide_s6_desc">Grind right before pouring to preserve aromatics, then tare to 0.0g.</string>
 
     <string name="barista_temp_no_probe">No Probe</string>
     <string name="barista_temp_cool">Cool</string>

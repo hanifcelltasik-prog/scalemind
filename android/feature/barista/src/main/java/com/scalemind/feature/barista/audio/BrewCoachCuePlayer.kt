@@ -35,6 +35,20 @@ class BrewCoachCuePlayer(context: Context) {
         }
     }
 
+    fun playCountdownTick(audioEnabled: Boolean) {
+        haptic.tick(12L)
+        if (audioEnabled) {
+            playTone(ToneGenerator.TONE_DTMF_1, 70)
+        }
+    }
+
+    fun playWarningCue(audioEnabled: Boolean) {
+        haptic.tick(45L)
+        if (audioEnabled) {
+            playTone(ToneGenerator.TONE_PROP_NACK, 200)
+        }
+    }
+
     private fun playTone(toneType: Int, durationMs: Int) {
         synchronized(lock) {
             runCatching {

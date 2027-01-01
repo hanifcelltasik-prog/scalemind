@@ -10,6 +10,7 @@ import com.scalemind.core.ai.recipe.RecipeRunnerEngine
 import com.scalemind.core.data.ScaleMindDatabase
 import com.scalemind.core.data.entity.AgentMemoryEntity
 import com.scalemind.core.data.entity.AgentNoteEntity
+import com.scalemind.core.data.entity.BaristaBeanEntity
 import com.scalemind.core.data.entity.BaristaRecipeEntity
 import com.scalemind.core.data.entity.BaristaRecipeStepEntity
 import com.scalemind.core.data.entity.ContainerProfileEntity
@@ -975,6 +976,13 @@ object SmartScaleToolAdapters {
                     .put("flow_gs", round2(snap?.flowRateGs ?: s.flowRateGs))
                     .put("temp_c", s.tempCelsius?.let { round1(it) } ?: JSONObject.NULL)
                     .put("thermal_zone", bState?.thermalZone?.name ?: "NO_PROBE")
+                    .put("ratio_kind", snap?.ratioKind?.name ?: "POWDER_WATER")
+                    .put("saturation_s", ((snap?.saturationElapsedMillis ?: 0L) / 1000L).toInt())
+                    .put("saturation_slow", snap?.saturationSlowWarning ?: false)
+                    .put("countdown_s", snap?.countdownRemainingSeconds ?: JSONObject.NULL)
+                    .put("active_bean", bState?.activeBeanName ?: JSONObject.NULL)
+                    .put("is_replaying", bState?.isReplaying ?: false)
+                    .put("last_cue", bState?.lastAdvisorCue?.name ?: JSONObject.NULL)
                     .put("active_recipe", bState?.activeRecipe?.recipe?.title ?: JSONObject.NULL)
                 bState?.coachStatus?.activeStage?.let { st ->
                     res.put("active_stage", st.title)
@@ -1284,6 +1292,93 @@ object SmartScaleToolAdapters {
                 }
                 val deleted = database.baristaSessionDao().deleteSession(sid)
                 return JSONObject().put("ok", deleted > 0).put("deleted", deleted).toString()
+            }
+        },
+        object : AgentTool {
+            override val name = "barista_list_beans"
+            override val description = "List saved coffee beans with remaining weight, roast level, resting days, and ageing status (DEGASSING, OPTIMAL, STALE)."
+            override val parametersJsonSchema = "{\"type\":\"OBJECT\",\"properties\":{}}"
+            override val safetyLevel = ToolSafetyLevel.READ
+            override suspend fun execute(argsJson: String): String {
+                val beans = database.baristaBeanDao().getAll()
+                val arr = JSONArray()
+                beans.forEach { b ->
+                    arr.put(
+                        JSONObject()
+                            .put("id", b.id)
+                            .put("name", b.name)
+                            .put("origin", b.origin)
+                            .put("roast", b.roastLevel)
+                            .put("remaining_g", round1(b.remainingWeightG))
+                            .put("total_g", round1(b.totalWeightG))
+                            .put("resting_days", b.restingDays())
+                            .put("ageing_status", b.ageingStatus().name)
+                            .put("storage", b.storageMethod),
+                    )
+                }
+                return JSONObject().put("ok", true).put("count", beans.size).put("beans", arr).toString()
+            }
+        },
+        object : AgentTool {
+            override val name = "barista_save_bean"
+            override val description = "Add a coffee bean bag to the Barista inventory to track resting days and stock."
+            override val parametersJsonSchema =
+                "{\"type\":\"OBJECT\",\"properties\":{\"name\":{\"type\":\"STRING\"},\"origin\":{\"type\":\"STRING\"},\"roast_level\":{\"type\":\"STRING\"},\"weight_g\":{\"type\":\"NUMBER\"},\"storage\":{\"type\":\"STRING\",\"description\":\"ROOM_TEMP or REFRIGERATED\"}},\"required\":[\"name\",\"weight_g\"]}"
+            override val safetyLevel = ToolSafetyLevel.SAFE_WRITE
+            override suspend fun execute(argsJson: String): String {
+                val args = runCatching { JSONObject(argsJson) }.getOrDefault(JSONObject())
+                val name = args.optString("name").trim().ifBlank { "House Blend" }.take(60)
+                val origin = args.optString("origin").trim().take(40)
+                val roast = args.optString("roast_level", "Medium-Light").trim().take(24)
+                val weight = args.optDouble("weight_g", 250.0).toFloat().coerceIn(10f, 5000f)
+                val storage = if (args.optString("storage").equals("REFRIGERATED", ignoreCase = true)) {
+                    "REFRIGERATED"
+                } else {
+                    "ROOM_TEMP"
+                }
+                val now = System.currentTimeMillis()
+                val id = "bean-${UUID.randomUUID()}"
+                database.baristaBeanDao().upsert(
+                    BaristaBeanEntity(
+                        id = id,
+                        name = name,
+                        origin = origin,
+                        roastLevel = roast,
+                        roastDateMs = now,
+                        totalWeightG = weight,
+                        remainingWeightG = weight,
+                        storageMethod = storage,
+                        updatedAtMs = now,
+                    ),
+                )
+                return JSONObject().put("ok", true).put("bean_id", id).put("name", name).put("weight_g", round1(weight)).toString()
+            }
+        },
+        object : AgentTool {
+            override val name = "barista_select_bean"
+            override val description = "Select an active coffee bean from inventory for the next Barista brew session."
+            override val parametersJsonSchema =
+                "{\"type\":\"OBJECT\",\"properties\":{\"bean_id\":{\"type\":\"STRING\"},\"query\":{\"type\":\"STRING\"}}}"
+            override val safetyLevel = ToolSafetyLevel.SAFE_WRITE
+            override suspend fun execute(argsJson: String): String {
+                val ctrl = baristaController
+                    ?: return JSONObject().put("ok", false).put("error", "BARISTA_UNAVAILABLE").toString()
+                val args = runCatching { JSONObject(argsJson) }.getOrDefault(JSONObject())
+                val beanId = args.optString("bean_id").trim()
+                val query = args.optString("query").trim()
+                val bean = when {
+                    beanId.isNotEmpty() -> database.baristaBeanDao().getById(beanId)
+                    query.isNotEmpty() -> database.baristaBeanDao().search(query).firstOrNull()
+                    else -> database.baristaBeanDao().getAll().firstOrNull()
+                } ?: return JSONObject().put("ok", false).put("error", "BEAN_NOT_FOUND").toString()
+                ctrl.selectActiveBean(bean)
+                return JSONObject()
+                    .put("ok", true)
+                    .put("bean_id", bean.id)
+                    .put("name", bean.name)
+                    .put("remaining_g", round1(bean.remainingWeightG))
+                    .put("ageing_status", bean.ageingStatus().name)
+                    .toString()
             }
         },
         object : AgentTool {

@@ -9,6 +9,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 import com.scalemind.core.data.dao.AgentMemoryDao
 import com.scalemind.core.data.dao.AgentMessageDao
 import com.scalemind.core.data.dao.AgentNoteDao
+import com.scalemind.core.data.dao.BaristaBeanDao
 import com.scalemind.core.data.dao.BaristaRecipeDao
 import com.scalemind.core.data.dao.BaristaSessionDao
 import com.scalemind.core.data.dao.ContainerProfileDao
@@ -21,6 +22,7 @@ import com.scalemind.core.data.dao.ScalePatternDao
 import com.scalemind.core.data.entity.AgentMemoryEntity
 import com.scalemind.core.data.entity.AgentMessageEntity
 import com.scalemind.core.data.entity.AgentNoteEntity
+import com.scalemind.core.data.entity.BaristaBeanEntity
 import com.scalemind.core.data.entity.BaristaRecipeEntity
 import com.scalemind.core.data.entity.BaristaRecipeStepEntity
 import com.scalemind.core.data.entity.BaristaSessionEntity
@@ -54,8 +56,9 @@ import kotlinx.coroutines.launch
         BaristaRecipeStepEntity::class,
         BaristaSessionEntity::class,
         BaristaTelemetryPointEntity::class,
+        BaristaBeanEntity::class,
     ],
-    version = 5,
+    version = 6,
     exportSchema = true,
 )
 abstract class ScaleMindDatabase : RoomDatabase() {
@@ -71,6 +74,7 @@ abstract class ScaleMindDatabase : RoomDatabase() {
     abstract fun recipeSessionDao(): RecipeSessionDao
     abstract fun baristaRecipeDao(): BaristaRecipeDao
     abstract fun baristaSessionDao(): BaristaSessionDao
+    abstract fun baristaBeanDao(): BaristaBeanDao
 
     companion object {
         @Volatile
@@ -315,6 +319,30 @@ abstract class ScaleMindDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_5_6: Migration = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `barista_beans` (
+                        `id` TEXT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `origin` TEXT NOT NULL,
+                        `roastLevel` TEXT NOT NULL,
+                        `roastDateMs` INTEGER NOT NULL,
+                        `totalWeightG` REAL NOT NULL,
+                        `remainingWeightG` REAL NOT NULL,
+                        `storageMethod` TEXT NOT NULL,
+                        `flavorNotes` TEXT NOT NULL,
+                        `updatedAtMs` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_barista_beans_roastDateMs` ON `barista_beans` (`roastDateMs`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_barista_beans_updatedAtMs` ON `barista_beans` (`updatedAtMs`)")
+            }
+        }
+
         fun getInstance(context: Context): ScaleMindDatabase =
             INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -322,7 +350,7 @@ abstract class ScaleMindDatabase : RoomDatabase() {
                     ScaleMindDatabase::class.java,
                     "scalemind_ai.db",
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                     .build()
                     .also { db ->
                         INSTANCE = db

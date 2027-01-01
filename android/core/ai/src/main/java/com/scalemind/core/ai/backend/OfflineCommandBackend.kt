@@ -416,6 +416,28 @@ class OfflineCommandBackend : AgentBackend {
                 if (isId()) "Catatan rasa '$bean' diperbarui." else "Updated tasting notes for '$bean'."
             }
             "barista_delete_session" -> if (isId()) "Sesi seduh dihapus." else "Brew session deleted."
+            "barista_list_beans" -> {
+                val arr = obj.optJSONArray("beans")
+                if (arr == null || arr.length() == 0) {
+                    if (isId()) "Stok biji kopi masih kosong." else "Coffee bean inventory is empty."
+                } else {
+                    val names = (0 until minOf(arr.length(), 4)).joinToString(", ") { i ->
+                        val b = arr.getJSONObject(i)
+                        "${b.optString("name")} (${b.optDouble("remaining_g", 0.0).toInt()}g)"
+                    }
+                    if (isId()) "Stok biji (${arr.length()}): $names." else "Beans (${arr.length()}): $names."
+                }
+            }
+            "barista_save_bean" -> {
+                val name = obj.optString("name", "")
+                val w = obj.optDouble("weight_g", 0.0).toInt()
+                if (isId()) "Biji '$name' (${w}g) ditambahkan ke stok." else "Added '$name' (${w}g) to bean inventory."
+            }
+            "barista_select_bean" -> {
+                val name = obj.optString("name", "")
+                val status = obj.optString("ageing_status", "")
+                if (isId()) "Biji aktif: $name ($status)." else "Active bean: $name ($status)."
+            }
             "industrial_estimate_pieces" -> {
                 val pcs = obj.optInt("estimated_pieces", 0)
                 if (isId()) "Perkiraan jumlah: $pcs pcs." else "Estimated count: $pcs pieces."
@@ -758,6 +780,12 @@ class OfflineCommandBackend : AgentBackend {
 
             if (q.contains("riwayat seduh") || q.contains("riwayat kopi") || q.contains("recent brews")) {
                 return ParsedIntent("barista_get_recent_sessions")
+            }
+
+            if (q.contains("daftar biji") || q.contains("stok biji") || q.contains("cek biji") ||
+                q == "biji kopi" || q.contains("list beans") || q.contains("bean stock")
+            ) {
+                return ParsedIntent("barista_list_beans")
             }
 
             if (q.startsWith("mulai resep") || q.startsWith("jalankan resep") || q.startsWith("start recipe") || q.startsWith("run recipe")) {

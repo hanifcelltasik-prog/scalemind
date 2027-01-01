@@ -56,6 +56,7 @@ fun BaristaHistoryTab(
     sessions: List<BaristaSessionEntity>,
     loadTelemetry: suspend (String) -> List<BaristaTelemetryPointEntity>,
     onUseAsGhostCurve: (BaristaSessionEntity, List<BaristaChartPoint>) -> Unit,
+    onReplaySession: (BaristaSessionEntity, List<BaristaChartPoint>) -> Unit,
     onAskAiReview: (BaristaSessionEntity) -> Unit,
     onDeleteSession: (String) -> Unit,
     modifier: Modifier = Modifier,
@@ -214,24 +215,36 @@ fun BaristaHistoryTab(
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     SkeuoTactileButton(
                         label = stringResource(R.string.barista_history_use_ghost),
                         icon = SkeuoIcons.LineChart,
                         height = 40.dp,
+                        horizontalPadding = 8.dp,
                         onClick = { onUseAsGhostCurve(selectedSession, chartPoints) },
                         accentColor = accents.massCurveCyan,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.weight(1.1f),
+                    )
+                    SkeuoTactileButton(
+                        label = stringResource(R.string.barista_replay_btn),
+                        icon = SkeuoIcons.Play,
+                        height = 40.dp,
+                        horizontalPadding = 8.dp,
+                        enabled = chartPoints.size >= 2,
+                        onClick = { onReplaySession(selectedSession, chartPoints) },
+                        accentColor = accents.peelAmber,
+                        modifier = Modifier.weight(0.85f),
                     )
                     SkeuoTactileButton(
                         label = stringResource(R.string.barista_btn_ask_ai_review),
                         icon = SkeuoIcons.Assistant,
                         height = 40.dp,
+                        horizontalPadding = 8.dp,
                         onClick = { onAskAiReview(selectedSession) },
                         accentColor = colors.ledEmeraldActive,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.weight(1.05f),
                     )
                 }
 
